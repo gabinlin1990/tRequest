@@ -23,6 +23,7 @@ struct RequestEditorView: View {
         VStack(spacing: 0) {
             nameBar
             tabBar
+            sseModeHintBar
             variableHintBar
             preparationWarningsBar
             Hairline()
@@ -33,6 +34,11 @@ struct RequestEditorView: View {
         // 提示是缓存值（`model.draftVariableHint`）：视图只读，不在 body 里逐键扫描草稿 / 查凭证（审计 Q2）。
         .onChange(of: model.draftName) { _, _ in draftDidChange() }
         .onChange(of: model.draftMethod) { _, _ in draftDidChange() }
+        .onChange(of: model.draftRequestMode) { _, newValue in
+            // SSE 不发送请求体：切到 SSE 时把停在「请求体」tab 的视图挪到「参数」。
+            if newValue == .sse, tab == .body { tab = .params }
+            draftDidChange()
+        }
         .onChange(of: model.draftURL) { _, _ in draftDidChange() }
         .onChange(of: model.draftQueryItems) { _, _ in draftDidChange() }
         .onChange(of: model.draftHeaders) { _, _ in draftDidChange() }
@@ -63,6 +69,15 @@ struct RequestEditorView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .frame(maxWidth: 360)
                 .help("请求名称，直接改就会保存")
+            Picker("请求模式", selection: $model.draftRequestMode) {
+                ForEach(RequestMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 110)
+            .help("HTTP：普通请求；SSE：Server-Sent Events 事件流（响应逐条显示、可随时停止；不发送请求体，一般用 GET）")
             Spacer()
             Button {
                 model.copyDraftAsCurl()
@@ -83,10 +98,15 @@ struct RequestEditorView: View {
 
     // MARK: - 分段 tab
 
+    /// 当前模式可用的 tab：SSE 请求不发送请求体，隐藏「请求体」分段。
+    private var visibleTabs: [RequestTab] {
+        model.draftRequestMode == .sse ? RequestTab.allCases.filter { $0 != .body } : RequestTab.allCases
+    }
+
     private var tabBar: some View {
         HStack(spacing: 0) {
             Picker("请求内容", selection: $tab) {
-                ForEach(RequestTab.allCases) { item in
+                ForEach(visibleTabs) { item in
                     Text(title(for: item)).tag(item)
                 }
             }
@@ -120,6 +140,27 @@ struct RequestEditorView: View {
         case .assertions:
             let count = model.draftAssertions.count
             return count > 0 ? "断言 \(count)" : "断言"
+        }
+    }
+
+    // MARK: - SSE 模式提示（一条小字）
+
+    @ViewBuilder
+    private var sseModeHintBar: some View {
+        if model.draftRequestMode == .sse {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("SSE 请求：响应按事件流逐条显示，可随时停止；不发送请求体（一般用 GET），也不落盘、不执行后置脚本 / 断言。切回 HTTP 后原来的请求体还在。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .help("SSE（Server-Sent Events）：服务端推送的事件流。请求头自动补 Accept: text/event-stream（手写了就不覆盖）。")
         }
     }
 
