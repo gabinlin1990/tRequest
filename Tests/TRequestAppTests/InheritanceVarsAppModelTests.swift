@@ -30,7 +30,7 @@ final class InheritanceVarsAppModelTests: XCTestCase {
     }
 
     private func writeCollections(_ collections: [CollectionGroup], to root: URL) throws {
-        var store = try ProjectStore.createProject(at: root, name: "vars-tests", initGit: false)
+        let store = try ProjectStore.createProject(at: root, name: "vars-tests", initGit: false)
         for collection in collections {
             try store.save(collection: collection)
         }
@@ -227,7 +227,7 @@ final class InheritanceVarsAppModelTests: XCTestCase {
             auth: .credentialRef("cred-col")
         )
         try writeCollections([collection], to: root)
-        let model = makeModel(root) { self.configureVault($0) }
+        let model = makeModel(root) { _ = self.configureVault($0) }
         XCTAssertTrue(model.saveCredential(bearerCredential(id: "cred-col", name: "集合令牌", token: "col-token")))
         model.selectOnly(request.id)
         HistoryStubURLProtocol.reset(okStub())
@@ -256,7 +256,7 @@ final class InheritanceVarsAppModelTests: XCTestCase {
             auth: .credentialRef("cred-col")
         )
         try writeCollections([collection], to: root)
-        let model = makeModel(root) { self.configureVault($0) }
+        let model = makeModel(root) { _ = self.configureVault($0) }
         XCTAssertTrue(model.saveCredential(bearerCredential(id: "cred-col", name: "集合令牌", token: "col-token")))
         XCTAssertTrue(model.saveCredential(bearerCredential(id: "cred-group", name: "分组令牌", token: "group-token")))
         XCTAssertTrue(model.saveCredential(bearerCredential(id: "cred-request", name: "请求令牌", token: "request-token")))

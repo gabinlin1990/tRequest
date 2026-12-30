@@ -452,7 +452,7 @@ final class CookieAppModelTests: XCTestCase {
         let root = makeTemporaryDirectory()
         let request = APIRequest(name: "登录", method: .get, url: "https://api.test/login")
         let collection = CollectionGroup(name: "认证", items: [.request(request)])
-        var store = try ProjectStore.createProject(at: root, name: "cookie-runner-tests", initGit: false)
+        let store = try ProjectStore.createProject(at: root, name: "cookie-runner-tests", initGit: false)
         try store.save(collection: collection)
 
         let model = AppModel()

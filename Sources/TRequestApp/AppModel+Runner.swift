@@ -51,6 +51,49 @@ extension AppModel {
         return collections.first { $0.id == id }
     }
 
+    // MARK: - 配置草稿持久化（`.trequest/state.json` 的 runnerDraft）
+
+    /// 当前配置草稿 → `RunnerDraftState`（请求 id 排序后存，写盘稳定可比较）。
+    func currentRunnerDraftState() -> RunnerDraftState {
+        RunnerDraftState(
+            collectionID: runnerSelectedCollectionID,
+            requestIDs: runnerSelectedRequestIDs.sorted { $0.uuidString < $1.uuidString },
+            environmentID: runnerEnvironmentID,
+            concurrency: RunnerSupport.clampConcurrency(runnerConcurrency),
+            stopOnFirstFailure: runnerStopOnFirstFailure
+        )
+    }
+
+    /// 草稿字段的 didSet 调：只有已打开项目、已初始化草稿（打开过面板 / 恢复过草稿）且不在载入项目期间才写盘。
+    func persistRunnerDraftIfReady() {
+        guard !isApplyingProjectState, runnerDraftInitialized, store != nil else { return }
+        persistLocalState()
+    }
+
+    /// 换项目时恢复配置草稿（`apply(store:)` 里、`collections` / `environments` 载入后调）。
+    /// 存着的集合 / 请求 / 环境已不在 → 当作没存；`nil`（旧项目 / 没打开过面板）→ 保持默认值，等首次打开面板时用当前选区预填。
+    func restoreRunnerDraft(_ draft: RunnerDraftState?) {
+        guard let draft else {
+            runnerDraftInitialized = false
+            return
+        }
+        if let collectionID = draft.collectionID, collections.contains(where: { $0.id == collectionID }) {
+            runnerSelectedCollectionID = collectionID
+        } else {
+            runnerSelectedCollectionID = nil
+        }
+        let existingIDs = Set(collections.flatMap { RunnerSupport.candidates(in: $0).map(\.id) })
+        runnerSelectedRequestIDs = Set(draft.requestIDs).intersection(existingIDs)
+        if let environmentID = draft.environmentID, environments.contains(where: { $0.id == environmentID }) {
+            runnerEnvironmentID = environmentID
+        } else {
+            runnerEnvironmentID = nil
+        }
+        runnerConcurrency = RunnerSupport.clampConcurrency(draft.concurrency)
+        runnerStopOnFirstFailure = draft.stopOnFirstFailure
+        runnerDraftInitialized = true
+    }
+
     // MARK: - 打开窗口前的预选 / 配置草稿操作
 
     /// 打开批量运行窗口前调用：按入口预选集合 / 请求，并在首次打开时把环境默认到当前选中环境。

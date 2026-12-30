@@ -112,6 +112,7 @@ public enum ScriptEngine {
         request: ScriptRequest,
         environment: [String: String] = [:],
         context: [String: String] = [:],
+        collectionVariables: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
         timeoutEnforcer: ScriptTimeoutEnforcer = .system
@@ -121,6 +122,7 @@ public enum ScriptEngine {
             request: request,
             environment: environment,
             context: context,
+            collectionVariables: collectionVariables,
             credentialProvider: credentialProvider,
             limits: limits,
             timeoutEnforcer: timeoutEnforcer
@@ -134,6 +136,7 @@ public enum ScriptEngine {
             limits: input.limits,
             environment: input.environment,
             contextVariables: input.context,
+            collectionVariables: input.collectionVariables,
             request: input.request,
             response: nil,
             credentialProvider: input.credentialProvider,
@@ -162,6 +165,7 @@ public enum ScriptEngine {
         response: ScriptResponseSnapshot,
         environment: [String: String] = [:],
         context: [String: String] = [:],
+        collectionVariables: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
         timeoutEnforcer: ScriptTimeoutEnforcer = .system,
@@ -172,6 +176,7 @@ public enum ScriptEngine {
             response: response,
             environment: environment,
             context: context,
+            collectionVariables: collectionVariables,
             credentialProvider: credentialProvider,
             limits: limits,
             timeoutEnforcer: timeoutEnforcer,
@@ -185,6 +190,7 @@ public enum ScriptEngine {
         response: HTTPResponse,
         environment: [String: String] = [:],
         context: [String: String] = [:],
+        collectionVariables: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
         timeoutEnforcer: ScriptTimeoutEnforcer = .system,
@@ -196,6 +202,7 @@ public enum ScriptEngine {
             response: snapshot,
             environment: environment,
             context: context,
+            collectionVariables: collectionVariables,
             credentialProvider: credentialProvider,
             limits: limits,
             timeoutEnforcer: timeoutEnforcer,
@@ -210,6 +217,7 @@ public enum ScriptEngine {
             limits: input.limits,
             environment: input.environment,
             contextVariables: input.context,
+            collectionVariables: input.collectionVariables,
             request: input.request,
             response: input.response,
             credentialProvider: input.credentialProvider,
@@ -249,6 +257,8 @@ final class ScriptSession {
     var envMutations: [ScriptVariableMutation] = []
     var contextVariables: [String: String]
     var contextMutations: [ScriptVariableMutation] = []
+    /// 集合级变量（只读快照；`pm.collectionVariables.get / has` 用，脚本改不了集合变量）。
+    let collectionVariables: [String: String]
     var logs: [String] = []
     var assertions: [AssertionOutcome] = []
 
@@ -265,6 +275,7 @@ final class ScriptSession {
         limits: ScriptLimits,
         environment: [String: String],
         contextVariables: [String: String],
+        collectionVariables: [String: String] = [:],
         request: ScriptRequest?,
         response: ScriptResponseSnapshot?,
         credentialProvider: (@Sendable (String) -> String?)?,
@@ -275,6 +286,7 @@ final class ScriptSession {
         self.limits = limits
         self.environment = environment
         self.contextVariables = contextVariables
+        self.collectionVariables = collectionVariables
         self.request = request
         self.response = response
         self.credentialProvider = credentialProvider
@@ -739,6 +751,14 @@ final class ScriptSession {
             return setVariable(args: args, into: &contextVariables, mutations: &contextMutations, kindLabel: "上下文变量")
         case "context.unset":
             return unsetVariable(args: args, from: &contextVariables, mutations: &contextMutations)
+
+        // MARK: 集合变量（只读：pm.collectionVariables 读集合级变量；没有写入操作，脚本改不了项目集合）
+        case "collection.get":
+            return .success(jsString(lookup(stringArgument(args, 0), in: collectionVariables)))
+        case "collection.has":
+            return .success(jsBool(lookup(stringArgument(args, 0), in: collectionVariables) != nil))
+        case "collection.keys":
+            return .success(jsArray(collectionVariables.keys.sorted()))
 
         // MARK: assert
         case "assert.status":

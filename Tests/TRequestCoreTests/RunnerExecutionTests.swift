@@ -55,7 +55,7 @@ final class RunnerExecutionTests: XCTestCase {
         return url
     }
 
-    private static func defaultHandler(_ request: RunnerTestServer.Request) -> RunnerTestServer.Response {
+    private static let defaultHandler: @Sendable (RunnerTestServer.Request) -> RunnerTestServer.Response = { request in
         switch request.path {
         case "/ok":
             return RunnerTestServer.Response(status: 200, headers: ["Content-Type": "application/json"], body: Data("{\"ok\":true}".utf8))
@@ -317,7 +317,7 @@ final class RunnerExecutionTests: XCTestCase {
         XCTAssertEqual(server.requests.last?.headers["x-token"], "env")
 
         // 初始 context 覆盖环境变量
-        let withContext = await Runner.execute(requests: [req()], environment: environment, initialContext: ["token": "ctx"])
+        _ = await Runner.execute(requests: [req()], environment: environment, initialContext: ["token": "ctx"])
         XCTAssertEqual(server.requests.last?.headers["x-token"], "ctx")
 
         // 配置 overrides 覆盖初始 context
@@ -465,6 +465,82 @@ final class RunnerExecutionTests: XCTestCase {
         XCTAssertTrue(item.errorMessage?.contains("请求准备失败") ?? false)
         XCTAssertEqual(item.url, "ftp://example.com/file")
         XCTAssertEqual(report.stats.errorCount(for: .preparation), 1)
+    }
+
+    // MARK: - 请求级覆盖（timeout / redirect）
+
+    func testRequestTimeoutOverrideTakesPrecedenceOverRunnerTimeout() async throws {
+        // 服务端固定延迟 0.6s：请求级 timeoutOverride=0.2 应压过 Runner 的 perRequestTimeout=3 → 超时。
+        let server = try startServer(delay: { _ in 0.6 })
+        let strict = RunnerRequest(APIRequest(
+            name: "strict",
+            method: .get,
+            url: "\(server.baseURL)/ok",
+            timeoutOverride: 0.2
+        ))
+        let report = await Runner.execute(
+            requests: [strict],
+            configuration: RunnerConfiguration(perRequestTimeout: 3)
+        )
+        let item = report.items[0]
+        XCTAssertEqual(item.status, .failed)
+        XCTAssertEqual(item.errorCategory, .timeout, "请求自己的 timeoutOverride 应优先于 Runner 配置")
+        XCTAssertEqual(report.stats.timeoutCount, 1)
+    }
+
+    func testRequestTimeoutOverrideCanExtendRunnerTimeout() async throws {
+        // 反过来：Runner 配 0.15s，请求自己 timeoutOverride=5 → 0.6s 的响应应成功。
+        let server = try startServer(delay: { _ in 0.6 })
+        let generous = RunnerRequest(APIRequest(
+            name: "generous",
+            method: .get,
+            url: "\(server.baseURL)/ok",
+            timeoutOverride: 5
+        ))
+        let report = await Runner.execute(
+            requests: [generous],
+            configuration: RunnerConfiguration(perRequestTimeout: 0.15)
+        )
+        let item = report.items[0]
+        XCTAssertEqual(item.status, .passed, "timeoutOverride 应覆盖 Runner 的短超时：\(item.errorMessage ?? "")")
+        XCTAssertEqual(item.statusCode, 200)
+        XCTAssertNil(report.items[0].errorCategory)
+    }
+
+    func testRequestRedirectPolicyOverrideIsHonoredInRunner() async throws {
+        let server = try startServer(handler: { request in
+            switch request.path {
+            case "/start":
+                return RunnerTestServer.Response(
+                    status: 302,
+                    headers: ["Location": "/final"],
+                    body: Data("moved".utf8)
+                )
+            case "/final":
+                return RunnerTestServer.Response(status: 200, body: Data("arrived".utf8))
+            default:
+                return RunnerTestServer.Response(status: 404, body: Data("nope".utf8))
+            }
+        })
+        let noFollow = RunnerRequest(APIRequest(
+            name: "no-follow",
+            method: .get,
+            url: "\(server.baseURL)/start",
+            redirectPolicyOverride: RedirectPolicyOverride.none
+        ))
+        let follow = RunnerRequest(APIRequest(
+            name: "follow",
+            method: .get,
+            url: "\(server.baseURL)/start"
+        ))
+        let report = await Runner.execute(
+            requests: [noFollow, follow],
+            configuration: RunnerConfiguration(concurrency: 1)
+        )
+        XCTAssertEqual(report.items.map(\.status), [.passed, .passed])
+        XCTAssertEqual(report.items[0].statusCode, 302, "redirectPolicyOverride = none 应把 302 原样交回")
+        XCTAssertEqual(report.items[1].statusCode, 200, "没设覆盖时跟随重定向")
+        XCTAssertEqual(server.requests.map(\.path), ["/start", "/start", "/final"])
     }
 
     // MARK: - stopOnFirstFailure

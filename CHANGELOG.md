@@ -5,6 +5,41 @@
 
 ## [Unreleased]
 
+### 修复 / 收尾（质量审计 P2 / P3 可修项 + 遗留接线；`chore/audit-quality-p2`）
+
+> 对象：`~/alma/scratch/audit-quality-0a8342e/REPORT.md`（2026-12-30 质量审计 32 条）里尚未修的低 / 中风险项 + ROADMAP 遗留；逐条「审计条目 → 当前 main 现状 → 处理」见 `~/alma/scratch/audit-quality-0a8342e/REPORT-ROUND2.md`。审计的 P1 Top 10 + Q17 + 文档 Q23 已在前一轮 `fix/quality-audit` 落地，本轮跳过 Q13（巨型函数拆分）/ Q15（复制图片整读）/ Q18（列表缓存）/ Q21 / Q22 / Q19 等。
+
+**Core**
+- **Runner 请求级覆盖（审计遗留）**：`Runner.executeItem` 发送时按 `workingRequest.effectiveTimeout(default: configuration.perRequestTimeout)` 与 `workingRequest.effectiveRedirectPolicy` 传给 `HTTPClient.send(_:timeout:redirectPolicy:cookieJar:)`——与单发 `AppModel.startSend` 一致（之前 Runner 只读配置里的 `perRequestTimeout`、不读 `request.timeoutOverride` / `redirectPolicyOverride`，因为 `HTTPClient.send(_ preparation:)` 不读 `APIRequest` 上的覆盖字段）。`RunnerConfiguration.perRequestTimeout` 文档注明「请求自己的 timeoutOverride 优先」。CLI runner 复用 `Runner.execute` 自动同享。
+- **Postman 导入脚本落地（`feat/pm-shim` 的待接线）**：`PostmanImporter.applyEvents` 把 `prerequest` / `test` 事件直接写入 `request.preRequestScript` / `request.postResponseScript`（原文、会执行；CRLF → LF 规整，`commentedPostmanScript` 删除）；warning 改为「已导入为前置 / 后置脚本（pm.* 由兼容垫片提供，未覆盖 API 见 docs/ARCHITECTURE.md §3）」。集合级 / 分组级脚本仍只警告不导入。
+- **`pm.collectionVariables` 只读集合变量**：`ScriptEngine` 新增只读快照 `collectionVariables: [String: String]`（`ScriptSession` + `PreRequestScriptInput` / `PostResponseScriptInput` + `runPreRequest` / `runPostResponse` 可选参数；native 桥接新增 `collection.get` / `collection.has` / `collection.keys`，无写入操作）；`PmShim` 的 `pm.collectionVariables.get / has` 走 `collection.*`，`set / unset` no-op 并首次写记一条 warning（「只读：tRequest 脚本不能修改集合变量」）；`RequestExecution.prepare` 从 `inheritance.collection.variableItems`（`VariableScope.table`）取启用项传入前置脚本，并在 `ExecutionPreparation.collectionVariables` 里带到 `complete` 的后置脚本（不传 `inheritance` 时为空表 → get null / has false，不再打 warning）。`env` / `context` 语义不变（`pm.collectionVariables` 不读环境也不读 context）。
+- **GraphQL variables 插值后非法 JSON 的更清晰报错**：`GraphQLPreparationError` 新增 `.invalidVariablesJSONAfterVariables(message:line:column)`——`variables` 模板本身是合法 JSON 对象、`{{变量}}` 替换后不再合法时抛它，文案提示「原模板本身合法，通常是变量值里的引号、反斜杠或换行没转义——请转义变量值，或把值当 JSON 字面量写进 variables」；模板自己就写错的仍抛原 `.invalidVariablesJSON`（`normalizedVariablesJSON(_:rawTemplate:)` + `isCompleteObjectTemplate`）。
+- **本地状态模型**：新 `RunnerDraftState`（`Models/ProjectLocalState.swift`：collectionID / requestIDs / environmentID / concurrency（夹紧 1...32，越界回退默认）/ stopOnFirstFailure，逐字段容忍解码）；`ProjectLocalState` 新增可选 `runnerDraft`（nil 时不写键——旧 state.json 形状不变；嵌套字段坏掉当没存，其它字段不受影响）。
+- _（小）_ `RequestBodyFile.readAll()` 改 `.mappedIfSafe`（Q20）。
+
+**App**
+- **Runner 配置草稿持久化（ROADMAP 0.2 遗留）**：`runnerSelectedCollectionID` / `runnerSelectedRequestIDs` / `runnerEnvironmentID` / `runnerConcurrency` / `runnerStopOnFirstFailure` 的 `didSet` → `persistRunnerDraftIfReady()`（只有 `runnerDraftInitialized` 且不在载入项目期间才写盘）→ 写进项目 `.trequest/state.json` 的 `runnerDraft`（不进 Git）。`AppModel+Runner` 新增 `currentRunnerDraftState()` / `persistRunnerDraftIfReady()` / `restoreRunnerDraft(_:)`：打开项目时恢复（已不存在的集合 / 请求 / 环境丢引用；越界并发回退默认；有草稿即 `runnerDraftInitialized = true`，首次打开面板不再用当前选区覆盖；旧 state.json 没这个键 → 保持 defaults，首次打开面板仍按当前选区 / 环境预填）。`apply(store:)` 把 `isApplyingProjectState = true` 提前到清理段开头（清理把 @Published 设回默认值时 didSet 不写旧 / 新项目磁盘）。
+- **OAuth2 / 自定义 HTTP 凭证 401 → 强制刷新 → 重放一次（ROADMAP 0.2 遗留，`CredentialAuthRetry` 接线）**：`AppModel.startSend` 拿到 401 后：`CredentialAuthRetry.refreshCandidateIDs`（只看本次请求用到的凭证里 kind 为 OAuth2 / 自定义 HTTP 的，取 `credentialSummaries` 的 kind 表）→ 候选 id `CredentialCache.forceRefresh` → 任一成功则**不重跑前置脚本**（沿用第一次 `ExecutionPreparation` 的 workingRequest + `VariableScope.mergedContext` 变量表）重新 `RequestPreparer.prepare` 后重发一次。最多一次（重放后仍 401 照常显示 401）；刷新失败 / 重新准备失败保留原 401；Basic / Bearer / API Key 或无凭证引用的 401 不重试；历史只记最终一条；取消 / 切走按代次照旧作废。**不做**：SSE / WebSocket 与 Runner（批量）不自动重试（Runner 每项只尝试一次；文档已写）。
+- **审计 Q16 辅助窗口 ⌘Z**：`AppModel.auxiliaryWindowIdentifiers`（9 个：历史 / 凭证 / 环境 / 帮助 / 导入 cURL / Git / 批量运行 / 集合设置 / 分组设置）+ `isAuxiliaryWindowIdentifier(_:)` 纯逻辑；`isAuxiliaryEditorKeyWindow` 改用它——在历史 / 导入 cURL / 帮助 / Git / 批量运行窗口里没有文本可撤销时，菜单 ⌘Z / ⇧⌘Z 不再误撤主窗口集合操作；`CurlImportWindow.windowIdentifier` 改 internal。
+- **审计 Q12 历史时间格式缓存**：`HistoryFormatting` 的 `timeText` / `fullTimeText` 改走 `format(_:calendar:format:)`——按「语言 + 日历 + 时区 + 格式串」缓存 `DateFormatter`（静态字典 + 锁，取用与 `string(from:)` 同锁），不再每行每次重绘新建 `DateFormatter`。
+- **审计 Q14 图片预览后台解码**：`ResponseImageView` 的 `.task(id: fileURL)` 把 `makePreview`（ImageIO 读文件 + 下采样）放进 `Task.detached(priority: .userInitiated)`，回主线程再赋 `@State preview`（`DetachedImagePreview` `@unchecked Sendable` 盒子跨线程）；任务取消不写状态。`makePreview` / `sourcePixelSize` / `previewByteLimit` / `maxThumbnailPixelSize` 标 `nonisolated`（`SwiftUI.View` 是 `@MainActor`，不标 xcodebuild 报 3 条 Swift 6 告警）。
+- _（小）_ `BodyEditorSupport.loadBinaryFile` 读文件改 `.mappedIfSafe`（Q20）。
+
+**测试（1797 项；CORE 1392 + APP 405；较合入前 1771 = Core 1377 + App 394 新增 26 项）**
+- `RunnerExecutionTests` +3：请求级 `timeoutOverride` 压过 Runner 的 `perRequestTimeout`（0.2 vs 3 → timeout）、反过来延长（5 vs 0.15 → 成功）、`redirectPolicyOverride = none` 原样拿 302 且不跟随（默认跟到 200）。
+- `PmShimTests` +3 / 改 1：`pm.collectionVariables` 读集合变量（get / has / 没有集合上下文返回空、不读 env / context）、写入只读 warning 只记一次且忽略、后置脚本可读；`RequestExecution` 接线（前置 + 后置脚本从 `collection.inheritance(forRequestID:)` 拿到集合变量；不传 inheritance 为空表）。原「只读空值」用例改写为新语义。
+- `PostmanImporterTests` 改 1 / +1：prerequest / test 落地为真实脚本（原文相等 + warning 文案）+ 导入的脚本在沙箱里真能跑（`pm.environment.set` / `pm.collectionVariables.get` / `pm.test` 断言通过）。
+- `GraphQLTests` +3：模板合法但插值后非法 → `invalidVariablesJSONAfterVariables`（文案含「替换 {{变量}} 后」「转义」）、模板本身非法仍 `invalidVariablesJSON`、转义正确的变量值不误报。
+- 新 `ProjectLocalStateTests` 5：`RunnerDraftState` 往返 / 坏字段容忍与并发夹紧、`ProjectLocalState` 带草稿往返 / 无草稿不写键 + 旧文件解码 / 坏草稿回退 nil 保留其它字段。
+- 新 `AuthRetryAppModelTests` 6（`AuthRetryStubURLProtocol` 顺序回放 + 注入 `credentialHTTPTransport` 假刷新）：401 → 刷新 → 带新 token 重放 → 200、只记一条历史、刷新后的 token 写回；刷新后仍 401 只重放一次；刷新失败保留原 401 不重放；Bearer 凭证 401 不重试；无凭证引用 401 不重试；重放不重跑前置脚本（`scriptLogs` 仍只有一条 `pre-once`）。
+- `RunnerAppModelTests` +4：配置草稿写进 state.json 并在重新打开项目后恢复、过期集合 / 请求 / 环境与非法的并发被清理、没打开过面板不写盘 / 首次 `prepareRunnerDraft` 后改字段才落盘、旧 state.json 无草稿 → 未初始化。
+- `AuxiliaryWindowHostTests` +1：9 个辅助窗口标识全在 `AppModel.auxiliaryWindowIdentifiers` 且不误伤主窗口 / nil。
+- **测试编译 warning 清零（审计 Q24 的扩大版：基线 37 条 → 0）**：`var store` → `let`（8 处 App 测试）、`configureVault` 结果显式丢弃、`MutableClock.set(_:)` + Cookie 测试时钟改 `MutableClock`、`VariableResolverTests` / `SSEParserTests` 的并发捕获 `var` 改带锁小盒子、`CollectionGroupEditingTests` 未用 `b`、`ProjectSecretsTests` 未用 `root`、`RunnerExecutionTests` 未用 `withContext` + `defaultHandler` 改 `@Sendable` 闭包常量、`RequestOverrideTests` / `RequestInheritanceTests` / `VariablesInheritanceModelTests` 的 `.none` / `.follow` 改显式枚举类型、`CustomHTTPCredentialTests` `var configuration` → `let`、`NetworkTLSTests` 6 处 `try run(...)` → `_ = try run(...)`。
+- **修既有 flaky（审计 Q25 同类）**：`GitAppModelTests.testProjectProbeLoadsStatusBranchesAndCommits` 之前依赖「打开项目时排的后台刷新」在断言前跑完（基线 `test.sh` 在本轮就失败过一次：`commitLimits` 只有 `[8]`）→ 加 `waitUntil { service.commitLimits.count >= 2 }`。
+
+**文档**：`docs/ARCHITECTURE.md`（Postman 行 / pm.* 垫片 `pm.collectionVariables` 只读 + Postman 导入脚本落地 / OAuth2 401 重试 / Runner 请求级覆盖 + 草稿持久化 / state.json `runnerDraft` / §9 去掉「Runner 未读请求级超时覆盖」）；`docs/ROADMAP.md`（0.2 Runner / Postman / OAuth2 行、0.3 质量审计行、§6 验收加本轮新行为、计数校准 1797 / Core 1392 / App 405 / 143 文件约 47,500 行）；审计报告结论写在 `~/alma/scratch/audit-quality-0a8342e/REPORT-ROUND2.md`。
+**验证**：worktree `bash scripts/test.sh` **1797/1797** 绿（Core 1392 + App 405），测试编译 **0 warning**（基线 37）；合 main 后再跑一遍记录在合并提交。
+
 ### 新增（0.3 性能收尾：历史快照大 body 瘦身 + 二进制请求体文件引用 P0-E，`perf/body-storage`）
 
 **A. 历史快照大 body 瘦身（新 `Sources/TRequestCore/History/RequestHistorySlimming.swift` + `RequestHistoryBodyInfo`）**

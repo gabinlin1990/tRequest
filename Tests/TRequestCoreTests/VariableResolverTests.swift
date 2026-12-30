@@ -37,13 +37,13 @@ final class VariableResolverTests: XCTestCase {
     }
 
     func testProviderSeesTrimmedKeyAndCanDecline() {
-        var seen: [String] = []
+        let seen = LockedStringList()
         let resolver = VariableResolver(context: [:]) { key in
             seen.append(key)
             return nil
         }
         XCTAssertEqual(resolver.resolve("{{  spaced  }}"), "{{  spaced  }}", "provider 拒绝时原样保留")
-        XCTAssertEqual(seen, ["spaced"])
+        XCTAssertEqual(seen.values, ["spaced"])
     }
 
     func testNestedBracesDoNotSwallowText() {
@@ -208,5 +208,24 @@ final class VariableResolverTests: XCTestCase {
         ])
         XCTAssertEqual(resolved.map { $0.value }, ["1", "{{b}}"])
         XCTAssertEqual(diagnostics.unresolvedVariables, ["b"])
+    }
+}
+
+
+/// 线程安全字符串收集器（`VariableResolver` 的 provider 是 `@Sendable`，测试里不能直接改捕获的 `var`）。
+private final class LockedStringList: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+
+    func append(_ value: String) {
+        lock.lock()
+        items.append(value)
+        lock.unlock()
+    }
+
+    var values: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return items
     }
 }

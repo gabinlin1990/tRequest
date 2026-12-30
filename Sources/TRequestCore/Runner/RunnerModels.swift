@@ -146,7 +146,7 @@ public struct RunnerConfiguration: Codable, Equatable, Sendable {
 
     /// 并发数（同时在途的请求数上限）。实际生效值见 `effectiveConcurrency`（夹在 1...32）。
     public var concurrency: Int
-    /// 单请求超时（秒），交给 `HTTPClient.send(_:timeout:)`。
+    /// 单请求超时（秒），交给 `HTTPClient.send(_:timeout:)`。请求自己的 `timeoutOverride`（>0 且有限）优先。
     public var perRequestTimeout: TimeInterval
     /// 是否执行前置 / 后置脚本（false = 运行前把请求副本里的脚本清空）。
     public var executeScripts: Bool

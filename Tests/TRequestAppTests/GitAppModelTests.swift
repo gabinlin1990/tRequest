@@ -280,6 +280,9 @@ final class GitAppModelTests: XCTestCase {
 
         let model = makeModel(root: root, service: service)
         await model.performGitRefresh()
+        // 打开项目时排的后台刷新（`refreshGitStatus`）和这里直接 await 的刷新各读一次；
+        // 等它真的跑完再断言（不然是时序竞争：慢机器 / 快机器表现不同，Q25）。
+        _ = await waitUntil { service.commitLimits.count >= 2 }
 
         XCTAssertTrue(model.gitEnabled)
         XCTAssertEqual(model.gitState, .loaded(status, branches: sampleBranches(), commits: sampleCommits()))

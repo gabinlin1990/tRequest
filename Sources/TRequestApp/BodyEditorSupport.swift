@@ -190,7 +190,7 @@ enum BodyEditorSupport {
             return .tooLarge(fileName: fileName, byteCount: size, limit: maxBytes)
         }
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
             if data.count > maxBytes {
                 return .tooLarge(fileName: fileName, byteCount: data.count, limit: maxBytes)
             }

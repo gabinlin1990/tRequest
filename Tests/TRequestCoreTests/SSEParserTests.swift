@@ -300,13 +300,8 @@ final class SSEParserTests: XCTestCase {
     // MARK: - 时间戳
 
     func testReceivedAtUsesClockAtDispatchTime() {
-        let lock = NSLock()
-        var stamps = [Date(timeIntervalSince1970: 100), Date(timeIntervalSince1970: 200)]
-        let parser = SSEParser(limits: .default, now: {
-            lock.lock()
-            defer { lock.unlock() }
-            return stamps.isEmpty ? Date(timeIntervalSince1970: 0) : stamps.removeFirst()
-        })
+        let clock = SSEStampsClock([Date(timeIntervalSince1970: 100), Date(timeIntervalSince1970: 200)])
+        let parser = SSEParser(limits: .default, now: { clock.next() })
         var mutable = parser
         let events = mutable.feed("data: one\n\ndata: two\n\n")
         XCTAssertEqual(events.map(\.receivedAt), [Date(timeIntervalSince1970: 100), Date(timeIntervalSince1970: 200)])
@@ -366,5 +361,20 @@ final class SSEEventBufferTests: XCTestCase {
         XCTAssertTrue(buffer.events.isEmpty)
         XCTAssertEqual(buffer.totalAppended, 0)
         XCTAssertEqual(buffer.droppedCount, 0)
+    }
+}
+
+
+/// `SSEParser` 的 `now` 闭包是 `@Sendable`：用带锁的小盒子按顺序发时间戳（测试用）。
+private final class SSEStampsClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stamps: [Date]
+
+    init(_ stamps: [Date]) { self.stamps = stamps }
+
+    func next() -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return stamps.isEmpty ? Date(timeIntervalSince1970: 0) : stamps.removeFirst()
     }
 }

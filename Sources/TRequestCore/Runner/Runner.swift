@@ -332,9 +332,21 @@ public enum Runner {
 
         let resolvedURL = HistoryRedaction.maskURL(prepared.url.absoluteString)
 
+        // 请求级覆盖（与单发 `AppModel.startSend` 一致）：
+        // - `timeoutOverride`（>0 且有限）优先于 `configuration.perRequestTimeout`；
+        // - `redirectPolicyOverride` 没设（nil）时传 nil → 用 `HTTPClient` 自己的默认策略（跟随）。
+        // 注意 `HTTPClient.send(_ preparation:)` 不读 `APIRequest` 上的覆盖字段，所以这里必须显式传。
+        let effectiveTimeout = workingRequest.effectiveTimeout(default: configuration.perRequestTimeout)
+        let effectiveRedirectPolicy = workingRequest.effectiveRedirectPolicy
+
         let response: HTTPResponse
         do {
-            response = try await client.send(prepared, timeout: configuration.perRequestTimeout, cookieJar: cookieJar)
+            response = try await client.send(
+                prepared,
+                timeout: effectiveTimeout,
+                redirectPolicy: effectiveRedirectPolicy,
+                cookieJar: cookieJar
+            )
         } catch {
             let classification = RunnerText.classifyTransportError(error)
             if classification.status == .cancelled {

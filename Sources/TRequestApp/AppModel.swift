@@ -417,16 +417,41 @@ final class AppModel: ObservableObject {
     @Published var runnerReport: RunnerReport?
     /// 报告表格里选中的行（= `RunnerItemResult.index`，报告里的固定位置）。
     @Published var runnerSelectedItemID: Int?
-    /// 配置草稿：选中的集合（nil = 未选）。
-    @Published var runnerSelectedCollectionID: UUID?
+    /// 配置草稿：选中的集合（nil = 未选）。变更即写进 `.trequest/state.json`（`RunnerDraftState`）。
+    @Published var runnerSelectedCollectionID: UUID? {
+        didSet {
+            guard oldValue != runnerSelectedCollectionID else { return }
+            persistRunnerDraftIfReady()
+        }
+    }
     /// 配置草稿：勾选的请求 id（执行时按集合树顺序展开，SSE 请求由 Core 记跳过）。
-    @Published var runnerSelectedRequestIDs: Set<UUID> = []
+    @Published var runnerSelectedRequestIDs: Set<UUID> = [] {
+        didSet {
+            guard oldValue != runnerSelectedRequestIDs else { return }
+            persistRunnerDraftIfReady()
+        }
+    }
     /// 配置草稿：运行用环境 id（nil = 无环境；首次打开面板沿用当前选中环境）。
-    @Published var runnerEnvironmentID: UUID?
+    @Published var runnerEnvironmentID: UUID? {
+        didSet {
+            guard oldValue != runnerEnvironmentID else { return }
+            persistRunnerDraftIfReady()
+        }
+    }
     /// 配置草稿：并发数（1...32，默认 4）。
-    @Published var runnerConcurrency: Int = RunnerConfiguration.defaultConcurrency
+    @Published var runnerConcurrency: Int = RunnerConfiguration.defaultConcurrency {
+        didSet {
+            guard oldValue != runnerConcurrency else { return }
+            persistRunnerDraftIfReady()
+        }
+    }
     /// 配置草稿：某一项失败后不再开始新项。
-    @Published var runnerStopOnFirstFailure: Bool = false
+    @Published var runnerStopOnFirstFailure: Bool = false {
+        didSet {
+            guard oldValue != runnerStopOnFirstFailure else { return }
+            persistRunnerDraftIfReady()
+        }
+    }
     /// 配置草稿：数据源（nil = 单次迭代）。
     @Published var runnerDataSource: RunnerDataSource?
     /// 数据源文件名（界面显示用）。
@@ -492,7 +517,8 @@ final class AppModel: ObservableObject {
     /// 程序化改选区时跳过「按选区变化猜主项」的启发式。
     private var isApplyingSelection = false
     /// 载入项目 / 恢复本地状态期间改 `selectedEnvironmentID` 不回写磁盘。
-    private var isApplyingProjectState = false
+    /// 载入项目 / 恢复本地状态期间为 true：`selectedEnvironmentID` / 批量运行草稿的 didSet 不回写磁盘。
+    var isApplyingProjectState = false
     /// 环境变量编辑的防抖保存：攒着待写的环境 id，0.5 秒后一起落盘。
     private var pendingEnvironmentSaveIDs: Set<UUID> = []
     private var environmentSaveTask: Task<Void, Never>?
@@ -624,6 +650,9 @@ final class AppModel: ObservableObject {
         // 换项目前把旧项目的 Cookie Jar 落盘（写到旧项目的 `.trequest/cookies.json`），后面再载入新项目的。
         saveCookieJar()
 
+        // 从这里到「恢复本地状态」结束之前不改磁盘（`isApplyingProjectState`）：
+        // 下面的清理会把 @Published 属性设回默认值，它们的 didSet 不能把旧 / 新项目的 state.json 写乱。
+        isApplyingProjectState = true
         // 换项目：在途请求直接作废（Q9：旧响应不写进新项目的界面）。
         abortInFlightSend()
         // 换项目：批量运行状态 / 报告 / 配置草稿一起清掉（旧项目的报告不能挂在新项目上）。
@@ -659,11 +688,12 @@ final class AppModel: ObservableObject {
         credentialRefs = working.loadCredentialRefs()
         warnings = working.warnings
         refreshCredentialState()
-        // 恢复上次选中的环境 + 运行时上下文（`.trequest/state.json`，不进 Git）。存着的环境已不在 / 没有记录 → 无环境。
+        // 恢复上次选中的环境 + 运行时上下文 + 批量运行配置草稿（`.trequest/state.json`，不进 Git）。
+        // 存着的环境 / 集合 / 请求已不在 → 当作没存；没记录 → 无环境 / 无草稿。
         let localState = working.loadLocalState()
-        isApplyingProjectState = true
         selectedEnvironmentID = EnvironmentEditing.restoredSelection(storedID: localState.selectedEnvironmentID, in: environments)
         contextVariables = localState.contextVariables
+        restoreRunnerDraft(localState.runnerDraft)
         isApplyingProjectState = false
 
         // 换项目：清掉撤销栈、折叠状态、行内改名。
@@ -947,7 +977,7 @@ final class AppModel: ObservableObject {
                     storageDirectory: self.responseCacheDirectory(),
                     networkSettings: networkSettings
                 )
-                let result = try await client.send(preparation, timeout: effectiveTimeout, redirectPolicy: redirectPolicy, progress: { [weak self] bytesReceived, expectedBytes in
+                let progressHandler: HTTPProgressHandler = { [weak self] bytesReceived, expectedBytes in
                     Task { @MainActor [weak self] in
                         guard let self, self.isSending, self.sendGeneration == generation else { return }
                         self.downloadProgress = HTTPDownloadProgress(
@@ -955,11 +985,51 @@ final class AppModel: ObservableObject {
                             expectedBytes: expectedBytes
                         )
                     }
-                }, cookieJar: cookieJar)
+                }
+                var result = try await client.send(preparation, timeout: effectiveTimeout, redirectPolicy: redirectPolicy, progress: progressHandler, cookieJar: cookieJar)
                 // 发送完成后把 jar 落盘（响应 / 重定向里的 Set-Cookie 已由 Core 存进 jar，这里只负责写盘 + 刷新计数）。
                 self.saveCookieJar()
                 // 发送过程中被取消 / 切走：这次响应作废（Q1 / Q9）——不写 UI、不记历史。
                 guard self.sendGeneration == generation else { return }
+
+                // 401 → 强制刷新 OAuth2 / 自定义 HTTP 凭证 → 重放一次（`CredentialAuthRetry` 纯逻辑决策）：
+                // - 只对「本次请求用到的凭证里有 OAuth2 / 自定义 HTTP」的 401 触发；Basic / Bearer / API Key 不重试；
+                // - 最多一次（刷新后仍 401 就把 401 照常显示）；刷新失败 / 重新准备失败 → 保留原来的 401；
+                // - 不重跑前置脚本（沿用第一次的 workingRequest 与变量表，只重新解析凭证 / 变量）；
+                // - 只做单发 HTTP：SSE / WebSocket 没有这条重放，Runner（批量）见 `docs/ARCHITECTURE.md` §2。
+                if result.statusCode == 401 {
+                    let kinds = Dictionary(self.credentialSummaries.map { ($0.id, $0.kind) }, uniquingKeysWith: { _, latest in latest })
+                    let retryIDs = CredentialAuthRetry.refreshCandidateIDs(
+                        statusCode: result.statusCode,
+                        alreadyRetried: false,
+                        request: scriptPreparation.request,
+                        credentialKinds: kinds
+                    )
+                    var refreshedAny = false
+                    for id in retryIDs {
+                        if await credentials.forceRefresh(credentialID: id) { refreshedAny = true }
+                    }
+                    if refreshedAny {
+                        let workingRequest = scriptPreparation.request
+                        let variables = VariableScope.mergedContext(
+                            environment: scriptPreparation.environment,
+                            inheritance: inheritance,
+                            context: scriptPreparation.context,
+                            requestVariables: workingRequest.variables ?? []
+                        )
+                        if let retryPreparation = try? RequestPreparer.prepare(
+                            workingRequest,
+                            variables: variables,
+                            credentials: credentials,
+                            bodyStorageDirectory: cacheDirectory,
+                            projectDirectory: projectDirectory
+                        ) {
+                            result = try await client.send(retryPreparation, timeout: effectiveTimeout, redirectPolicy: redirectPolicy, progress: progressHandler, cookieJar: cookieJar)
+                            self.saveCookieJar()
+                            guard self.sendGeneration == generation else { return }
+                        }
+                    }
+                }
                 // 阶段 2：后置脚本 + 声明式断言（读响应体前缀 / 跑 JS，离开主线程做）。
                 let execution = await Task.detached(priority: .userInitiated) {
                     RequestExecution.complete(scriptPreparation, response: result)
@@ -2451,13 +2521,29 @@ final class AppModel: ObservableObject {
         redo()
     }
 
-    /// 当前 key window 是不是辅助编辑窗口（环境 / 凭证管理 / 集合与分组设置）。
+    /// 所有辅助窗口的 identifier（除主窗口外的独立窗口：历史 / 凭证 / 环境 / 集合·分组设置 / 导入 cURL / 帮助 / Git / 批量运行）。
+    /// 在这些窗口里没有文本可撤销时，菜单 ⌘Z / ⇧⌘Z 不该去撤主窗口的集合操作（审计 Q16）。
+    static let auxiliaryWindowIdentifiers: Set<String> = [
+        HistoryWindow.windowIdentifier,
+        CredentialManagerWindow.windowIdentifier,
+        EnvironmentManagerWindow.windowIdentifier,
+        HelpWindow.windowIdentifier,
+        CurlImportWindow.windowIdentifier,
+        GitWindow.windowIdentifier,
+        RunnerWindow.windowIdentifier,
+        ScopeSettingsWindow.collectionWindowIdentifier,
+        ScopeSettingsWindow.groupWindowIdentifier
+    ]
+
+    /// 纯逻辑：给定 key window 的标识，判断它是不是辅助窗口（nil / 未知标识 → false）。
+    static func isAuxiliaryWindowIdentifier(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return auxiliaryWindowIdentifiers.contains(identifier)
+    }
+
+    /// 当前 key window 是不是辅助窗口（不在辅助窗口里时菜单撤销才落到主窗口集合操作）。
     private var isAuxiliaryEditorKeyWindow: Bool {
-        guard let identifier = NSApp.keyWindow?.identifier?.rawValue else { return false }
-        return identifier == EnvironmentManagerWindow.windowIdentifier
-            || identifier == CredentialManagerWindow.windowIdentifier
-            || identifier == ScopeSettingsWindow.collectionWindowIdentifier
-            || identifier == ScopeSettingsWindow.groupWindowIdentifier
+        Self.isAuxiliaryWindowIdentifier(NSApp.keyWindow?.identifier?.rawValue)
     }
 
     private func performTextUndo(redoing: Bool) -> Bool {
@@ -3055,13 +3141,14 @@ final class AppModel: ObservableObject {
         persistLocalState()
     }
 
-    /// 把 `.trequest/state.json` 里的本地状态整份写盘：选中环境 + 运行时上下文变量（两者互不覆盖）。
-    private func persistLocalState() {
+    /// 把 `.trequest/state.json` 里的本地状态整份写盘：选中环境 + 运行时上下文变量 + 批量运行配置草稿（互不覆盖）。
+    func persistLocalState() {
         guard !isApplyingProjectState, let store else { return }
         do {
             try store.saveLocalState(ProjectLocalState(
                 selectedEnvironmentID: selectedEnvironmentID,
-                contextVariables: contextVariables
+                contextVariables: contextVariables,
+                runnerDraft: runnerDraftInitialized ? currentRunnerDraftState() : nil
             ))
         } catch {
             message = L10n.t("记住环境选择失败：\(describe(error))", "Failed to remember the environment selection: \(describe(error))")

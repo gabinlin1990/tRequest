@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（i18n `feat/i18n` 合入后）· 单测：`scripts/test.sh` 1771 项全绿（Core 1377 + App 394）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`perf/body-storage` 合入后）· 单测：`scripts/test.sh` 1797 项全绿（Core 1392 + App 405）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -32,13 +32,13 @@
 
 | 项 | 状态 | 优先级 | 来源 |
 |---|---|---|---|
-| **批量 Runner UI + 报告导出**：运行面板 / 表格视图 + 阈值配色 / JUnit + JSON 导出 / 进度与取消已落地（Core `f0f49cf` + App 窗口 `feat/runner-ui`，菜单「运行 → 运行集合…」⇧⌘R / 集合右键）；仍缺配置持久化（草稿只在会话内存） | ✅ / ⬜ | P0（0.2 主线） | PRD §6 · 架构§5 |
+| **批量 Runner UI + 报告导出**：运行面板 / 表格视图 + 阈值配色 / JUnit + JSON 导出 / 进度与取消已落地（Core `f0f49cf` + App 窗口 `feat/runner-ui`，菜单「运行 → 运行集合…」⇧⌘R / 集合右键）；配置草稿持久化 ✅（`.trequest/state.json` 的 `runnerDraft`：集合 / 勾选请求 / 环境 / 并发 / 首错即停，重开恢复；请求级超时 / 重定向覆盖在 Runner 生效；`chore/audit-quality-p2`） | ✅ | P0（0.2 主线） | PRD §6 · 架构§5 |
 | **多级变量 / secret / 继承的 App 编辑 UI**：集合 / 分组 / 请求级变量编辑、secret 打码显示（SecureField + 私密列）、继承预览（认证 tab 继承来源小字 / 发送与 Runner / SSE 都带 inheritance）、环境 / 集合 / 分组 / 请求级 secret 存本机 `.trequest/secrets.json` 并回填（`feat/vars-ui` 已落地） | ✅ | P0（0.2 主线） | PRD §8 · 架构§9 |
 | **GraphQL Core + UI**：query / mutation 编辑 + variables + operationName（请求编辑区三选模式 HTTP / SSE / GraphQL、Query 编辑器、Variables JSON 校验 / 格式化、Operation Name、未定义变量提示）、响应体上方 `data` / `errors` 结果条（按需解析 + 缓存）已落地（Core `b8984e2` + App `feat/graphql-ui`）；仍缺 schema 内省 / 字段补全、subscription（待 WebSocket） | ✅ / ⬜ | P0（0.2 主线） | PRD §1.1 · 架构§7 |
 | **SSE 收尾**：自动重连（`retry` / `Last-Event-ID`）、后置脚本 / 断言求值、事件搜索 / 过滤 / 另存、响应头 tab（第一版已在 main `ef5ede0`） | ⬜ | P1 | PRD §1 · 架构§13 |
 | **OpenAPI 导入 / 导出 UI 完整化**：覆盖策略、大文件进度、往返提示（Core + App 已在 main `6528f01`） | ⬜ | P1 | PRD §2 · 架构§7 |
-| **Postman 导入完整化 + `pm.*` 垫片**：`pm.environment` / `pm.variables` / `pm.test` 映射到脚本沙箱桥接（导入已在 main `6528f01`） | ⬜ | P1（垫片 P2） | PRD §8 · 竞品调研 |
-| **OAuth2 + 自定义 HTTP 凭证**：已进 main `eb57b2c`，随 0.2 发版；补 401 后自动刷新重试（`CredentialAuthRetry` 已写未接） | ✅ / ⬜ | P1 | PRD §4 · 架构§2 |
+| **Postman 导入完整化 + `pm.*` 垫片**：`pm.environment` / `pm.variables` / `pm.test` 映射到脚本沙箱桥接（导入已在 main `6528f01`）✅ 垫片已落地（`feat/pm-shim`）；Postman 导入的 prerequest / test 脚本现在直接落到前置 / 后置脚本执行（不再注释保留）、`pm.collectionVariables` 读集合级变量只读快照（`chore/audit-quality-p2`）。仍余：集合级 / 分组级脚本不导入、`pm.sendRequest` / `pm.cookies` / `pm.iterationData` 等不在垫片内 | ✅ / ⬜ | P1（垫片 P2） | PRD §8 · 竞品调研 |
+| **OAuth2 + 自定义 HTTP 凭证**：已进 main `eb57b2c`，随 0.2 发版；401 后强制刷新 + 重放一次已接（单发 HTTP；`chore/audit-quality-p2`：仅 OAuth2 / 自定义 HTTP 凭证、最多一次、不重跑前置脚本；Runner / SSE / WS 不重试） | ✅ | P1 | PRD §4 · 架构§2 |
 | **网络设置**：已在 main `43e9eb7`，随 0.2 发版；请求级超时 / 重定向编辑 UI 已落地（请求编辑区「变量」tab 的请求级覆盖，`feat/vars-ui`）；仍缺 SOCKS 用户名密码认证 | ✅ / ⬜ | P1（SOCKS P2） | PRD §1 · 架构§4 |
 | 代码生成：只读预览面板 / 另存为文件（四语言生成已在 main `6528f01`） | ⬜ | P2 | PRD §8 · 竞品调研 |
 | 响应大小上限（安全审计 L5，可配置） | ⬜ | P1 | 审计 |
@@ -60,7 +60,7 @@
 | CI：GitHub Actions（`.github/workflows/ci.yml`：`test` job = `scripts/test.sh` + `scripts/lint.sh` + 非阻塞 `scripts/coverage.sh`；`app-build` job = `scripts/build-app.sh` + artifact；`docs/CI.md`） | ✅ / ⬜（仍缺无窗口 bench job、GitHub 上首次真跑验证） | P1 | 用户 · 工程化 |
 | 覆盖率统计（`scripts/coverage.sh`：`swift test --enable-code-coverage` + `llvm-cov`，基线行 57.21% / 区域 67.24% / 函数 60.02–60.06%）+ 静态检查脚本（`scripts/lint.sh`，零依赖，基线 0 失败 0 告警） | ✅ | P2 | 工程化 |
 | 记忆 / 性能收尾：P0-E 残留（binary 只存文件路径，去掉 base64 内嵌 JSON）✅（`perf/body-storage`：≥16 KB 外置 `.trequest/files/<sha256>.bin` + `binaryFile` 引用，旧内联兼容 / 再保存迁移，sha256 校验，孤儿清理；`schemaVersion` 不变——纯追加字段；内存仍读回 base64）；历史大 body 快照 ✅（`RequestHistorySlimming`：raw/GraphQL 4 KB、form/multipart 8 KB、binary 不存数据、单条 64 KB；截断条目禁重放）；辅助窗复用削峰 ✅（H5）；行号尺 / tokenize 热点 ✅（H3/H1）；仍余：`AppModel` 拆分 ⬜、撤销内存快照仍带大 base64（不落盘）⬜ | ✅ / ⬜ | P1 | `docs/MEMORY.md` §6 |
-| 质量审计 P2 / P3 清理 + 无障碍完善（`accessibilityLabel` 全覆盖、表头排序、拖拽插入指示线、多选整组拖） | ⬜ | P1 / P2 | 审计 · HIG 调研 |
+| 质量审计 P2 / P3 清理 ✅（`chore/audit-quality-p2`：审计里可修的低 / 中风险项 + 测试编译 warning 清零 + 文档计数校准，逐条结论见 `~/alma/scratch/audit-quality-0a8342e/REPORT-ROUND2.md`；剩 Q13 拆分 / Q15 复制图片整读 / Q18 列表缓存 / Cookie 管理窗为已知遗留）/ 无障碍完善（`accessibilityLabel` 全覆盖、表头排序、拖拽插入指示线、多选整组拖）⬜ | ✅ / ⬜ | P1 / P2 | 审计 · HIG 调研 |
 | Developer ID 公证评估（公开放发前提；现 Apple Development + Hardened Runtime） | ⬜ | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
 | 体验补尾：首次引导 / 空状态、外观与字体设置、撤销覆盖更多动作、菜单 / 快捷键补全 | ⬜ | P2 | PRD §7 · 用户 |
 
@@ -77,7 +77,7 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 46,200 行（`Sources/` 141 个 Swift 文件），1738 个 XCTest（Core 1347 + App 391）。
+代码约 47,500 行（`Sources/` 143 个 Swift 文件），1797 个 XCTest（Core 1392 + App 405）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
@@ -264,6 +264,7 @@
 - [ ] 发版包：`make-release.sh` 产物装到 `/Applications` 后同样跑一遍
 - [ ] 质量修复批次新增的 UI 行为（同样只看过编译）：请求区「准备告警」小字条、发送前「项目外文件」确认弹窗（默认按钮「取消」）、滚动 / 输入时的高亮与行号刷新、辅助窗口关窗即释放（重开重建）、凭证窗关闭后明文草稿清空
 - [ ] SSE：请求名旁 HTTP / SSE 分段切换、SSE 模式隐藏「请求体」tab 与说明条、响应区 `SSEStreamView`（事件列表 / 自动滚动 / 点选详情 / 复制 data / 停止 / 清空 / 错误条）、工具条与菜单「连接 / 停止 SSE」、真实远端 `text/event-stream` 服务（含 gzip / HTTP/2 / 长连接空闲超时）
+- [ ] `chore/audit-quality-p2` 新增行为（只编译 + 单测）：OAuth2 凭证 401 自动刷新并重放一次（响应显示最终结果、历史一条）、批量运行配置草稿关窗 / 重启后恢复、Postman 导入的 prerequest / test 脚本直接执行（`pm.*` 垫片）、GraphQL variables 插值后非法 JSON 的转义提示、历史时间格式（缓存 formatter 后仍正确）、图片预览后台解码、在辅助窗口里按 ⌘Z 不撤主窗口集合操作
 - [ ] 批量运行窗（菜单「运行 → 运行集合…」⇧⌘R / 侧栏集合右键「运行集合…」）：集合 / 环境 / 并发 Stepper / 首错即停 / 数据源 CSV·JSON（文件面板、文件名 + 行数、错误内联、清除）/ 请求勾选清单（全选 / 全不选）/ 运行 → 停止 / 进度条 / 统计条与状态码分布 / `Table` 阈值配色与行选中详情 / 清空结果 / 导出 JUnit XML·JSON（NSSavePanel）/ 关窗重开报告仍在
 
 ---

@@ -39,13 +39,15 @@ final class PmShimTests: XCTestCase {
         _ script: String,
         request: ScriptRequest? = nil,
         environment: [String: String] = [:],
-        context: [String: String] = [:]
+        context: [String: String] = [:],
+        collectionVariables: [String: String] = [:]
     ) -> PreRequestScriptResult {
         ScriptEngine.runPreRequest(
             script: script,
             request: request ?? makeRequest(),
             environment: environment,
-            context: context
+            context: context,
+            collectionVariables: collectionVariables
         )
     }
 
@@ -55,6 +57,7 @@ final class PmShimTests: XCTestCase {
         response: ScriptResponseSnapshot? = nil,
         environment: [String: String] = [:],
         context: [String: String] = [:],
+        collectionVariables: [String: String] = [:],
         request: ScriptRequest? = nil
     ) -> PostResponseScriptResult {
         ScriptEngine.runPostResponse(
@@ -62,6 +65,7 @@ final class PmShimTests: XCTestCase {
             response: response ?? makeSnapshot(),
             environment: environment,
             context: context,
+            collectionVariables: collectionVariables,
             request: request
         )
     }
@@ -200,24 +204,55 @@ final class PmShimTests: XCTestCase {
         XCTAssertEqual(result.contextMutations, [.set(key: "g", value: "1"), .unset(key: "g")])
     }
 
-    func testPmCollectionVariablesReturnEmptyAndWarnOnce() {
+    func testPmCollectionVariablesReadCollectionScopeAndAreReadOnly() {
+        let script = """
+        console.log('get=' + pm.collectionVariables.get('baseUrl'));
+        console.log('has=' + pm.collectionVariables.has('baseUrl') + ',' + pm.collectionVariables.has('missing'));
+        console.log('fallback=' + (pm.collectionVariables.get('missing') === null));
+        console.log('env=' + (pm.collectionVariables.get('onlyEnv') === null));
+        console.log('ctx=' + (pm.collectionVariables.get('onlyContext') === null));
+        pm.collectionVariables.set('x', '1');
+        console.log('unset=' + pm.collectionVariables.unset('x'));
+        console.log('after=' + pm.collectionVariables.get('baseUrl'));
+        """
+        let result = runPre(
+            script,
+            environment: ["onlyEnv": "e"],
+            context: ["onlyContext": "c"],
+            collectionVariables: ["baseUrl": "https://api.example.com", "off": ""]
+        )
+        XCTAssertNil(result.error, result.error?.message ?? "")
+        let warnings = result.logs.filter { $0.contains("pm.collectionVariables 只读") }
+        XCTAssertEqual(warnings.count, 1, "写入只记一条 warning：\(result.logs)")
+        // warning 在第一次 set 时输出（位于 unset 那行之前）。
+        XCTAssertEqual(result.logs.first, "get=https://api.example.com", "读不打 warning：\(result.logs)")
+        XCTAssertTrue(result.logs.contains("has=true,false"))
+        XCTAssertTrue(result.logs.contains("fallback=true"))
+        XCTAssertTrue(result.logs.contains("env=true"), "pm.collectionVariables 不读环境变量")
+        XCTAssertTrue(result.logs.contains("ctx=true"), "pm.collectionVariables 不读 context")
+        XCTAssertTrue(result.logs.contains("after=https://api.example.com"), "写入被忽略，读到的仍是集合变量")
+        XCTAssertEqual(result.logs.count, 8)
+        XCTAssertEqual(result.context, ["onlyContext": "c"], "collectionVariables 不写 context")
+        XCTAssertEqual(result.environment, ["onlyEnv": "e"], "collectionVariables 不写 env")
+        XCTAssertTrue(result.environmentMutations.isEmpty)
+        XCTAssertTrue(result.contextMutations.isEmpty)
+    }
+
+    func testPmCollectionVariablesWithoutCollectionContextReturnEmpty() {
         let script = """
         console.log('get=' + pm.collectionVariables.get('x'));
         console.log('has=' + pm.collectionVariables.has('x'));
-        pm.collectionVariables.set('x', '1');
-        console.log('unset=' + pm.collectionVariables.unset('x'));
-        console.log('get2=' + pm.collectionVariables.get('y'));
         """
-        let result = runPre(script, environment: ["e": "1"], context: ["c": "2"])
+        let result = runPre(script)
         XCTAssertNil(result.error, result.error?.message ?? "")
-        let warnings = result.logs.filter { $0.contains("pm.collectionVariables 暂不支持") }
-        XCTAssertEqual(warnings.count, 1, "只记一条 warning：\(result.logs)")
-        // 第一次 get 求值时先输出 warning（在外层 console.log 之前）。
-        XCTAssertEqual(result.logs, [warnings[0], "get=null", "has=false", "unset=false", "get2=null"])
-        XCTAssertEqual(result.context, ["c": "2"], "collectionVariables 不写 context")
-        XCTAssertEqual(result.environment, ["e": "1"], "collectionVariables 不写 env")
-        XCTAssertTrue(result.environmentMutations.isEmpty)
-        XCTAssertTrue(result.contextMutations.isEmpty)
+        XCTAssertEqual(result.logs, ["get=null", "has=false"], "没有集合变量时不打 warning，只读空值")
+    }
+
+    func testPmCollectionVariablesReadableInPostResponse() {
+        let script = "console.log(pm.collectionVariables.get('baseUrl') + pm.response.code);"
+        let result = runPost(script, collectionVariables: ["baseUrl": "https://api.example.com/"])
+        XCTAssertNil(result.error, result.error?.message ?? "")
+        XCTAssertEqual(result.logs, ["https://api.example.com/200"])
     }
 
     // MARK: - pm.request
@@ -735,5 +770,47 @@ final class PmShimTests: XCTestCase {
         XCTAssertEqual(result.assertions.count, 1)
         XCTAssertEqual(result.assertions.first?.name, "id is 7")
         XCTAssertEqual(result.assertions.first?.passed, true)
+    }
+
+    func testRequestExecutionPassesCollectionVariablesToPreAndPostScripts() async throws {
+        MockURLProtocol.reset(stub: .init(
+            statusCode: 200,
+            headers: ["Content-Type": "application/json"],
+            body: Data("{\"id\":7}".utf8)
+        ))
+        defer { MockURLProtocol.reset() }
+        let request = APIRequest(
+            name: "coll",
+            method: .get,
+            url: "{{baseUrl}}/users",
+            preRequestScript: "console.log('pre=' + pm.collectionVariables.get('token'));",
+            postResponseScript: "console.log('post=' + pm.collectionVariables.get('baseUrl'));"
+        )
+        let collection = CollectionGroup(
+            name: "C",
+            items: [.request(request)],
+            variables: [
+                KeyValueItem(key: "baseUrl", value: "https://api.test"),
+                KeyValueItem(key: "token", value: "t-1"),
+                KeyValueItem(key: "disabled", value: "no", enabled: false)
+            ]
+        )
+        let inheritance = collection.inheritance(forRequestID: request.id)
+        let client = HTTPClient(configuration: MockURLProtocol.makeConfiguration())
+        let result = try await RequestExecution.run(request, inheritance: inheritance, client: client, timeout: 10)
+        XCTAssertNil(result.scriptError, result.scriptError?.message ?? "")
+        XCTAssertEqual(result.scriptLogs, ["pre=t-1", "post=https://api.test"])
+        XCTAssertEqual(result.response?.statusCode, 200)
+
+        // 不传 inheritance：集合变量表为空 → pm.collectionVariables 读不到（URL 用字面量，不依赖集合变量）。
+        let bareRequest = APIRequest(
+            name: "bare",
+            method: .get,
+            url: "https://api.test/users",
+            preRequestScript: request.preRequestScript,
+            postResponseScript: request.postResponseScript
+        )
+        let bare = try await RequestExecution.run(bareRequest, client: client, timeout: 10)
+        XCTAssertEqual(bare.scriptLogs, ["pre=null", "post=null"])
     }
 }

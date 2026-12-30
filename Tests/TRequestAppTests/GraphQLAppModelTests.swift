@@ -33,7 +33,7 @@ final class GraphQLAppModelTests: XCTestCase {
     }
 
     private func openProject(_ root: URL, requests: [APIRequest]) throws -> AppModel {
-        var store = try ProjectStore.createProject(at: root, name: "graphql-test", initGit: false)
+        let store = try ProjectStore.createProject(at: root, name: "graphql-test", initGit: false)
         try store.save(collection: CollectionGroup(name: "集合", items: requests.map { .request($0) }))
         let model = AppModel()
         model.urlSessionConfiguration = HistoryStubURLProtocol.makeConfiguration()

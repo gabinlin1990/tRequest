@@ -117,7 +117,7 @@ final class VariablesInheritanceModelTests: XCTestCase {
     }
 
     func testCollectionEmptyVariablesAndNoneAuthNormalizeToNil() throws {
-        let collection = CollectionGroup(name: "C", items: [], variables: [], headers: [], auth: .none)
+        let collection = CollectionGroup(name: "C", items: [], variables: [], headers: [], auth: APIAuthRef.none)
         XCTAssertNil(collection.variables)
         XCTAssertNil(collection.headers)
         XCTAssertNil(collection.auth)

@@ -256,18 +256,19 @@ enum PmShim {
         return call("env.has", [String(key)]);
       };
 
-      // tRequest 脚本沙箱没有集合变量作用域：只读空值 + 首次访问记一条 warning（不抛错）。
-      var collectionWarningLogged = false;
-      function warnCollectionVariables() {
-        if (collectionWarningLogged) return;
-        collectionWarningLogged = true;
-        logWith(["[pm] pm.collectionVariables 暂不支持：tRequest 脚本没有集合变量作用域，已返回空值（请改用 pm.environment 或 pm.variables）"]);
+      // pm.collectionVariables → 集合级变量（只读快照：当前集合的启用的变量；没有集合上下文时就是空表）。
+      // 读（get / has）走 native collection.*；写（set / unset）不支持（脚本改不了项目集合），首次写记一条 warning。
+      var collectionWriteWarningLogged = false;
+      function warnCollectionVariablesReadOnly() {
+        if (collectionWriteWarningLogged) return;
+        collectionWriteWarningLogged = true;
+        logWith(["[pm] pm.collectionVariables 只读：tRequest 脚本不能修改集合变量（已忽略写入；要改运行时变量请用 pm.environment 或 pm.variables）"]);
       }
       var pmCollectionVariables = makeNullObject();
-      pmCollectionVariables.get = function () { warnCollectionVariables(); return null; };
-      pmCollectionVariables.has = function () { warnCollectionVariables(); return false; };
-      pmCollectionVariables.set = function () { warnCollectionVariables(); return undefined; };
-      pmCollectionVariables.unset = function () { warnCollectionVariables(); return false; };
+      pmCollectionVariables.get = function (key) { return call("collection.get", [String(key)]); };
+      pmCollectionVariables.has = function (key) { return call("collection.has", [String(key)]) === true; };
+      pmCollectionVariables.set = function () { warnCollectionVariablesReadOnly(); return undefined; };
+      pmCollectionVariables.unset = function () { warnCollectionVariablesReadOnly(); return false; };
 
       // pm.request：映射 request 桥（前置脚本 + 传入请求快照的后置脚本）。
       var pmRequest = null;

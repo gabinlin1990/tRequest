@@ -76,11 +76,11 @@ final class NetworkTLSTests: XCTestCase {
         }
 
         // CA
-        try run(["req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        _ = try run(["req", "-x509", "-newkey", "rsa:2048", "-nodes",
                  "-keyout", path("ca.key"), "-out", path("ca.crt"),
                  "-days", "2", "-subj", "/CN=tRequest Test CA"])
         // 服务端证书（SAN 127.0.0.1）
-        try run(["req", "-newkey", "rsa:2048", "-nodes",
+        _ = try run(["req", "-newkey", "rsa:2048", "-nodes",
                  "-keyout", path("server.key"), "-out", path("server.csr"),
                  "-subj", "/CN=127.0.0.1"])
         let serverExt = """
@@ -90,11 +90,11 @@ final class NetworkTLSTests: XCTestCase {
         extendedKeyUsage=serverAuth
         """
         try serverExt.write(toFile: path("server.ext"), atomically: true, encoding: .utf8)
-        try run(["x509", "-req", "-in", path("server.csr"),
+        _ = try run(["x509", "-req", "-in", path("server.csr"),
                  "-CA", path("ca.crt"), "-CAkey", path("ca.key"), "-CAcreateserial",
                  "-out", path("server.crt"), "-days", "2", "-extfile", path("server.ext")])
         // 客户端证书
-        try run(["req", "-newkey", "rsa:2048", "-nodes",
+        _ = try run(["req", "-newkey", "rsa:2048", "-nodes",
                  "-keyout", path("client.key"), "-out", path("client.csr"),
                  "-subj", "/CN=tRequest Test Client"])
         let clientExt = """
@@ -103,12 +103,12 @@ final class NetworkTLSTests: XCTestCase {
         extendedKeyUsage=clientAuth
         """
         try clientExt.write(toFile: path("client.ext"), atomically: true, encoding: .utf8)
-        try run(["x509", "-req", "-in", path("client.csr"),
+        _ = try run(["x509", "-req", "-in", path("client.csr"),
                  "-CA", path("ca.crt"), "-CAkey", path("ca.key"), "-CAcreateserial",
                  "-out", path("client.crt"), "-days", "2", "-extfile", path("client.ext")])
         // 客户端 p12
         let password = "trequest-test-pass"
-        try run(["pkcs12", "-export", "-in", path("client.crt"), "-inkey", path("client.key"),
+        _ = try run(["pkcs12", "-export", "-in", path("client.crt"), "-inkey", path("client.key"),
                  "-certfile", path("ca.crt"), "-out", path("client.p12"),
                  "-passout", "pass:\(password)"])
         // 服务端叶子证书 DER → SHA-256 指纹

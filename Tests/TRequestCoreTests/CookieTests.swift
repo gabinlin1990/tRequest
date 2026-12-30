@@ -305,10 +305,10 @@ final class CookieTests: XCTestCase {
 
     func testJarSameNameDifferentPathKeptSeparately() {
         let jar = CookieJar(clock: { [fixedNow] in fixedNow })
-        var clock = fixedNow
-        let jarWithClock = CookieJar(clock: { clock })
+        let clock = MutableClock(fixedNow)
+        let jarWithClock = CookieJar(clock: { clock.now })
         jarWithClock.store(setCookieHeaders: ["a=root; Path=/"], for: url("http://example.com/"))
-        clock = fixedNow.addingTimeInterval(1)
+        clock.advance(1)
         jarWithClock.store(setCookieHeaders: ["a=api; Path=/api"], for: url("http://example.com/"))
         XCTAssertEqual(jarWithClock.count, 2)
         XCTAssertEqual(jarWithClock.cookieHeader(for: url("http://example.com/api/x")), "a=api; a=root", "长 path 在前")
@@ -420,14 +420,14 @@ final class CookieTests: XCTestCase {
     }
 
     func testJarRemoveExpiredAndRemoveAll() {
-        var clock = fixedNow
-        let jar = CookieJar(clock: { clock })
+        let clock = MutableClock(fixedNow)
+        let jar = CookieJar(clock: { clock.now })
         jar.store(setCookieHeaders: ["short=1; Max-Age=10; Path=/"], for: url("http://example.com/"))
         jar.store(setCookieHeaders: ["long=2; Max-Age=1000; Path=/"], for: url("http://example.com/"))
         jar.store(setCookieHeaders: ["session=3; Path=/"], for: url("http://example.com/"))
         XCTAssertEqual(jar.count, 3)
 
-        clock = fixedNow.addingTimeInterval(20)
+        clock.advance(20)
         XCTAssertEqual(jar.cookieHeader(for: url("http://example.com/")), "long=2; session=3", "过期的不带")
         XCTAssertEqual(jar.removeExpired(), 1)
         XCTAssertEqual(jar.count, 2)
@@ -438,10 +438,10 @@ final class CookieTests: XCTestCase {
     }
 
     func testJarEvictsOldestWhenOverMaxCount() {
-        var clock = fixedNow
-        let jar = CookieJar(maxCount: 3, clock: { clock })
+        let clock = MutableClock(fixedNow)
+        let jar = CookieJar(maxCount: 3, clock: { clock.now })
         for (index, name) in ["a", "b", "c", "d"].enumerated() {
-            clock = fixedNow.addingTimeInterval(Double(index))
+            clock.set(fixedNow.addingTimeInterval(Double(index)))
             jar.store(setCookieHeaders: ["\(name)=\(index); Path=/"], for: url("http://example.com/"))
         }
         XCTAssertEqual(jar.count, 3)
