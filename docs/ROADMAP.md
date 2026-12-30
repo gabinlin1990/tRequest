@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-30（Asia/Shanghai）· 基线：`main` `a44015f` · 单测：`scripts/test.sh` 428 项全绿
+> 更新：2026-12-30（Asia/Shanghai）· 基线：`main`（M3 接线合入后）· 单测：`scripts/test.sh` 638 项全绿
 > 用途：一眼看清「做了什么 / 还差什么 / 下一步做什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ 用户。
@@ -9,7 +9,7 @@
 
 ## 1. 已完成（截至 2026-12-30）
 
-代码约 12,400 行（`Sources/` 51 个 Swift 文件），428 个 XCTest。
+代码约 18,400 行（`Sources/` 65 个 Swift 文件），638 个 XCTest（Core 540 + App 98）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
@@ -27,6 +27,8 @@
 | M1 cURL | `CurlParser` 导入窗口（⇧⌘I）、`CurlGenerator` 复制为 cURL（⇧⌘C / 侧栏右键 / 编辑区按钮）、环境解析与警告 | `804b883` |
 | M1 请求历史 | `.trequest/history/history.json`（不入 Git，最多 200 条，只存请求快照 + ≤4096 字预览）；历史窗口（⇧⌘H）搜索 / 重放 / 载入到编辑器 / 删除 / 清空 | `9b4f87f` |
 | M2 第一版 凭证 | Keychain 主密钥 + AES-256-GCM vault（AAD 绑定凭证 id、0600/0700、原子写）；Basic / Bearer / API Key 注入（显式头优先）；`{{cred:id}}`；凭证管理窗（⇧⌘K）+ 认证 tab 下拉 | `94af314` |
+| M3 第一版 脚本 / 断言内核 | `ScriptEngine`（JavaScriptCore 沙箱：request / response / env / context / assert / console / credential，超时 / 日志 / 响应体前缀上限）、`AssertionEngine`（声明式断言 + 脚本断言共用求值）、`JSONPath`（纯 Core，未接 UI） | `0629606` |
+| M3 接线 脚本 / 断言 UI | 发送流程编排 `RequestExecution`（前置 → 变量解析 → 发送 → 声明式断言 + 后置；context > 环境变量；前置出错中止发送）；`APIRequest` 脚本 / 断言字段 + `ProjectLocalState.contextVariables`（`.trequest/state.json`）；请求编辑区「脚本」「断言」tab，响应区「测试」tab（断言结果 / 脚本错误 / 日志 / 状态行摘要），环境菜单「清空变量上下文」 | `feat/script-ui` |
 
 ---
 
@@ -63,14 +65,14 @@
 | WebSocket（M7）：连接管理、收发文本/二进制帧、消息时间线 | P2 | PRD §1.1 · 架构§7 |
 | gRPC（M7）：`.proto` / 服务端反射一元调用，状态码 + metadata；**需先评估零依赖下自研 HTTP/2 帧的成本** | P2 | PRD §1.1 · 架构§4/§7 |
 
-### 3.3 脚本与断言（差异化重点）
+### 3.3 脚本与断言（差异化重点）——四项已在 M3 落地（见 §1；批量断言套件 / Runner 仍待做）
 
 | 项 | 优先级 | 来源 |
 |---|---|---|
-| JavaScriptCore 沙箱：白名单桥接（`request` / `env` / `context` / `cred` / `assert`），不暴露文件系统 / fetch / 进程，`terminateExecution` 超时 | P0 | PRD §5 · 架构§3（M3） |
-| 前置脚本（改参数 / 头 / 调凭证）与后置脚本（提取响应字段写 `context`） | P0 | PRD §5 · 架构§3 |
-| 断言：状态码、JSONPath、响应时间阈值、字段存在性 | P0 | PRD §5 · 架构§3 |
-| 上下文链式传递：上一请求输出变量给下一请求用 | P0 | PRD §5 |
+| ✅ JavaScriptCore 沙箱：白名单桥接（`request` / `env` / `context` / `cred` / `assert`），不暴露文件系统 / fetch / 进程，执行超时（`JSContextGroupSetExecutionTimeLimit`，私有符号，符号缺失时退化） | P0 | PRD §5 · 架构§3（M3） |
+| ✅ 前置脚本（改参数 / 头 / 调凭证）与后置脚本（提取响应字段写 `context`） | P0 | PRD §5 · 架构§3 |
+| ✅ 断言：状态码、JSONPath、响应时间阈值、字段存在性（声明式 `AssertionRule` + 脚本 `assert.*`，合并显示在响应区「测试」tab） | P0 | PRD §5 · 架构§3 |
+| ✅ 上下文链式传递：上一请求输出变量给下一请求用（`context.set` → `.trequest/state.json`，重启恢复） | P0 | PRD §5 |
 
 ### 3.4 变量与组织
 
