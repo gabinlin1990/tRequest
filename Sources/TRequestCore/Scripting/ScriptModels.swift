@@ -441,6 +441,9 @@ public struct PostResponseScriptInput: Sendable {
     public var limits: ScriptLimits
     /// 执行超时保护实现（默认 `ScriptTimeoutEnforcer.system`；单测可注入假实现验证 fail-closed）。
     public var timeoutEnforcer: ScriptTimeoutEnforcer
+    /// 请求快照（可选）：只给 `pm.request.*` 兼容垫片用（后置脚本里 `pm.request.url / method / headers` 可读）；
+    /// nil 时后置脚本没有 `pm.request`。全局 `request` 对象仍只在预置脚本的前置阶段暴露。
+    public var request: ScriptRequest?
 
     public init(
         script: String,
@@ -449,7 +452,8 @@ public struct PostResponseScriptInput: Sendable {
         context: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
-        timeoutEnforcer: ScriptTimeoutEnforcer = .system
+        timeoutEnforcer: ScriptTimeoutEnforcer = .system,
+        request: ScriptRequest? = nil
     ) {
         self.script = script
         self.response = response
@@ -458,6 +462,7 @@ public struct PostResponseScriptInput: Sendable {
         self.credentialProvider = credentialProvider
         self.limits = limits
         self.timeoutEnforcer = timeoutEnforcer
+        self.request = request
     }
 }
 

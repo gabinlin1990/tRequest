@@ -255,7 +255,8 @@ public enum RequestExecution {
                     environment: environment,
                     context: context,
                     credentialProvider: preparation.scriptCredentialProvider,
-                    limits: limits
+                    limits: limits,
+                    request: ScriptRequest(request)
                 )
                 logs.append(contentsOf: result.logs)
                 outcomes.append(contentsOf: result.assertions)
