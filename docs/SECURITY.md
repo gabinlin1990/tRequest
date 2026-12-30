@@ -8,6 +8,7 @@ tRequest 是本机运行、本地优先的 API 调试工具：请求、凭证、
 - **非 http / https 协议**：`file:` / `ftp:` / `gopher:` / `data:` 等在准备阶段与发送前直接报 `unsupportedScheme`；重定向到非 http(s) 目标不跟随（3xx 原样返回）；cURL 导入给 warning。
 - **跨 origin 重定向的凭据**：目标 host / 端口 / 协议与初始请求不同（含 `https → http` 降级）时剥离 `Authorization` / `Proxy-Authorization` / `Cookie`；同源保留（URLSession 会清掉凭据头，由初始请求补回）。
 - **脚本超出保护能力**：`ScriptLimits.requireTimeoutEnforcement`（默认开）下，拿不到 / 设不上执行超时上限时**拒绝执行脚本**（不会静默无超时地跑）；脚本源码超过 `maxScriptCharacters`（默认 200 000 字符）拒绝执行；日志条数 200 / 单条 4000 / 总长 20 000 封顶。
+- **Git 参数注入 / 交互式凭据提示**：`GitClient` 调 `/usr/bin/git` 一律 argv 数组（不经 shell）；分支名在调用前校验（拒绝 `-` 开头、空白 / 控制字符 / `..` / `@{` 等），路径必须是仓库内相对路径且命令带 `--` 与 `--literal-pathspecs`（`-x`、`--force`、`:()` 魔法都只会被当普通名字或被拒绝）；子进程环境固定 `GIT_TERMINAL_PROMPT=0` + `GIT_ASKPASS=/usr/bin/true`（需要凭据直接失败报 `authFailed`，不弹终端 / 不等待输入），不提供 `--force` 推送，`diff` 关掉 `--no-ext-diff --no-textconv`（不执行仓库配置里的外部命令），超时 30 秒自动终止子进程。
 - **非法 multipart 文件路径**：为空、含 NUL、指向目录时报 `invalidFilePath`；multipart 的 `Content-Type` / 字段名 / 文件名去掉 CR / LF 与控制字符（引号、反斜杠转义），`Content-Type` 只保留第一个 CR/LF 之前的部分。
 
 ## 会脱敏 / 收紧权限
