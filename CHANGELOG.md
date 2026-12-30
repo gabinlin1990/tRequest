@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### 新增（Postman `pm.*` 脚本兼容垫片 · Core：预置 JS 垫片 + 测试，`feat/pm-shim`）
+
+**`Sources/TRequestCore/Scripting/PmShim.swift`（新）+ `ScriptEngine.swift` 接线**：在沙箱预置 JS 里加 `pm` 与 `postman` 全局（只用 `Object.create(null)` 建对象，无原型链），所有读写都走现有 native 桥接，**不新增宿主能力**（无文件 / 进程 / 网络 / 新宿主对象）。新增内部桥接操作 3 个：`assert.record`（登记带自定义名字的断言结果；名字 200 字符、消息 / 实际 / 期望 500 字符封顶；`kind` 缺省 `AssertionKind.unknown("pmTest")`）、`response.getStatusText`（标准 reason phrase 表：200→`OK`、404→`Not Found`…未知码空串）、`response.getHeaderByteCount`（`pm.response.size().header`）。
+
+- **变量映射**：`pm.environment.*` → `env.*`（`envMutations` 照记）；`pm.variables.get` → `context` 优先、找不到回退 `env`，`has` 同语义，`set` / `unset` 只写 `context`；`pm.globals.*` → `context`（与 `pm.variables` 同层）；`pm.collectionVariables.*` 只读空值（`get` → null、`has` → false、`set` / `unset` no-op），首次访问记一条 warning 日志（沙箱没有集合变量作用域）。`pm.variables.set("__proto__", …)` 只当普通字符串键，不污染 `Object.prototype`。
+- **`pm.request`**（前置始终有；后置在传入请求快照时有）：`url.toString()` / `url.raw`、`method`（只读）；`headers.get/has/set/upsert/add/remove/toObject` → `request.*`（非法头走 `HTTPHeaderValidation` 报错）；`body` → raw / 空请求体返回 `{ raw, mode: "raw", toString() }`，form / multipart / binary 返回 null + warning。`PostResponseScriptInput` 新增 `request: ScriptRequest? = nil`（`runPostResponse` 两个重载尾参 `request:` 默认 nil；`RequestExecution.complete` 传入 `ScriptRequest(request)` → 后置脚本 `pm.request` 可用，全局 `request` 仍只在预置脚本前置阶段暴露）。
+- **`pm.response`**（仅后置）：`code` / `status`（标准状态文本，未知码空串）/ `responseTime` / `size().body|header|total` / `headers.get|has|all` / `text()`（已截断前缀，沿用 64 KB 上限）/ `json()`（`JSON.parse(text())`，截断或非法 JSON 抛 JS 错误）/ `to.have.status(code | 数字串 | 状态文本)`（满足不记断言；不满足记一条失败的 `status` 断言、`kind = .statusEquals`、不 throw，脚本继续；在 `pm.test` 里也不 throw，单独记失败）。
+- **`pm.test(name, fn)`**：正常返回记一条通过（`name = name`、`kind = .unknown("pmTest")`、消息「测试通过」）；抛错（含 `pm.expect` 失败、`pm.response.json()` 抛错）记一条失败（消息 = 错误文本，`actual` / `expected` 从失败断言带过来），不中止脚本；非函数回调记失败。**`pm.expect(value)`** 最小 Chai 子集：`equal` / `eq`、`eql`、`deep.equal`、`ok`、`true`、`false`、`include`（字符串 / 数组 / 对象子集）、`property(name[, value])`、`above` / `below`、`a` / `an`、`not` 取反 + 链式词（`to` / `be` / `is` / `that` / `which` / `and` / `has` / `have` / `with` / `at` / `of` / `same` / `but` / `does` / `still` / `also` / `deep`）。失败语义：`pm.test` 内 throw（该测试记失败）；顶层不 throw，直接记一条失败的 `pm.expect` 断言并继续（对齐现有 `assert.*` 收集模型）。
+- **不支持 / no-op**：`postman.setNextRequest(name)` 记 warning 后忽略；`pm.collectionVariables` 见上；`pm.sendRequest` / `pm.cookies` / `pm.iterationData` / `pm.info` / `to.have.header` 等不在垫片内（undefined）。与现有 `env` / `context` / `assert` / `request` / `response` / `console` 共存不覆盖。
+- **测试**：新 `Tests/TRequestCoreTests/PmShimTests.swift` **32 项**（暴露面白名单与共存、变量映射、`pm.request`、`pm.response`、`pm.expect`、`postman.setNextRequest`、安全边界、`RequestExecution` 接线）。安全项扫描 `pm` 对象图确认无 `[native code]` / `nativeCall` 引用、`pm.__proto__` 与子对象 prototype 均为 undefined、`__proto__` / `constructor` 键不污染 `Object.prototype`、全局枚举无可疑名字。
+- **验证**：分支 `bash scripts/test.sh` **1452/1452** 绿（Core 1172 → 1204 = +32；App 248 不变）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-pm-dd build` BUILD SUCCEEDED。未启动 GUI、未改 `Sources/TRequestApp/**`、未改 `HTTPClient` / `Cookies`。
+- **App 待接线（后续）**：Postman 导入（`PostmanImporter.applyEvents`）目前把 event 脚本注释保留；后续可改为实跑 `pm.*` 脚本；导入的集合变量 → 环境映射已存在，脚本里 `pm.collectionVariables` 仍为空。
+
 ### 新增（Cookie Jar · Core：Set-Cookie 解析 / 存储 / 自动携带 / 持久化 + 测试，`feat/cookie-jar`）
 
 **新目录 `Sources/TRequestCore/Cookies/`（纯逻辑、无网络）**

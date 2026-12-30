@@ -164,7 +164,8 @@ public enum ScriptEngine {
         context: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
-        timeoutEnforcer: ScriptTimeoutEnforcer = .system
+        timeoutEnforcer: ScriptTimeoutEnforcer = .system,
+        request: ScriptRequest? = nil
     ) -> PostResponseScriptResult {
         runPostResponse(PostResponseScriptInput(
             script: script,
@@ -173,7 +174,8 @@ public enum ScriptEngine {
             context: context,
             credentialProvider: credentialProvider,
             limits: limits,
-            timeoutEnforcer: timeoutEnforcer
+            timeoutEnforcer: timeoutEnforcer,
+            request: request
         ))
     }
 
@@ -185,7 +187,8 @@ public enum ScriptEngine {
         context: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
-        timeoutEnforcer: ScriptTimeoutEnforcer = .system
+        timeoutEnforcer: ScriptTimeoutEnforcer = .system,
+        request: ScriptRequest? = nil
     ) -> PostResponseScriptResult {
         let snapshot = ScriptResponseSnapshot(response: response, bodyByteLimit: limits.responseBodyByteLimit)
         return runPostResponse(
@@ -195,7 +198,8 @@ public enum ScriptEngine {
             context: context,
             credentialProvider: credentialProvider,
             limits: limits,
-            timeoutEnforcer: timeoutEnforcer
+            timeoutEnforcer: timeoutEnforcer,
+            request: request
         )
     }
 
@@ -206,7 +210,7 @@ public enum ScriptEngine {
             limits: input.limits,
             environment: input.environment,
             contextVariables: input.context,
-            request: nil,
+            request: input.request,
             response: input.response,
             credentialProvider: input.credentialProvider,
             timeoutEnforcer: input.timeoutEnforcer
@@ -374,9 +378,11 @@ final class ScriptSession {
               let installer = context.evaluateScript(Self.preludeSource, withSourceURL: ScriptEngine.preludeScriptURL) else {
             return ScriptErrorInfo(kind: .runtime, message: "脚本沙箱初始化失败（预置脚本无法载入）")
         }
-        let withRequest: JSValue = JSValue(bool: request != nil, in: context)
+        // 前置脚本才暴露全局 `request`；`pm.request` 只要拿到了请求快照就给（后置脚本也可用，只读为主）。
+        let withRequest: JSValue = JSValue(bool: phase == .preRequest && request != nil, in: context)
         let withResponse: JSValue = JSValue(bool: response != nil, in: context)
-        installer.call(withArguments: [nativeFunction, withRequest, withResponse])
+        let withPmRequest: JSValue = JSValue(bool: request != nil, in: context)
+        installer.call(withArguments: [nativeFunction, withRequest, withResponse, withPmRequest])
         if let exception = context.exception {
             return ScriptErrorInfo(
                 kind: .runtime,
@@ -816,6 +822,22 @@ final class ScriptSession {
             let message = stringArgument(args, 0) ?? ""
             record(AssertionEvaluator.failure(message: message, name: "fail"))
             return .success(jsBool(false))
+        case "assert.record":
+            // pm.* 垫片专用：登记一条带自定义名字 / 原文的断言结果（名字 200 字符、消息 / 实际 / 期望 500 字符封顶）。
+            let rawName = (stringArgument(args, 0) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName.isEmpty ? "pm" : Self.clamped(rawName, limit: 200)
+            let passed = boolArgument(args, 1)
+            let rawKind = (stringArgument(args, 5) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let kind = AssertionKind(rawValue: rawKind.isEmpty ? "pmTest" : rawKind)
+            record(AssertionOutcome(
+                name: name,
+                kind: kind,
+                passed: passed,
+                message: Self.clamped(stringArgument(args, 2) ?? "", limit: 500),
+                actual: stringArgument(args, 3).map { Self.clamped($0, limit: 500) },
+                expected: stringArgument(args, 4).map { Self.clamped($0, limit: 500) }
+            ))
+            return .success(jsBool(passed))
 
         // MARK: credential
         case "credential.resolve":
@@ -839,6 +861,15 @@ final class ScriptSession {
             return .success(jsNumber(Double(response?.bodyByteCount ?? 0)))
         case "response.getDurationMs":
             return .success(jsNumber(response?.durationMs ?? 0))
+        case "response.getStatusText":
+            return .success(jsString(Self.statusText(forStatusCode: response?.statusCode ?? 0)))
+        case "response.getHeaderByteCount":
+            guard let response else { return .success(jsNumber(0)) }
+            var bytes = 0
+            for (name, value) in response.headers {
+                bytes += (name + ": " + value + "\r\n").utf8.count
+            }
+            return .success(jsNumber(Double(bytes)))
 
         default:
             return .failure("脚本调用了不支持的桥接操作「\(op)」")
@@ -917,10 +948,83 @@ final class ScriptSession {
         return String(text.prefix(limit)) + "…"
     }
 
+    /// 超过 `limit` 字符就截断并补省略号（`assert.record` 用来封顶名字 / 消息长度）。
+    static func clamped(_ text: String, limit: Int) -> String {
+        guard limit > 0, text.count > limit else { return text }
+        return String(text.prefix(limit)) + "…"
+    }
+
+    /// 常见 HTTP 状态码的英文 reason phrase（`pm.response.status` 用；未知状态码返回空串）。
+    static func statusText(forStatusCode code: Int) -> String {
+        switch code {
+        case 100: return "Continue"
+        case 101: return "Switching Protocols"
+        case 102: return "Processing"
+        case 103: return "Early Hints"
+        case 200: return "OK"
+        case 201: return "Created"
+        case 202: return "Accepted"
+        case 203: return "Non-Authoritative Information"
+        case 204: return "No Content"
+        case 205: return "Reset Content"
+        case 206: return "Partial Content"
+        case 207: return "Multi-Status"
+        case 300: return "Multiple Choices"
+        case 301: return "Moved Permanently"
+        case 302: return "Found"
+        case 303: return "See Other"
+        case 304: return "Not Modified"
+        case 305: return "Use Proxy"
+        case 307: return "Temporary Redirect"
+        case 308: return "Permanent Redirect"
+        case 400: return "Bad Request"
+        case 401: return "Unauthorized"
+        case 402: return "Payment Required"
+        case 403: return "Forbidden"
+        case 404: return "Not Found"
+        case 405: return "Method Not Allowed"
+        case 406: return "Not Acceptable"
+        case 407: return "Proxy Authentication Required"
+        case 408: return "Request Timeout"
+        case 409: return "Conflict"
+        case 410: return "Gone"
+        case 411: return "Length Required"
+        case 412: return "Precondition Failed"
+        case 413: return "Payload Too Large"
+        case 414: return "URI Too Long"
+        case 415: return "Unsupported Media Type"
+        case 416: return "Range Not Satisfiable"
+        case 417: return "Expectation Failed"
+        case 418: return "I'm a teapot"
+        case 421: return "Misdirected Request"
+        case 422: return "Unprocessable Entity"
+        case 423: return "Locked"
+        case 424: return "Failed Dependency"
+        case 425: return "Too Early"
+        case 426: return "Upgrade Required"
+        case 428: return "Precondition Required"
+        case 429: return "Too Many Requests"
+        case 431: return "Request Header Fields Too Large"
+        case 451: return "Unavailable For Legal Reasons"
+        case 500: return "Internal Server Error"
+        case 501: return "Not Implemented"
+        case 502: return "Bad Gateway"
+        case 503: return "Service Unavailable"
+        case 504: return "Gateway Timeout"
+        case 505: return "HTTP Version Not Supported"
+        case 506: return "Variant Also Negotiates"
+        case 507: return "Insufficient Storage"
+        case 508: return "Loop Detected"
+        case 510: return "Not Extended"
+        case 511: return "Network Authentication Required"
+        default: return ""
+        }
+    }
+
     // MARK: - 预置脚本（注入白名单 API；不暴露文件系统 / 进程 / 网络）
 
     static let preludeSource = #"""
-(function (nativeCall, withRequest, withResponse) {
+(function (nativeCall, withRequest, withResponse, withPmRequest) {
   "use strict";
 
   var USER_SOURCE = "trequest-script.js";
@@ -1064,6 +1168,10 @@ final class ScriptSession {
   globalThis.env = makeStore("env");
   globalThis.context = makeStore("context");
   globalThis.credential = credential;
+
+  // Postman pm.* 兼容垫片（见 PmShim.swift）：只在脚本层实现，全部走现有 native 桥接操作。
+  var installPmShim = \#(PmShim.source);
+  installPmShim(call, hostError, logWith, withRequest, withResponse, withPmRequest);
 
   if (withRequest) {
     globalThis.request = {
