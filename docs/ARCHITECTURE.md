@@ -35,6 +35,7 @@ Sources/
     Postman/             Postman Collection v2.1 导入（文件夹→分组、请求、集合变量→环境、脚本仅注释保留）
     CodeGen/             代码生成（cURL / Swift / Python / JavaScript 片段，纯逻辑）
     Git/                 GitClient：调用 /usr/bin/git，冲突只报告
+    CLI/                 CLIArgumentParser / CLIRunner / CLIOutput（`trequest run` 参数解析、批量运行、汇总输出、退出码）
     Report/              表格报告模型（阈值配色）
   TRequestApp/           SwiftUI 壳（macOS 14+），必要时 NSViewRepresentable 包 AppKit
 Tests/
@@ -385,3 +386,28 @@ my-project/
 - **历史**：流正常结束或失败各记一条 `RequestHistoryEntry`（请求快照带 `requestMode: .sse` + 状态码 / 耗时 / 错误 / `finalURL` / `responseContentType`；`byteCount` 与 `responsePreview` 留空——事件流全文不落历史）；用户停止 / 切走取消不记（与 HTTP「取消不记」一致）；重放 SSE 历史照样走 SSE。
 - **UI**：`RequestEditorView` 请求名旁 HTTP / SSE 分段；SSE 模式隐藏「请求体」tab 并显示模式说明（不发送请求体、不落盘、不跑后置脚本 / 断言）；`ResponsePanelView` 在 `sseStream != nil` 时整个响应区换成 `SSEStreamView`（状态行 + 事件列表 + 详情 + 停止 / 清空）；工具栏按钮与菜单在 SSE 模式下是「连接 / 停止」（⌘↩ / ⌘. 不变）。
 - **未做 / 待后续**：自动重连（`retry` / `Last-Event-ID` 只解析不重连）、后置脚本 / 断言对 SSE 的求值、事件过滤 / 搜索、请求体、响应头 tab、事件另存。
+
+## 14. 命令行批量运行器（CLI，`trequest run`，0.3 已落地）
+
+**目标**：给 CI / 脚本用的无界面批量运行器；复用批量运行窗口同一套 Core（`Runner.execute`、`RequestExecution` 脚本 / 断言、`RunnerDataSource`、`JUnitReportExporter` / `RunnerJSONExporter`、`RunnerStats`），不重写执行逻辑。
+
+**分层**：
+
+- `TRequestCore/CLI/CLIArguments.swift`（纯逻辑，不碰磁盘）：`CLIExitCode`（0 通过 / 1 有失败或取消 / 2 用法或环境错误 / 3 内部错误）、`CLIUsageError`、`CLIRunOptions`（`run` 的全部选项）、`CLIParsedCommand`（`.run` / `.help(.general|.run)` / `.version`）、`CLIArgumentParser`（`parse(arguments:)`、`parseRun(_:)`、帮助文本 `helpLines(_:)`）与 `CLIVersionInfo`（读 `Info.plist` 的版本 / build，裸二进制回退「开发构建」）。规则：`--flag value` 与 `--flag=value` 都支持；`--` 之后一律位置参数；单值选项重复出现报错；`--request` 可重复并支持逗号分隔；`--env` 与 `--no-env`、`--quiet` 与 `--verbose` 互斥；`--concurrency` 1–32；`--timeout` 正数；`--help` / `-h` 优先于其它参数错误。
+- `TRequestCore/CLI/CLIOutput.swift`：`CLIText`（CJK 宽字符宽度估算 `displayWidth` / `padRight` / 耗时与百分比格式）、`CLIProgressFormatter`（逐项一行 `✓/✗/–/! 名称 (123 ms) [状态码]`，`--verbose` 追加断言明细与错误详情；ANSI 颜色仅在 `isTTY && !--no-color` 时输出）、`CLISummary`（总数 / 通过 / 失败 / 跳过 / 取消、成功率（通过 / 执行）、平均 / p70 / p95、状态码分布、错误分类、最慢 3 项）。
+- `TRequestCore/CLI/CLIRunner.swift`：`CLIContext`（stdout / stderr 输出闭包（内部锁串行化）+ `isTTY` + 可注入的凭证来源 `credentialProvider` 与 `httpClientFactory`；`standard(isTTY:installSignalHandlers:)` 写标准输出 / 错误）、`CLIRunner.run(arguments:context:)`（async，单测入口）与 `CLIRunner.runSync(arguments:context:)`（可执行入口：信号处理在 `context.installSignalHandlers` 为真时把 SIGINT / SIGTERM 转成取消承载 `Runner.execute` 的 Task，运行器把未完成项记为 `cancelled`，退出码 1）。
+- `TRequestApp/CLIEntry.swift` + `TRequestApp.swift` 的 `TRequestLauncher.main()`：第一个参数是 `run` / `--version` / `--help` / `-h` / `help` / `version` 时走 `CLIRunner.runSync` 并 `exit(code)`——不建 `NSApplication`、不加载 SwiftUI 场景；其余（无参数 / Finder 的 `-psn_…` / Xcode ⌘R 的调试参数 / `--self-test`）返回 `nil` 交回原启动路径（`--self-test` → `SelfTestEntry`，否则 `TRequestApp.main()`）。
+
+**运行流程（`CLIRunner.execute`）**：
+
+1. 校验项目路径：必须存在、是目录、有 `project.json`（否则退出码 2）；`ProjectStore.loadProject` 失败（如 `project.json` 损坏）→ 3；`store.warnings` 打到 stderr。
+2. 选集合：`--collection` 按名称或 id 精确匹配（多个同名全选；找不到 → 2）；否则全部集合。按 `RunnerRequest.flatten(collection)` 保持集合树顺序展平；`--request` 按「请求名 / 完整路径名（分组 / 请求）/ 请求 id」过滤（保持树顺序、去重）；过滤后为空 → 2。
+3. 选环境：`--no-env` → 无环境；`--env` 按名称或 id 精确匹配（找不到 → 2）；都没给 → `.trequest/state.json` 的 `selectedEnvironmentID`（已不存在 → 无环境）。`initialContext` 取同一份 state 的 `contextVariables`（与图形界面恢复的一致）。
+4. 数据源：`--data` 按扩展名 `.csv` / `.json` 解析，其它扩展名看首个非空白字节是不是 `[` 判别；文件缺失 / 是目录 / 读取失败 / > `RunnerDataSource.maxBytes`（4 MB）/ 解析错误 / 0 数据行 → 2。
+5. `RunnerConfiguration(concurrency:perRequestTimeout:stopOnFirstFailure:)`（缺省 4 / 60 秒 / false）；`inheritances` 按每项所属集合 `collection.inheritance(forRequestID:)` 取。
+6. 凭证：默认真实用户级仓库 `CredentialVault(defaultDirectoryURL, KeychainMasterKeyProvider())` + `CredentialCache(_, tokenService: CredentialTokenService(store:))`，运行前对引用到的凭证 `refreshTokens(for:)`；`scriptCredentialProvider` 走同一个 cache。单测注入内存 vault（不碰 Keychain）。
+7. `HTTPClient(storageDirectory: 本轮临时目录)`；`bodyStorageDirectory` 同目录；**`cookieJar: nil`（默认无状态，不读不写 `.trequest/cookies.json`）**；进度回调按 `CLIOutput` 打 stdout（`--quiet` 时不传回调，只打汇总）。
+8. 汇总打到 stdout；`--junit` / `--json` 原子写（自动建父目录），写失败 → stderr + 退出码 3。
+9. 退出码：`report.cancelled || stats.failed > 0 || stats.cancelled > 0` → 1（跳过不算失败）；否则 0。临时目录在结束时删除。
+
+**限制 / 未做**：`--verbose` 之外不提供机器可读进度流；不支持 Cookie Jar 选项（命令行固定无状态）；发版包是 App Sandbox 构建，命令行读写用户目录受沙盒限制（CLI 随 `.build/debug/TRequestApp` / `build-app.sh` 的非沙盒本地构建使用）。

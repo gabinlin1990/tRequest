@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+### 新增（0.3 工程化：CLI 批量运行器 `tRequest run` —— 无界面跑集合 / 数据源 / 报告导出 / 退出码，`feat/cli-runner`）
+
+**Core 新目录 `Sources/TRequestCore/CLI/`**（纯逻辑，全部可单测；复用 `Runner.execute` / `RunnerDataSource` / `JUnitReportExporter` / `RunnerJSONExporter` / `RunnerStats`，不重写执行逻辑）
+- `CLIArguments.swift`：`CLIExitCode`（0 通过 / 1 有失败或取消 / 2 用法或环境错误 / 3 内部错误）、`CLIUsageError`、`CLIRunOptions`、`CLIParsedCommand`（`.run` / `.help(.general|.run)` / `.version`）、`CLIArgumentParser`（`parse(arguments:)` / `parseRun(_:)` / `helpLines(_:)`）、`CLIVersionInfo`（读 `Info.plist` 版本 / build，裸二进制回退「开发构建」）。
+  - `run` 选项：`<项目目录>`（位置参数，恰好一个）+ `--collection <名称或 id>`、`--request <名称或 id>`（可重复 / 逗号分隔）、`--env <名称或 id>`、`--no-env`、`--data <csv/json 路径>`、`--concurrency <N>`（1–32，默认 4）、`--stop-on-first-failure`、`--timeout <秒>`（正数，默认 60）、`--junit <out.xml>`、`--json <out.json>`、`--quiet`、`--verbose`、`--no-color`、`--help` / `-h`。
+  - 规则：`--flag value` 与 `--flag=value` 都支持；`--` 之后一律位置参数；单值选项重复报错；`--env` 与 `--no-env`、`--quiet` 与 `--verbose` 互斥；未知选项 / 缺值 / 并发越界 / 超时非正 / 位置参数个数不对 → `CLIUsageError`（退出码 2）；`--help` 优先于其它参数错误。
+- `CLIOutput.swift`：`CLIText`（CJK 宽字符估算 `displayWidth` / `padRight`、`formatDuration`、`formatPercent`）、`CLIProgressFormatter`（逐项一行 `✓/✗/–/! 名称 (123 ms) [状态码]`，失败带错误摘要；`--verbose` 追加断言明细与错误详情；ANSI 颜色仅在 `isTTY && !--no-color` 时输出）、`CLISummary`（总数 / 通过 / 失败 / 跳过 / 取消、成功率（通过 / 执行）、平均 / p70 / p95、状态码分布、错误分类、最慢 3 项，名字列按显示宽度对齐）。
+- `CLIRunner.swift`：`CLIContext`（stdout / stderr 输出闭包（内部锁串行化）+ `isTTY` + 可注入 `credentialProvider` / `httpClientFactory`；`standard(isTTY:installSignalHandlers:)` 写标准输出 / 错误）、`CLIRunner.run(arguments:context:)`（async）、`CLIRunner.runSync(arguments:context:)`（SIGINT / SIGTERM → 取消承载 `Runner.execute` 的 Task → 未完成项记 `cancelled` → 退出码 1）。
+  - 流程：校验项目路径（不存在 / 不是目录 / 无 `project.json` → 2；`ProjectStore.loadProject` 失败如 `project.json` 损坏 → 3）→ 选集合（名称或 id 精确匹配，找不到 → 2）→ `RunnerRequest.flatten` 保持集合树顺序并按 `--request`（请求名 / 完整路径名 / 请求 id）过滤（无匹配 → 2）→ 环境（`--no-env` / `--env` 名称或 id / 缺省取 `.trequest/state.json` 的 `selectedEnvironmentID`；找不到 → 2）→ 数据源（`--data` 按扩展名 csv/json，其它看首个非空白字节是否 `[`；缺失 / 是目录 / 读取失败 / > 4 MB / 解析错误 / 0 数据行 → 2）→ `RunnerConfiguration(concurrency:perRequestTimeout:stopOnFirstFailure:)` → `inheritances` 按每项所属集合 `collection.inheritance(forRequestID:)` → 凭证（默认真实用户级仓库 `CredentialVault(defaultDirectoryURL, KeychainMasterKeyProvider())` + `CredentialCache(_, tokenService: CredentialTokenService(store:))`，运行前 `refreshTokens(for:)`；`scriptCredentialProvider` 走同一 cache）→ `HTTPClient(storageDirectory: 本轮临时目录)`、`cookieJar: nil`（**命令行无状态：不读不写 `.trequest/cookies.json`**）、`initialContext` 取 `state.contextVariables`（与 GUI 恢复一致）→ `Runner.execute(progress:)` 打 stdout → 汇总 → `--junit` / `--json` 原子写（自动建父目录，写失败 → stderr + 退出码 3）→ 临时目录删除。
+  - 退出码：`report.cancelled || stats.failed > 0 || stats.cancelled > 0` → 1（只有跳过项 → 0）；否则 0。结果与汇总打 stdout、错误打 stderr。
+
+**App 入口（最小改动）**
+- 新 `Sources/TRequestApp/CLIEntry.swift`：`CLIEntry.runIfRequested(arguments:)` 只在第一个参数属于 `run` / `--version` / `--help` / `-h` / `help` / `version` 时走 `CLIRunner.runSync(arguments: CommandLine.arguments.dropFirst(), context: CLIContext.standard(isTTY: isatty(STDOUT_FILENO) == 1, installSignalHandlers: true))` 并返回退出码，否则返回 `nil`。
+- `Sources/TRequestApp/TRequestApp.swift` 的 `TRequestLauncher.main()`：在 `SelfTestEntry.runIfRequested` 之前加两行 `CLIEntry.runIfRequested` 拦截并 `exit(code)`——不建 `NSApplication`、不加载 SwiftUI 场景；无参数（Finder / Xcode ⌘R）、Finder 的 `-psn_…`、`--self-test` 一律返回 `nil` 照旧。
+
+**测试**
+- 新 `Tests/TRequestCoreTests/CLITests.swift` **47 项**（参数解析 19 + 文本宽度 / 版本 3 + 真实 127.0.0.1 `RunnerTestServer` 上运行 17 + 导出 2 + 项目 / 用法错误 4 + 版本帮助经 `CLIRunner` 1 + 入口词 1）：各 flag / 等号形式 / 缺值 / 未知 flag / 范围 / 重复 / 互斥 / `--` 位置参数 / `--help` 优先级 / 帮助与版本文本；成功 / 失败 / 断言失败（`--verbose` 明细）/ 超时（`--timeout 0.3` → `errorCategory == .timeout`）/ `--stop-on-first-failure`（`[failed, skipped, skipped]`）/ `--concurrency 2`（服务端峰值并发 ≤ 2 + 报告配置）/ 跳过项只算跳过（退出码 0）/ `--collection` 名称与 id / `--request` 名称、id、逗号、重复 / `--env` 名称、id、找不到 / 缺省取 state 选中环境与 `--no-env` / 集合继承头生效 / `state.contextVariables` 进初始上下文 / 不发送也不改写项目 `cookies.json` / CSV 与 JSON 数据源（行迭代、`[行 2]`、404 失败）/ 坏数据源（重复表头、缺失、只有表头）/ JUnit（XML 可解析）+ JSON（`importReport` 回环）/ 写报告失败退出码 3 / 坏项目路径、损坏 `project.json`（3）、用法错误（2）、空集合（2）/ `--quiet` 无逐项输出 / 颜色只在 TTY 且未 `--no-color` 时输出。
+- 新 `Tests/TRequestAppTests/CLIEntryTests.swift` **6 项**：`CLIEntry.runIfRequested` 对无参数 / `-psn_…` / Xcode 调试参数 / `--self-test` 返回 `nil`（交回原启动流程），对 `--version` / `version` / `--help` / `-h` / `help` / `run --help` 返回 0，对 `run <不存在目录>` / `run --bogus` 返回 2；`commandWords` 集合固定。
+- 全程不碰真实 Keychain（`CLIContext.credentialProvider` 注入临时目录 + `InMemoryMasterKeyProvider` 的空 vault）；测试服务器只用 `127.0.0.1`。
+- **验证**：分支 `feat/cli-runner` `bash scripts/test.sh` **1674/1674** 绿（Core 1347 = 1300 + 47；App 327 = 321 + 6）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-cli-dd build` **BUILD SUCCEEDED**（0 warning）。未启动任何 GUI；真实打包二进制（`tRequest run …`）未实机执行——入口拦截只经 `CLIEntryTests` 直接调用 `CLIEntry.runIfRequested` 验证 + `TRequestLauncher.main()` 的 4 行接线编译通过，未在终端里跑过进程级首次启动。
+
 ### 新增（0.3 接线：Git 面板 App 接线 —— 状态 / diff / 暂存 / 提交 / 分支 / 拉取推送 / 冲突提示，`feat/git-ui`）
 
 **Core（小改）**

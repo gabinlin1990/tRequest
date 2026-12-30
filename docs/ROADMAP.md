@@ -53,7 +53,7 @@
 | **WebSocket**：连接管理、收发文本 / 二进制帧、消息时间线。Core 第一版 `feat/websocket-core` 已落地（`RequestMode.websocket` + `RequestPreparer` 接线 + `TRequestCore/WebSocket/`：`WebSocketClient` / `WebSocketSession`，事件流 / 收发文本 & 二进制 / ping / close / 1 MB 入站上限 / 256 KB 发送上限，44 项测试，见 §1 表）；仍缺 App UI（请求区 WS 模式、消息时间线、发送框、连接 / 断开） | 🚧 Core ✅ / UI ⬜ | P2 | PRD §1.1 · 架构§4/§7 |
 | **gRPC**：先评估零依赖下自研 HTTP/2 帧的成本；一元调用 + 状态码 + metadata；必要时先做 HTTP/2 协商验证 | ⬜ | P2 | PRD §1.1 · 架构§4 |
 | **Git 面板**：status / diff / add / commit / pull / push / 切分支；冲突只列文件，不自动合并 | ✅ | P1 | PRD §3 · 架构§6 |
-| **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 | ⬜ | P1 | 用户 · PRD §6 |
+| **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 —— 已落地（`TRequestCore/CLI/` + `TRequestApp/CLIEntry.swift` 入口拦截，见 CHANGELOG）；仍缺「命令行带 Cookie Jar（opt-in）」与真实打包二进制实机跑一遍 | ✅ / ⬜ | P1 | 用户 · PRD §6 |
 | **i18n**：zh-Hans + en 文案抽取、key 一致性测试、语言设置（跟随系统 / 手动） | ⬜ | P1 | 用户 · HIG |
 | **Cookie Jar + 响应 Cookie 查看**：Core `feat/cookie-jar` + App 接线 `feat/cookie-ui` 已落地（项目级 `.trequest/cookies.json`、自动管理 Cookie 开关（默认开）、设置里清空（带确认）、响应头 tab 顶部「Set-Cookie（N 条）」小节、HTTP / SSE / Runner / 历史重放都带 jar；见 §1）。仍缺「管理 Cookie…」窗口（逐条查看 / 删除） | ✅ / ⬜ | P2 | 竞品调研 |
 | 保存响应示例（响应快照 / example 存取） | ⬜ | P2 | 竞品调研 · PRD §7 |
@@ -107,6 +107,7 @@
 | 变量 / secret / 继承 App 接线 + 请求级覆盖 UI（**归 0.2**） | 发送路径（startSend / startSSE / 历史重放 / Runner / 变量诊断）接 `RequestInheritance`；环境变量表 + 变量 tab（请求级变量含私密）+ 集合 / 分组设置窗口（变量 / 默认请求头 / 默认认证，可撤销 + `ProjectStore` 自动拆 secret）编辑 UI；请求级超时 / 重定向覆盖控件（请求编辑区「变量」tab）；认证 tab 继承来源小字 | `feat/vars-ui`（见 CHANGELOG） |
 | GraphQL Core + App 界面（**归 0.2**） | `TRequestCore/GraphQL/`（模型 / `GraphQLRequestPreparer` / `GraphQLResponseParser`）+ 请求编辑区 HTTP / SSE / GraphQL 三选模式（`GraphQLSupport.swift` / `GraphQLViews.swift`：Query / Variables JSON 校验与格式化 / Operation Name；`GraphQL` 分段替代「请求体」）、发送走普通 HTTP 路径（`RequestPreparer` 编码 JSON）、历史重放 / 载入、响应体 tab 顶部 `GraphQLResultBar`（data / errors 列表 + 懒解析缓存） | `feat/graphql-core` + `feat/graphql-ui`（见 CHANGELOG） |
 | 网络设置（**归 0.2**） | `NetworkSettings` / `NetworkProxyDictionary` / `NetworkChallengeHandler`（手动 HTTP 代理 / SOCKS、p12 客户端证书、`allowInsecureTLS` + 证书指纹白名单、预置 `Proxy-Authorization`）；`NetworkSettingsStore`（非敏感进 UserDefaults、密码进 Keychain）；请求级 `timeoutOverride` / `redirectPolicyOverride`；设置窗「网络」区；`HTTPClient` + `SSEClient` 共用 | `43e9eb7` + `99a76a2` |
+| 0.3 CLI 批量运行器（`tRequest run`） | `TRequestCore/CLI/`：`CLIArgumentParser`（`--collection` / `--request` / `--env` / `--no-env` / `--data` / `--concurrency` / `--stop-on-first-failure` / `--timeout` / `--junit` / `--json` / `--quiet` / `--verbose` / `--no-color` / `--help`，退出码 0/1/2/3）、`CLIRunner`（复用 `Runner.execute` + 继承 + 环境回退 state.json + 无 Cookie Jar + 临时目录隔离 + JUnit/JSON 导出）、`CLIOutput`（逐项进度 / 汇总 / CJK 对齐）；`TRequestApp/CLIEntry.swift` 在 `TRequestLauncher.main()` 最前面拦截 `run` / `--version` / `--help`（不建 `NSApplication`）；测试 53 项（Core 47 + App 6） | `feat/cli-runner`（见 CHANGELOG） |
 
 > 版本归属：上表从「SSE」到「网络设置」这批（含 OpenAPI / Postman / 代码生成 / Runner Core / OAuth2 / 变量继承 / 网络设置）已在 `main`，但**按 §0 归到 0.2.0 发版**；0.1 只按 §0.1 清单验收。
 

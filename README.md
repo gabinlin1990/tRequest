@@ -191,6 +191,70 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
 
 `scripts/test.sh` 会自动把 `DEVELOPER_DIR` 指到 `/Applications/Xcode.app/Contents/Developer`，所以上面的 `xcode-select` 不切也能跑；`swift build` 只要 CommandLineTools 就够。
 
+### 批量运行（CLI：`tRequest run`）
+
+给 CI / 脚本用的无界面批量运行器：直接复用批量运行窗口同一套 Core（`Runner.execute`、断言 / 脚本沙箱、`RunnerDataSource`、JUnit / JSON 报告），不进窗口、不建 `NSApplication`，除了目标请求（与凭证端点）不发起任何网络访问。
+
+```bash
+# 开发构建的二进制（打包后在 build/tRequest.app/Contents/MacOS/tRequest，可软链成 trequest）
+.build/debug/TRequestApp run /path/to/project
+.build/debug/TRequestApp run /path/to/project --env 预发 --concurrency 8
+.build/debug/TRequestApp run /path/to/project --collection 冒烟 --request 登录,下单
+.build/debug/TRequestApp run /path/to/project --data rows.csv --junit out/junit.xml --json out/report.json
+.build/debug/TRequestApp run /path/to/project --timeout 5 --stop-on-first-failure --quiet
+.build/debug/TRequestApp --version
+.build/debug/TRequestApp run --help
+```
+
+| 选项 | 说明 |
+|---|---|
+| `--collection <名称或 id>` | 只运行指定集合（缺省：全部集合；集合树顺序） |
+| `--request <名称或 id>` | 只运行指定请求；可重复，或用逗号分隔（缺省：不过滤） |
+| `--env <名称或 id>` | 运行环境；缺省用 `.trequest/state.json` 里上次选中的环境，没有则无环境 |
+| `--no-env` | 强制不使用环境（与 `--env` 互斥） |
+| `--data <csv/json 路径>` | 数据驱动：CSV（首行表头）或 JSON 对象数组，每行跑一遍全部请求（上限 4 MB / 2000 行 / 64 列） |
+| `--concurrency <N>` | 并发数，1–32，默认 4 |
+| `--stop-on-first-failure` | 某一项失败后不再开始新的项（未开始的记为跳过） |
+| `--timeout <秒>` | 单请求超时，默认 60 |
+| `--junit <out.xml>` | 写出 JUnit XML 报告（父目录自动创建） |
+| `--json <out.json>` | 写出 JSON 报告（`RunnerReport`，可 `RunnerJSONExporter.importReport` 读回） |
+| `--quiet` | 不打印逐项结果，只打印最终汇总 |
+| `--verbose` | 逐项结果 + 断言明细 / 错误详情 |
+| `--no-color` | 关闭 ANSI 颜色（输出不是终端时默认无颜色） |
+| `--help` / `-h` | 显示帮助（`tRequest --version` 显示版本） |
+
+选项支持 `--flag value` 与 `--flag=value`；`--` 之后一律当作位置参数。结果与汇总打 stdout，错误打 stderr：
+
+```
+✓ 登录 (42 ms) [200]
+✗ 下单 (18 ms) [500] — 状态码 500 不在成功范围 200–399
+汇总
+  总数 2 · 通过 1 · 失败 1 · 跳过 0 · 取消 0
+  成功率 50.0%（通过 1 / 执行 2）
+  耗时 平均 30 ms · p70 42 ms · p95 42 ms
+  状态码分布 200×1 · 500×1
+  错误分类 status×1
+  最慢 2 项
+    #1  登录    42 ms  [200]  ✓
+    #2  下单    18 ms  [500]  ✗
+```
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 全部通过（没有失败 / 取消的项；只有跳过项也算通过） |
+| `1` | 运行完成，但有失败或取消的项（含被 Ctrl-C / SIGTERM 取消） |
+| `2` | 用法 / 环境错误：参数不对、不是 tRequest 项目、找不到集合 / 请求 / 环境、数据源无法解析 |
+| `3` | 内部错误：项目打开失败（如 `project.json` 损坏）、报告写出失败 |
+
+行为约定：
+
+- **无状态**：命令行默认**不带 Cookie Jar**——不读也不写项目的 `.trequest/cookies.json`（想复用登录态请在请求里手写 `Cookie` 头或凭证）；除 `--junit` / `--json` 指定的文件外不写任何文件（响应临时文件放临时目录，结束即删）。
+- **环境与上下文**：不传 `--env` 时按 `.trequest/state.json` 里上次选中的环境；初始上下文变量取同一份 state 里的运行时上下文（与图形界面恢复的一致）。
+- **继承**：集合 / 分组级变量、默认请求头、默认认证按继承规则生效（与批量运行窗口一致）。
+- **凭证**：从用户级凭证仓库读取（与图形界面同一份，`~/Library/Application Support/tRequest/vault/`，主密钥仍在钥匙串）；OAuth2 / 自定义 HTTP 凭证运行前先刷新令牌。
+- **入口拦截**：进程启动时第一个参数是 `run` / `--version` / `--help` / `-h` / `help` / `version` 才走命令行；无参数（Finder / Xcode ⌘R）、Finder 的 `-psn_…`、`--self-test` 一律照旧（GUI / 无界面自检）。
+- **沙盒**：本地开发打包（`scripts/build-app.sh`，ad-hoc、不开沙盒）与 `.build/debug/TRequestApp` 可直接跑 CLI；正式发版包是 App Sandbox 构建，命令行读写用户目录会受沙盒限制（CLI 随非沙盒 / 开发构建使用）。
+
 ## 更新器（AppUpdater）
 
 应用内更新走自研更新器包 [AppUpdater](https://github.com/gabinlin1990/AppUpdater)（独立仓库，`AppUpdaterCore` 纯逻辑 + `AppUpdaterUI` AppKit 面板，Apache-2.0），不引入 Sparkle。
