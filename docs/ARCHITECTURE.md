@@ -23,6 +23,7 @@ Sources/
   TRequestCore/          纯逻辑库，不 import AppKit/SwiftUI，全部可单测
     Models/              请求 / 集合 / 环境 / 凭证引用 / 用例 / 报告（Codable）
     Store/               ProjectStore：项目目录、project.json、.gitignore 模板、读写与迁移
+    History/            请求历史：RequestHistoryEntry（请求快照 + 结果摘要 + 响应预览）、RequestHistoryStore（.trequest/history/history.json）
     HTTP/                HTTPClient（URLSession）、body 编码器（json/form/multipart/binary）、重定向/代理/证书
     Curl/                cURL 导入（CurlParser：shell 词法 + 选项解析 → APIRequest 草稿 + 警告/错误）与复制为 cURL（CurlGenerator：单引号转义、环境解析、multipart/form/binary）
     Variables/           {{var}} 插值、变量上下文（链式传递）
@@ -63,7 +64,7 @@ my-project/
   .gitignore               # 自动生成，随项目提交
   .trequest/               # 本地非提交内容（已 gitignore）
     cache/                 # 响应缓存、大返回体
-    history/               # 请求历史
+    history/               # 请求历史（history.json，不进 Git；见 §10）
     certs/                 # 项目级客户端证书（禁止提交）
 ```
 
@@ -110,7 +111,7 @@ my-project/
 ## 7. 里程碑
 
 - **M0 骨架**（已落地）：SwiftPM 工程 + 核心模型 + `ProjectStore` + `.gitignore` 模板 + GET/POST 发送 + 最小 SwiftUI 窗口，能跑能测。落地时的两点偏差：`.trequest/certs` 目录留到 M2 客户端证书一起建；M0 未注入鉴权头（`APIAuthRef` 只做存取）。
-- **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。（环境切换 / 变量解析 / 环境编辑器 / 未定义变量提示已落地，实现见 §9；cURL 导入 + 复制为 cURL 已落地：`TRequestCore/Curl/` 的 `CurlParser` / `CurlGenerator`，App 侧「文件 → 导入 cURL…」窗口 `CurlImportView.swift` + 侧栏右键 / 编辑区按钮 / 菜单「编辑 → 复制为 cURL」，见 CHANGELOG；集合/全局变量、secret 变量、自动补全仍待做。）
+- **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。（环境切换 / 变量解析 / 环境编辑器 / 未定义变量提示已落地，实现见 §9；cURL 导入 + 复制为 cURL 已落地：`TRequestCore/Curl/` 的 `CurlParser` / `CurlGenerator`，App 侧「文件 → 导入 cURL…」窗口 `CurlImportView.swift` + 侧栏右键 / 编辑区按钮 / 菜单「编辑 → 复制为 cURL」，见 CHANGELOG；集合/全局变量、secret 变量、自动补全仍待做。请求历史已落地：`TRequestCore/History/` 的 `RequestHistoryEntry` / `RequestHistoryStore` + 独立窗口 `HistoryView.swift`（显示 → 显示历史…），实现见 §10。）
 - **M2 凭证仓库**：Keychain + 加密 vault、Basic/API Key/Bearer、凭证引用解析、鉴权头注入。
 - **M2.5 GraphQL**：GraphQL 请求编辑（query/mutation + variables + operationName，复用 HTTP 层）、响应 `data` / `errors` 分区展示、schema 内省与补全（可后置）。订阅（subscription）依赖 WebSocket，随后期里程碑。
 - **M3 脚本 + 断言**：JSC 沙箱、前置/后置、断言套件、上下文链式传递。
@@ -159,3 +160,28 @@ my-project/
 - 菜单「环境」：`无环境` + 动态环境列表（Toggle 打勾当前环境）+「管理环境…」。
 
 **留给后续**：M2 凭证仓库通过 `credentialProvider` / `extraProvider` 接上 `{{cred:id}}`；secret 变量（值存 vault、打码显示）与变量自动补全尚未做；集合 / 请求级作用域预留了 `overrides` 入口。
+
+## 10. 请求历史（M1 落地）
+
+**存储位置**：项目的 `.trequest/history/history.json`。`.trequest/` 一直在自动生成的 `.gitignore` 里，所以历史**不进 Git**（PRD「保存请求历史（历史缓存不走 Git）」）。
+
+**格式**：单个 JSON 文件 `{ "schemaVersion": 1, "entries": [RequestHistoryEntry, ...] }`，条目按时间倒序（新 → 旧）；编码沿用 `JSONCoding`（格式化、键排序、ISO8601 日期、不转义斜杠）。每条 `RequestHistoryEntry`：
+
+- `id`、`timestamp`、`method`、`url`（发送时的原 URL，可能含 `{{变量}}`）、`finalURL`（变量解析 + query 合并后实际发出的 URL；准备失败为 nil）；
+- `request`：**发送那一刻的 `APIRequest` 快照**（URL / 参数 / 请求头 / 请求体 / 认证引用）——「载入到编辑器」与「重新发送」都用它，不是编辑中草稿的后续状态；
+- `environmentID` / `environmentName`、`statusCode`、`durationMs`、`byteCount`、`errorMessage`；
+- `responsePreview`（响应文本预览，最多 **4096** 字符）+ `responseContentType`。
+
+**不存完整响应体，也不存响应头**：`responsePreview` 由 `RequestHistoryPreview.make` 生成——空 body / 二进制（NUL / 控制字符）/ 非法 UTF-8 一律 nil，文本只在最多 `limit × 4` 字节的前缀上解码再按 `Character` 截断到 4096 字符（大响应体不会被整段拷成字符串）。
+
+**上限与文件大小**：`RequestHistoryStore` 默认最多保留最近 **200** 条（`defaultLimit`），`append` / `save` 超出丢最旧。因为每条只有请求快照 + ≤ 4 KB 预览 + 元数据，文件大小有上界（一般几百 KB 量级），不会随响应体大小或使用时长无限增长。
+
+**读写容错**：原子写（同目录临时文件 + `replaceItemAt`，同 `ProjectStore`）；`load()` 在文件缺失 / 损坏 / 结构不对时回退空数组，`{schemaVersion,entries}` 和裸数组都认，逐条解码（坏的 / 非对象的条目跳过，好条目保留），回读按时间倒序；条目自定义 `init(from:)` 容忍缺字段 / 坏值（缺 `request` 时用顶层 `method` / `url` 兜底合成）。
+
+**App 行为**（`AppModel` + `HistoryView`）：
+
+- **记录**：发送成功（任意 HTTP 状态码）/ 网络失败 / 请求准备失败都记一条，用发送那一刻的请求快照；成功记状态码 / 耗时 / 大小 / 最终 URL / 环境 / 响应预览，失败记 `errorMessage` + 墙钟耗时；**取消不记**。历史写失败只在 `message` 里提示（「历史记录写入失败：…」），不打断发送流程。
+- **入口**：菜单「显示 → 显示历史…」（⇧⌘H）打开独立窗口（`HistoryWindow` + `HistoryView`，写法同 `EnvironmentManagerWindow`）——侧栏保持集合树不动，不挤占多选集合树的空间。左侧时间倒序列表（方法 / URL / 状态码胶囊 / 耗时 / 环境 / 时间）+ 搜索框（⌘F，按方法、URL、状态码、环境、错误信息过滤）；右侧请求快照 + 响应摘要。
+- **重新发送**：用当前环境重新准备并发送历史里的请求快照，不改动当前草稿，结果写进主窗口响应区并照常记一条新历史（置顶）。
+- **载入到编辑器**：把快照作为**新请求**（新 UUID、重名自动编号）加进当前集合（主选中所在集合 → 第一个集合 → 新建「默认集合」），写盘、可 ⌘Z 撤销，并选中它。
+- **删除 / 清空**：右键或底部按钮删单条；「清空历史」先弹确认再删 `history.json`。`private(set) var historyEntries` 只在写盘成功后更新。
