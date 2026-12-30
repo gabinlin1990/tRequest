@@ -1,7 +1,7 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`perf/body-storage` 合入后）· 单测：`scripts/test.sh` 1797 项全绿（Core 1392 + App 405）
-> 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`chore/audit-quality-p2` 合入后，`0887299`；0.3 文档收尾 `docs/closeout`）· 单测：`scripts/test.sh` 1797 项全绿（Core 1392 + App 405）
+> 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`，手动验收清单见 [MANUAL-QA.md](MANUAL-QA.md)，gRPC / 公证评估见 [GRPC.md](GRPC.md) / [NOTARIZATION.md](NOTARIZATION.md)。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
 
@@ -51,7 +51,7 @@
 | 项 | 状态 | 优先级 | 来源 |
 |---|---|---|---|
 | **WebSocket**：连接管理、收发文本 / 二进制帧、消息时间线。Core 第一版 `feat/websocket-core` 已落地（`RequestMode.websocket` + `RequestPreparer` 接线 + `TRequestCore/WebSocket/`：`WebSocketClient` / `WebSocketSession`，事件流 / 收发文本 & 二进制 / ping / close / 1 MB 入站上限 / 256 KB 发送上限，44 项测试，见 §1 表）；**App UI 已落地**（`feat/websocket-ui`：请求编辑区 HTTP / SSE / GraphQL / WebSocket 四选模式、`AppModel+WebSocket.swift` 状态机 + 消息时间线（最近 500 条 / 文本 2 MB，二进制只留 64 字节预览）、发送框（文本，256 KB 内联错误）、Ping 延迟、连接 / 断开 / 停止 / 清空、历史记录；`WebSocketViews.swift`）。仍待：二进制消息发送 UI、自动重连、WS 的后置脚本 / 断言求值 | ✅ | P2 | PRD §1.1 · 架构§4/§7 |
-| **gRPC**：先评估零依赖下自研 HTTP/2 帧的成本；一元调用 + 状态码 + metadata；必要时先做 HTTP/2 协商验证 | ⬜ | P2 | PRD §1.1 · 架构§4 |
+| **gRPC**：评估完成，结论 **0.3 / 当前不做**（`docs/GRPC.md`）：Swift 无系统自带 gRPC 客户端；引入 `grpc-swift`（SwiftNIO 栈）违背零第三方依赖；`URLSession` 拿不到 HTTP/2 trailer（`grpc-status` 在 trailer 里）；自研 HTTP/2 + protobuf 成本不成比例。低成本替代「gRPC-Web / Connect 一元调用，复用现有 HTTP 层」记为 **0.4 可选项**；破例引入依赖（SwiftNIO + grpc-swift）需用户拍板。**未实测**：没有写代码、没做 HTTP/2 协商验证 | ✅（评估，不做） | P2 | PRD §1.1 · 架构§4 · `docs/GRPC.md` |
 | **Git 面板**：status / diff / add / commit / pull / push / 切分支；冲突只列文件，不自动合并 | ✅ | P1 | PRD §3 · 架构§6 |
 | **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 —— 已落地（`TRequestCore/CLI/` + `TRequestApp/CLIEntry.swift` 入口拦截，见 CHANGELOG）；仍缺「命令行带 Cookie Jar（opt-in）」与真实打包二进制实机跑一遍 | ✅ / ⬜ | P1 | 用户 · PRD §6 |
 | **i18n**：App 层界面文案 zh-Hans + en 双语（`L10n.swift`：`L10n.t("中文", "English")` 调用点即表；`appLanguage` 设置 + 设置窗「语言」Picker：跟随系统 / 简体中文 / English；全 App 约 1250 处 `L10n.t`；`L10nTests` 21 项）；规则 / 英文术语表 / 未抽部分（Core 错误文案、AppUpdaterUI）见 `docs/I18N.md`、§ARCHITECTURE §15 | ✅ | P1 | 用户 · HIG |
@@ -61,7 +61,8 @@
 | 覆盖率统计（`scripts/coverage.sh`：`swift test --enable-code-coverage` + `llvm-cov`，基线行 57.21% / 区域 67.24% / 函数 60.02–60.06%）+ 静态检查脚本（`scripts/lint.sh`，零依赖，基线 0 失败 0 告警） | ✅ | P2 | 工程化 |
 | 记忆 / 性能收尾：P0-E 残留（binary 只存文件路径，去掉 base64 内嵌 JSON）✅（`perf/body-storage`：≥16 KB 外置 `.trequest/files/<sha256>.bin` + `binaryFile` 引用，旧内联兼容 / 再保存迁移，sha256 校验，孤儿清理；`schemaVersion` 不变——纯追加字段；内存仍读回 base64）；历史大 body 快照 ✅（`RequestHistorySlimming`：raw/GraphQL 4 KB、form/multipart 8 KB、binary 不存数据、单条 64 KB；截断条目禁重放）；辅助窗复用削峰 ✅（H5）；行号尺 / tokenize 热点 ✅（H3/H1）；仍余：`AppModel` 拆分 ⬜、撤销内存快照仍带大 base64（不落盘）⬜ | ✅ / ⬜ | P1 | `docs/MEMORY.md` §6 |
 | 质量审计 P2 / P3 清理 ✅（`chore/audit-quality-p2`：审计里可修的低 / 中风险项 + 测试编译 warning 清零 + 文档计数校准，逐条结论见 `~/alma/scratch/audit-quality-0a8342e/REPORT-ROUND2.md`；剩 Q13 拆分 / Q15 复制图片整读 / Q18 列表缓存 / Cookie 管理窗为已知遗留）/ 无障碍完善（`accessibilityLabel` 全覆盖、表头排序、拖拽插入指示线、多选整组拖）⬜ | ✅ / ⬜ | P1 / P2 | 审计 · HIG 调研 |
-| Developer ID 公证评估（公开放发前提；现 Apple Development + Hardened Runtime） | ⬜ | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
+| Developer ID 公证评估 ✅ 评估完成（`docs/NOTARIZATION.md`，`docs/RELEASE.md` §7 有链接）：现状 Apple Development + Hardened Runtime + App Sandbox、不公证；结论**维持现状**（未公证只影响首次打开的 Gatekeeper 提示；不动应用内更新）；要公证的门槛是付费 Apple Developer Program 会员 + Developer ID Application 证书（会员 / 证书状态仓库无记录，待确认） | ✅（评估）/ ⬜（决定，待用户定） | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
+| **英文 README + 文档收尾**：`README.en.md`（与 `README.md` 顶部互链、逐节对齐；中文 README 同步补 OAuth2 / 自定义 HTTP 凭证、网络设置、多级变量 + 继承、CLI 条目、`scripts/bench.sh` / `scripts/lint.sh`、⇧⌘R / ⇧⌘G 快捷键）；`docs/GRPC.md`；`docs/NOTARIZATION.md`；`docs/MANUAL-QA.md`（手动 UI 验收清单，必做 / 可选 / 🌐 三档）；本文件收尾（0.3 状态、§3.11「等你定」清单） | ✅ | P1 | 用户 |
 | 体验补尾：首次引导 / 空状态、外观与字体设置、撤销覆盖更多动作、菜单 / 快捷键补全 | ⬜ | P2 | PRD §7 · 用户 |
 
 ### 更远 / 待定（不排进三版）
@@ -108,6 +109,7 @@
 | GraphQL Core + App 界面（**归 0.2**） | `TRequestCore/GraphQL/`（模型 / `GraphQLRequestPreparer` / `GraphQLResponseParser`）+ 请求编辑区 HTTP / SSE / GraphQL 三选模式（`GraphQLSupport.swift` / `GraphQLViews.swift`：Query / Variables JSON 校验与格式化 / Operation Name；`GraphQL` 分段替代「请求体」）、发送走普通 HTTP 路径（`RequestPreparer` 编码 JSON）、历史重放 / 载入、响应体 tab 顶部 `GraphQLResultBar`（data / errors 列表 + 懒解析缓存） | `feat/graphql-core` + `feat/graphql-ui`（见 CHANGELOG） |
 | 网络设置（**归 0.2**） | `NetworkSettings` / `NetworkProxyDictionary` / `NetworkChallengeHandler`（手动 HTTP 代理 / SOCKS、p12 客户端证书、`allowInsecureTLS` + 证书指纹白名单、预置 `Proxy-Authorization`）；`NetworkSettingsStore`（非敏感进 UserDefaults、密码进 Keychain）；请求级 `timeoutOverride` / `redirectPolicyOverride`；设置窗「网络」区；`HTTPClient` + `SSEClient` 共用 | `43e9eb7` + `99a76a2` |
 | 0.3 CLI 批量运行器（`tRequest run`） | `TRequestCore/CLI/`：`CLIArgumentParser`（`--collection` / `--request` / `--env` / `--no-env` / `--data` / `--concurrency` / `--stop-on-first-failure` / `--timeout` / `--junit` / `--json` / `--quiet` / `--verbose` / `--no-color` / `--help`，退出码 0/1/2/3）、`CLIRunner`（复用 `Runner.execute` + 继承 + 环境回退 state.json + 无 Cookie Jar + 临时目录隔离 + JUnit/JSON 导出）、`CLIOutput`（逐项进度 / 汇总 / CJK 对齐）；`TRequestApp/CLIEntry.swift` 在 `TRequestLauncher.main()` 最前面拦截 `run` / `--version` / `--help`（不建 `NSApplication`）；测试 53 项（Core 47 + App 6） | `feat/cli-runner`（见 CHANGELOG） |
+| 0.3 文档收尾（`docs/closeout`） | 英文 README `README.en.md`（与 `README.md` 顶部互链；中文 README 同步补 OAuth2 / 自定义 HTTP 凭证、网络设置、多级变量 + 继承、CLI 条目、`scripts/bench.sh` / `scripts/lint.sh`、⇧⌘R / ⇧⌘G 快捷键）；`docs/GRPC.md`（评估结论：暂不做）；`docs/NOTARIZATION.md`（公证评估，`docs/RELEASE.md` §7 链接）；`docs/MANUAL-QA.md`（手动 UI 验收清单）；`docs/ROADMAP.md` 收尾（0.3 状态、§3.11 等你定清单）；见 CHANGELOG | `docs/closeout`（见 CHANGELOG） |
 
 > 版本归属：上表从「SSE」到「网络设置」这批（含 OpenAPI / Postman / 代码生成 / Runner Core / OAuth2 / 变量继承 / 网络设置）已在 `main`，但**按 §0 归到 0.2.0 发版**；0.1 只按 §0.1 清单验收。
 
@@ -119,7 +121,7 @@
 
 | 项 | 线程 / 分支 | 现状 | 待办 |
 |---|---|---|---|
-| **真机验收**（→ 0.1 门槛） | — | **所有 UI 交互从头到尾只做过编译 + 纯逻辑单测，从未启动过 GUI 点过**（开发环境无 GUI 权限） | 见 §6，发版前必须逐项走 |
+| **真机验收**（→ 0.1 门槛） | — | **所有 UI 交互从头到尾只做过编译 + 纯逻辑单测，从未启动过 GUI 点过**（开发环境无 GUI 权限） | 见 [docs/MANUAL-QA.md](MANUAL-QA.md)（逐条 checkbox + 预期）与 §6，发版前必须走完「必做」 |
 
 ---
 
@@ -224,6 +226,21 @@
 | Gitee 镜像（`scripts/release.conf` 的 `GITEE_REPO` 留空，`GITEE_TOKEN_FILE` 指向 `~/.config/trequest/gitee-token`） | P2 | 用户 |
 | 沙盒版（`scripts/make-release.sh`）实机验证：凭证 vault 落容器 `~/Library/Containers/io.github.gabinlin1990.trequest/Data/…`、`TREQUEST_PROJECT_PATH` 被沙盒挡、文件授权书签 | P0（发版前） | 架构§0/§2 |
 
+### 3.11 等你定（决策清单，2026-12-31 整理）
+
+> 只汇总上面已经出现过的待定项，不新增决定；每条的细节见「出处」。所有项都**还没有决定**。
+
+| # | 事项 | 选项 | 影响 | 出处 |
+|---|---|---|---|---|
+| 1 | 首个版本 0.1.0 发不发、何时发 | A 走完 §0.1 发布门槛后发；B 再攒 | 决定 tag / GitHub Release / `appcast.json` 何时出现；更新器要有第一个 Release 才真正可验 | §3.10 · §0 0.1 checklist |
+| 2 | Gitee 镜像 | A 只发 GitHub（现在 `GITEE_REPO=""`）；B 建 Gitee 仓、填 `GITEE_REPO` + 放令牌 | 填了才会推 Gitee 并把镜像地址写进 `appcast.json` 的 `zipMirrors` | §3.10 · `docs/RELEASE.md` |
+| 3 | Developer ID 公证 | A 维持现状（Apple Development + Hardened Runtime，不公证）；B 付费会员 + Developer ID Application 证书 + 改 `make-release.sh` 后公证 | 只影响首次打开的 Gatekeeper 提示；选 B 要先确认「有没有付费 Apple Developer Program 会员」（仓库无记录） | `docs/NOTARIZATION.md` · §3.10 |
+| 4 | 付费墙 / license 校验的切点 | 现在是「发版稳定前不写 paywall」（PRD §四） | 何时开始对增值功能收费 | §3.6 · PRD §四 |
+| 5 | cURL `-u user:pass` 明文 Authorization 怎么办 | A 维持现状（有警告，仍写进项目 JSON）；B 改成「新建凭证引用」 | 安全 vs 方便 | `docs/SECURITY.md` · §8 L6 |
+| 6 | 要不要做 gRPC | A 不做（当前结论，`docs/GRPC.md`）；B 0.4 做 gRPC-Web / Connect 一元调用（复用 HTTP 层）；C 破例引入 SwiftNIO + grpc-swift | 只有 C 需要你先同意推翻「零第三方依赖」 | `docs/GRPC.md` §5–§6 · §0.3 清单 |
+| 7 | Insomnia 导入 | A 继续放「更远」；B 排进后续版本 | 工作量与价值待评估 | §0「更远 / 待定」 |
+| 8 | 邮件菜单栏通知器（非本仓） | 等你在确认公司 IMAP 细节后再决定 | 与 tRequest 无关 | §5 |
+
 ---
 
 ## 4. 已知未修的旧账（2026-12-30 逐条看代码确认仍在）
@@ -250,6 +267,8 @@
 
 ## 6. 真机验收 checklist（发版前）
 
+> 逐条（带预期结果、按必做 / 可选 / 需要网络·账号分组）的版本在 **[docs/MANUAL-QA.md](MANUAL-QA.md)**；下面保留原来的粗粒度清单。
+
 所有 UI 都只看过编译和单测，按功能走一遍：
 
 - [ ] 启动、打开 / 新建项目、侧栏多选、右键分组、行内改名、⌘Z 撤销
@@ -271,14 +290,14 @@
 
 ## 7. 建议的下 3 步（按顺序）
 
-> 2026-12-30 更新：前一轮建议里的「合并 #27 请求体编辑器与 #28 图片预览」「HTTP 硬能力（流式上传 / 下载 + 进度 + 取消）」「M3 脚本沙箱 + 断言」**都已完成并合入**（图片预览、请求体编辑器、响应流式落盘、上传流式、M3 脚本 / 断言、安全审计加固、质量审计 Top 10）。下面是此刻的排序：
+> 2026-12-31 更新：0.2 / 0.3 的开发项（SSE、OpenAPI / Postman / 代码生成、Runner、OAuth2、变量继承、网络设置、GraphQL、WebSocket、Git 面板、CLI runner、i18n、CI / 覆盖率 / lint、性能收尾、质量审计）都已进 `main`。现在排序如下：
 
-1. **走一遍 §6 真机验收 checklist（含质量修复批次新增的 UI 行为）。**
-   理由：772 项单测全是纯逻辑，**唯一没验证过的是界面本身**（开发环境无 GUI 权限）；越晚实机验收，越可能一次性爆出一堆交互问题；App Sandbox / Keychain / 文件选择这些只有真机能暴露。验收发现的坑优先级高于任何新功能。
-2. **补齐 PRD 的 HTTP 硬能力剩下的一半：请求级覆盖（超时 / 重定向 / 代理 / 证书）、代理配置、客户端证书、响应大小上限（审计 L5）。**
-   理由：流式下载 / 上传已经落地，剩下的这几项决定工具能不能处理真实的内网接口（证书、公司代理、慢接口按请求调超时）；响应大小上限是安全审计里唯一还没修的建议项。
-3. **M4 OpenAPI + Postman/Insomnia 导入 → M5 批量运行与报告；随后做沙盒版实机验证，发首版 0.1.0**（`AppIcon.icns`、README、发版说明已在 0.1.0 发布准备补齐）（GitHub Release，Gitee 镜像与是否公证由用户定）。
-   理由：脚本 + 断言是 PRD 定位的**差异化重点**（「集成测试」而不是「手动点接口」），批量运行和报告依赖它完成后的评估模型；OpenAPI 导入解决「已有项目迁进来」；更新器（appcast + Ed25519）只有存在第一个 Release 之后才真正能被验证。
+1. **走一遍真机验收：`docs/MANUAL-QA.md` 的「必做」项（再走 §6）。**
+   理由：所有单测都是纯逻辑，**唯一没验证过的是界面本身**（开发环境无 GUI 权限）；越晚实机验收，越可能一次性爆出一堆交互问题；App Sandbox / Keychain / 文件选择这些只有真机能暴露。验收发现的坑优先级高于任何新功能。
+2. **确认发不发 0.1.0（§0.1 发布门槛 + §3.11 决策清单：版本号、Gitee 镜像、是否公证），然后发首版。**
+   理由：`AppIcon.icns`、README（中英）、发版说明、更新器配置、发布管线都已就绪；更新器（appcast + Ed25519）与真实 `make-release.sh` 产物只有存在第一个 Release 之后才真正能被验证。
+3. **按需求排 0.4 候选：保存响应示例、无障碍完善、首次引导 / 空状态、gRPC-Web / Connect 一元调用（可选，见 `docs/GRPC.md`）。**
+   理由：这些是 0.3 清单里剩下的 `⬜` 项；其中 gRPC 路线与是否破例引入依赖要先看 §3.11 的决定。
 
 > 如果时间只够做一件事：**先做第 1 步**——走真机验收。功能再多，界面没点过就不能算完成。
 
