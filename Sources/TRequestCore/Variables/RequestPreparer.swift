@@ -39,6 +39,27 @@ public struct UnresolvedPlaceholders: Equatable, Sendable {
     }
 }
 
+/// multipart 文件片段引用的「项目目录之外」的文件（安全审计 M3）。
+///
+/// 由 `RequestPreparer.prepare` 在 `projectDirectory != nil` 时判定并返回（`RequestPreparation.externalFilePaths`）：
+/// 路径经 `standardizedFileURL` + `resolvingSymlinksInPath` 规范化后不在项目目录下（含 `../` 穿越、符号链接指向外部）。
+/// Core **不阻止**用户主动选择的合法外部文件（cURL `-F f=@/etc/hosts` 是正常用法）——由 App 侧拿这个列表做
+/// 「将读取项目外文件：…（N 字节）」的发送前确认提示。
+public struct ExternalFileReference: Equatable, Sendable {
+    /// 规范化后的绝对路径（符号链接已解析成真实路径）。
+    public var path: String
+    /// 文件字节数（文件不存在 / 不是普通文件时为 nil）。
+    public var byteCount: Int?
+    /// multipart 字段名（变量已解析）。
+    public var fieldName: String
+
+    public init(path: String, byteCount: Int? = nil, fieldName: String = "") {
+        self.path = path
+        self.byteCount = byteCount
+        self.fieldName = fieldName
+    }
+}
+
 /// 变量解析后的最终请求：URL（含 query）、请求头、请求体，以及没解析出来的占位符。
 ///
 /// 由 `RequestPreparer.prepare` 产出；`HTTPClient.send(_:timeout:)` 可以直接发它。
@@ -59,6 +80,12 @@ public struct RequestPreparation: Equatable, Sendable {
     public var unresolved: UnresolvedPlaceholders
     /// 准备过程的提示（例如：请求里手写了同名请求头，认证注入被跳过）。
     public var notes: [String]
+    /// 准备过程中的校验 / 安全告警（**不拦发送**）：非法请求头被跳过、历史脱敏占位符被跳过、
+    /// 脱敏后的 URL 敏感参数待补全等。界面可把它们当小字提示展示。
+    public var warnings: [String]
+    /// multipart 文件片段里引用了「项目目录之外」的文件（见 `ExternalFileReference`）。
+    /// 传了 `projectDirectory` 时只列项目外的；没传（nil）时**保守地列出全部**文件片段（无法判断边界）。
+    public var externalFilePaths: [ExternalFileReference]
 
     public init(
         method: HTTPMethod,
@@ -67,7 +94,9 @@ public struct RequestPreparation: Equatable, Sendable {
         body: Data? = nil,
         bodyFile: RequestBodyFile? = nil,
         unresolved: UnresolvedPlaceholders = UnresolvedPlaceholders(),
-        notes: [String] = []
+        notes: [String] = [],
+        warnings: [String] = [],
+        externalFilePaths: [ExternalFileReference] = []
     ) {
         self.method = method
         self.url = url
@@ -76,6 +105,8 @@ public struct RequestPreparation: Equatable, Sendable {
         self.bodyFile = bodyFile
         self.unresolved = unresolved
         self.notes = notes
+        self.warnings = warnings
+        self.externalFilePaths = externalFilePaths
     }
 
     /// 请求体字节数（内存 `body` 或落盘文件，没有请求体时为 0）。
@@ -143,7 +174,8 @@ public enum RequestPreparer {
         overrides: [String: String] = [:],
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
         credentials: CredentialProviding? = nil,
-        bodyStorageDirectory: URL? = nil
+        bodyStorageDirectory: URL? = nil,
+        projectDirectory: URL? = nil
     ) throws -> RequestPreparation {
         let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
         return try prepare(
@@ -151,7 +183,8 @@ public enum RequestPreparer {
             resolver: VariableResolver(context: mergedContext(environment: environment, overrides: overrides),
                                        extraProvider: placeholderProvider),
             credentials: credentials,
-            bodyStorageDirectory: bodyStorageDirectory
+            bodyStorageDirectory: bodyStorageDirectory,
+            projectDirectory: projectDirectory
         )
     }
 
@@ -161,14 +194,16 @@ public enum RequestPreparer {
         variables: [String: String],
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
         credentials: CredentialProviding? = nil,
-        bodyStorageDirectory: URL? = nil
+        bodyStorageDirectory: URL? = nil,
+        projectDirectory: URL? = nil
     ) throws -> RequestPreparation {
         let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
         return try prepare(
             request,
             resolver: VariableResolver(context: variables, extraProvider: placeholderProvider),
             credentials: credentials,
-            bodyStorageDirectory: bodyStorageDirectory
+            bodyStorageDirectory: bodyStorageDirectory,
+            projectDirectory: projectDirectory
         )
     }
 
@@ -180,11 +215,20 @@ public enum RequestPreparer {
     /// 请求体走 `BodyEncoder.encodeForUpload`：小请求体进 `body: Data`，大请求体 / 含文件的 multipart /
     /// 大 base64 落盘到 `bodyStorageDirectory`（nil = 系统临时目录）下的 `bodyFile`，由 `HTTPClient` 用
     /// `uploadTask(with:fromFile:)` 发。
+    ///
+    /// 安全检查（安全审计 M1 / L2 / M3）：
+    /// - URL 只允许 `http` / `https` 协议，其它（`file` / `ftp` / `gopher` / `data` …）抛 `HTTPClientError.unsupportedScheme`；
+    /// - 解析后的每个请求头（手写头、环境变量 / 脚本 env / `{{cred}}` 展开出来的、认证注入的、编码器补的 Content-Type）
+    ///   统一过 `HTTPHeaderValidation`：非法的**跳过**并记进 `RequestPreparation.warnings`，不发送；
+    ///   值为历史脱敏占位符（`••••`）的敏感头 / 敏感 query 参数同样跳过并记 warning（重放不带旧凭据也不发占位符）；
+    /// - `projectDirectory` 给了时，把 multipart 文件片段里落在项目目录外的文件列进 `externalFilePaths`
+    ///   （只报告不阻止，确认提示由 App 侧做）；不给时保守地列出全部文件片段。
     public static func prepare(
         _ request: APIRequest,
         resolver base: VariableResolver,
         credentials: CredentialProviding? = nil,
-        bodyStorageDirectory: URL? = nil
+        bodyStorageDirectory: URL? = nil,
+        projectDirectory: URL? = nil
     ) throws -> RequestPreparation {
         let diagnostics = VariableDiagnostics()
         var resolver = base
@@ -194,25 +238,48 @@ public enum RequestPreparer {
         guard var components = URLComponents(string: rawURLString) else {
             throw HTTPClientError.invalidURL(rawURLString)
         }
+        // L2：URL 协议白名单（只允许 http / https；以后要加 ws / wss 改 `HTTPURLPolicy.allowedSchemes` 一处）。
+        guard HTTPURLPolicy.isAllowedScheme(components.scheme) else {
+            throw HTTPClientError.unsupportedScheme(components.scheme ?? "")
+        }
+
+        var warnings: [String] = []
+        func recordWarning(_ message: String) {
+            if !warnings.contains(message) { warnings.append(message) }
+        }
 
         // 追加 query 参数（保留 URL 里已经写死的参数）。
         // 解析后 key 变成空串的条目跳过（`key` 全是 `{{var}}` 且变量为空时不发 `?=value`）。
-        let extraQueryItems = request.queryItems.compactMap { item -> URLQueryItem? in
-            guard item.isUsable else { return nil }
+        // 敏感名 + 值为历史脱敏占位符（••••）的条目也跳过并记 warning（重放脱敏后的历史不把占位符发出去）。
+        var extraQueryItems: [URLQueryItem] = []
+        for item in request.queryItems where item.isUsable {
             let key = resolver.resolve(item.key)
-            guard !key.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            guard !key.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
             let value = resolver.resolve(item.value)
-            return URLQueryItem(name: key, value: value)
+            if HistoryRedaction.isRedactedPlaceholder(name: key, value: value) {
+                recordWarning("已跳过 query 参数「\(HTTPHeaderValidation.safeDisplay(key))」：值是历史脱敏占位符（\(HistoryRedaction.redactedValue)），请补上真实值")
+                continue
+            }
+            extraQueryItems.append(URLQueryItem(name: key, value: value))
         }
 
         // 请求头（后写的覆盖先写的，不区分大小写）。
         // 解析后 key 变成空串的条目跳过：不发空名请求头，也不报错（`isUsable` 只看原始 key，见 KeyValueItem）。
+        // M1：解析后的头统一过 HTTPHeaderValidation（防 CRLF 注入 / 非法头名）；非法的不发送，跳过并记 warning。
         var headers: [HeaderField] = []
         var hasExplicitContentType = false
         for item in request.headers where item.isUsable {
             let key = resolver.resolve(item.key).trimmingCharacters(in: .whitespaces)
             guard !key.isEmpty else { continue }
             let value = resolver.resolve(item.value)
+            if HistoryRedaction.isRedactedPlaceholder(name: key, value: value) {
+                recordWarning("已跳过请求头「\(HTTPHeaderValidation.safeDisplay(key))」：值是历史脱敏占位符（\(HistoryRedaction.redactedValue)），请补上真实值或改用凭证引用")
+                continue
+            }
+            if let issue = HTTPHeaderValidation.issue(name: key, value: value) {
+                recordWarning("已跳过非法请求头「\(HTTPHeaderValidation.safeDisplay(key))」：\(issue)")
+                continue
+            }
             if key.caseInsensitiveCompare("Content-Type") == .orderedSame {
                 hasExplicitContentType = true
             }
@@ -231,6 +298,11 @@ public enum RequestPreparer {
         let mergedQueryItems = (components.queryItems ?? []) + authOutcome.queryItems
         if !mergedQueryItems.isEmpty {
             components.queryItems = mergedQueryItems
+        }
+
+        // URL 里敏感 query 参数的值是脱敏占位符（历史重放 / 载入脱敏快照）时提示补全（不拦发送）。
+        for item in components.queryItems ?? [] where HistoryRedaction.isRedactedPlaceholder(name: item.name, value: item.value ?? "") {
+            recordWarning("URL 查询参数「\(HTTPHeaderValidation.safeDisplay(item.name))」的值是历史脱敏占位符（\(HistoryRedaction.redactedValue)），请补上真实值")
         }
 
         guard let url = components.url else {
@@ -254,10 +326,31 @@ public enum RequestPreparer {
             }
         }
 
+        // 最终统一校验（覆盖认证注入、编码器补的 Content-Type 等所有来源）：非法头一律不发。
+        var validatedHeaders: [HeaderField] = []
+        for header in headers {
+            if HistoryRedaction.isRedactedPlaceholder(name: header.name, value: header.value) {
+                recordWarning("已跳过请求头「\(HTTPHeaderValidation.safeDisplay(header.name))」：值是历史脱敏占位符（\(HistoryRedaction.redactedValue)），请补上真实值或改用凭证引用")
+                continue
+            }
+            if let issue = HTTPHeaderValidation.issue(name: header.name, value: header.value) {
+                recordWarning("已跳过非法请求头「\(HTTPHeaderValidation.safeDisplay(header.name))」：\(issue)")
+                continue
+            }
+            setHeader(header, in: &validatedHeaders)
+        }
+        headers = validatedHeaders
+
         var unresolvedCredentials = diagnostics.unresolvedCredentials
         for id in authOutcome.unresolvedCredentials where !unresolvedCredentials.contains(id) {
             unresolvedCredentials.append(id)
         }
+
+        let externalFilePaths = collectExternalFileReferences(
+            request.body,
+            resolver: resolver,
+            projectDirectory: projectDirectory
+        )
 
         return RequestPreparation(
             method: request.method,
@@ -269,7 +362,9 @@ public enum RequestPreparer {
                 variables: diagnostics.unresolvedVariables,
                 credentials: unresolvedCredentials
             ),
-            notes: authOutcome.notes
+            notes: authOutcome.notes,
+            warnings: warnings,
+            externalFilePaths: externalFilePaths
         )
     }
 
@@ -351,6 +446,38 @@ public enum RequestPreparer {
             context[key] = value
         }
         return context
+    }
+
+    /// multipart 文件片段 → 项目目录外文件的列表（规范化路径 + 大小 + 字段名）。
+    ///
+    /// - `projectDirectory != nil`：解析符号链接后的真实路径不在项目目录内（含 `../` 穿越、软链指到外面）才算外部；
+    /// - `projectDirectory == nil`：没有边界可比，保守地把**全部**文件片段列出来（App 侧接上项目目录后才会收窄）。
+    static func collectExternalFileReferences(
+        _ body: RequestBody,
+        resolver: VariableResolver,
+        projectDirectory: URL?
+    ) -> [ExternalFileReference] {
+        guard case .multipart(let parts) = body else { return [] }
+        let references = BodyEncoder.multipartFileReferences(parts: parts, resolver: resolver)
+        guard !references.isEmpty else { return [] }
+        let projectRoot = projectDirectory?.standardizedFileURL.resolvingSymlinksInPath().path
+        var result: [ExternalFileReference] = []
+        for reference in references {
+            if let projectRoot, isPath(reference.resolvedURL.path, inside: projectRoot) { continue }
+            result.append(ExternalFileReference(
+                path: reference.resolvedURL.path,
+                byteCount: reference.byteCount,
+                fieldName: reference.fieldName
+            ))
+        }
+        return result
+    }
+
+    /// `path` 是否在 `root` 目录内（都应是已标准化的绝对路径；`root` 自身也算在内）。
+    static func isPath(_ path: String, inside root: String) -> Bool {
+        if path == root { return true }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return path.hasPrefix(prefix)
     }
 
     private static func setHeader(_ field: HeaderField, in headers: inout [HeaderField]) {

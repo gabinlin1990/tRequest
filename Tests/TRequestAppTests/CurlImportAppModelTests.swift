@@ -177,7 +177,9 @@ final class CurlImportAppModelTests: XCTestCase {
         guard case .imported(let requestID, _, _, let warnings) = outcome else {
             return XCTFail("应该导入成功：\(outcome)")
         }
-        XCTAssertTrue(warnings.isEmpty)
+        // -F 引用绝对路径会带一条「请确认来源可信」的 warning（M3）；除此之外没有别的警告
+        XCTAssertEqual(warnings.count, 1, "\(warnings)")
+        XCTAssertTrue(warnings.allSatisfy { $0.contains("绝对路径") }, "\(warnings)")
 
         XCTAssertEqual(model.draftBodyKind, .multipart)
         let expectedBody: RequestBody = .multipart([

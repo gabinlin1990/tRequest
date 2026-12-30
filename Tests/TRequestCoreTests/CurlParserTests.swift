@@ -252,7 +252,10 @@ final class CurlParserTests: XCTestCase {
             .file(name: "avatar", path: "/tmp/avatar.png", contentType: "image/png"),
             .file(name: "doc", path: "/tmp/a.pdf", contentType: nil)
         ]))
-        XCTAssertTrue(CurlParser.parse(text).warnings.isEmpty)
+        // M3：-F 的绝对路径文件片段会给一条「请确认来源可信」的 warning（其余没有警告）
+        let parsedResult = CurlParser.parse(text)
+        XCTAssertEqual(parsedResult.warnings.count, 2, "\(parsedResult.warnings)")
+        XCTAssertTrue(parsedResult.warnings.allSatisfy { $0.contains("绝对路径") }, "\(parsedResult.warnings)")
     }
 
     func testFormQuotedValueIsLiteralText() {

@@ -196,3 +196,32 @@
    理由：更新器（appcast + Ed25519）只有存在第一个 Release 之后才真正能被验证；首版可以先发「手动搭请求 + 环境 + 凭证 + 历史 + cURL」这一档，把真实使用反馈带进后面几轮。
 
 > 如果时间只够做一件事：**先做第 1 步**——把手上未合并的两项合掉、走真机验收。功能再多，界面没点过就不能算完成。
+
+---
+
+## 8. 安全（审计 2026-12-30）
+
+只读安全审计结论：0 Critical / 0 High / 4 Medium / 7 Low。加固批次（Core 侧 + 仓库配置，未改 App 层）已完成以下项，细则见 `docs/ARCHITECTURE.md` §12、`docs/SECURITY.md`、CHANGELOG「安全加固」：
+
+| 编号 | 项 | 状态 |
+|---|---|---|
+| M1 | 请求头 CRLF / 非法头名校验进主路径（`RequestPreparer` 统一校验 + `warnings`；`CurlParser -H` 同源校验） | ✅ 已修（`HTTPHeaderValidation`） |
+| M2 | 历史敏感信息脱敏（敏感头值 / 敏感 query 值 / userinfo 密码 → `••••`）+ `.trequest` 0700 / 文件 0600 + 旧权限修正 | ✅ 已修（`HistoryRedaction`、`SecureFilePermissions`） |
+| M3 | multipart 文件路径安全（`invalidFilePath`；`externalFilePaths` 列项目外文件 + 大小；cURL `@绝对路径/..` 警告） | ✅ Core 已做；App 侧确认弹窗待接 |
+| M4 | 脚本沙箱 fail-closed（超时保护不可用拒绝执行）+ 源码 200 KB 上限 + 日志总长上限 | ✅ 已修（`ScriptTimeoutEnforcer`、`ScriptLimits`） |
+| L1 | multipart `Content-Type` / 字段名 / 文件名净化（去 CR/LF 与控制字符） | ✅ 已修（`BodyEncoder`） |
+| L2 | URL 协议白名单（只 http/https）+ 重定向跨 origin 剥离凭据 / 非 http 不跟随 | ✅ 已修（`HTTPURLPolicy`、`HTTPRedirectSecurity`） |
+| L3 | 响应体 / 请求体临时文件 0600、缓存目录 0700 | ✅ 已修 |
+| L7 | 仓库根 `.gitignore` 加 `.trequest/` | ✅ 已修 |
+| L8 | AppUpdater 依赖改 `exact: "0.1.0"`（`Package.resolved` 不变） | ✅ 已修 |
+| L4 | 凭证仓库主密钥常驻内存 / `AfterFirstUnlock` | 已知接受（见 `docs/SECURITY.md`） |
+| L5 | 响应体落盘无大小上限（磁盘 DoS） | 待做（可配置上限） |
+| L6 | cURL `-u` 明文 Authorization 写入项目 JSON | 已知取舍，待产品决策（已有警告） |
+
+**App 侧待接**（下一批质量修复线程）：
+- `RequestPreparer.prepare` / `RequestExecution.prepare`（及 `run`）传 `projectDirectory`（项目根），否则 `externalFilePaths` 保守列出全部文件片段；拿 `preparation.externalFilePaths` 在发送前弹一次确认（「将读取项目外文件：…（N 字节）」）。
+- 历史重放（`replayHistoryEntry`）与「载入到编辑器」改用 `entry.replayRequest`（去掉脱敏占位符头 / query 项；当前用 `entry.request` 时 `RequestPreparer` 也会跳过占位符并给 warning，行为安全但不干净）。
+- 把 `preparation.warnings`（非法请求头被跳过等）在请求编辑区 / 发送结果里展示。
+- `RequestExecution.prepare` 目前 App 没传 `bodyStorageDirectory`（请求体落系统临时目录属预期）；可顺手传项目 cache 目录。
+
+**审计里的未验清单**（仍需真机动态验证）：CFNetwork 对 CR/LF 头值的实际行为（现在我们在应用层就拦掉了）、沙盒下 `--self-test` 监听 127.0.0.1、沙盒下外部 multipart 路径的访问表现、更新器端到端、UI 层运行时泄漏。

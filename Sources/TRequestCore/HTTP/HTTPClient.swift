@@ -97,6 +97,8 @@ public enum HTTPRedirectPolicy: Sendable, Equatable {
 /// HTTP 客户端错误。
 public enum HTTPClientError: Error, LocalizedError, CustomStringConvertible {
     case invalidURL(String)
+    /// URL 协议不在白名单里（只允许 `http` / `https`，见 `HTTPURLPolicy`）。
+    case unsupportedScheme(String)
     case nonHTTPResponse
     case emptyResponse
 
@@ -106,6 +108,9 @@ public enum HTTPClientError: Error, LocalizedError, CustomStringConvertible {
         switch self {
         case .invalidURL(let raw):
             return "无效的 URL：\(raw)"
+        case .unsupportedScheme(let scheme):
+            let shown = scheme.isEmpty ? "（空）" : scheme
+            return "不支持的 URL 协议「\(shown)」：只允许 \(HTTPURLPolicy.allowedSchemesText)"
         case .nonHTTPResponse:
             return "收到的不是 HTTP 响应"
         case .emptyResponse:
@@ -196,6 +201,10 @@ public struct HTTPClient: @unchecked Sendable {
         progress: HTTPProgressHandler? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
+        // L2：发送前再校验一次协议（`RequestPreparer.prepare` 已经拦过；手工拼的 RequestPreparation 也挡住）。
+        guard HTTPURLPolicy.isAllowed(preparation.url) else {
+            throw HTTPClientError.unsupportedScheme(preparation.url.scheme ?? "")
+        }
         // 上传完 / 失败 / 取消都删掉请求体临时文件（幂等；最后一个引用释放时 RequestBodyFile.deinit 也会删）。
         let requestBodyFile = preparation.bodyFile
         defer { requestBodyFile?.deleteFile() }
@@ -212,6 +221,8 @@ public struct HTTPClient: @unchecked Sendable {
         let delegate = StreamingResponseDelegate(
             policy: policy,
             destinationURL: destination,
+            initialOrigin: HTTPRedirectSecurity.Origin(url: urlRequest.url),
+            initialCredentialHeaders: HTTPRedirectSecurity.credentialHeaders(of: urlRequest),
             progressGate: gate,
             uploadProgressGate: uploadGate
         )
@@ -348,11 +359,93 @@ private final class ProgressGate: @unchecked Sendable {
     }
 }
 
+/// 重定向安全判定（L2，纯逻辑、可单测）：
+/// - 目标协议不是 `http` / `https` → 不跟随（返回 nil，由调用方把 3xx 响应原样交回）；
+/// - 目标 origin 与初始请求不同 → 剥离 `Authorization` / `Proxy-Authorization` / `Cookie`；
+/// - 同源（scheme + host + 端口都相同）→ 原样跟随。
+enum HTTPRedirectSecurity {
+    /// 请求的 origin（scheme + host + port；缺端口按协议默认端口归一，大小写不敏感）。
+    struct Origin: Equatable, Sendable {
+        let scheme: String
+        let host: String
+        let port: Int?
+
+        init?(url: URL?) {
+            guard let url,
+                  let scheme = url.scheme?.lowercased(),
+                  let host = url.host?.lowercased() else { return nil }
+            self.scheme = scheme
+            self.host = host
+            if let port = url.port {
+                self.port = port
+            } else {
+                switch scheme {
+                case "http": self.port = 80
+                case "https": self.port = 443
+                default: self.port = nil
+                }
+            }
+        }
+    }
+
+    /// 需要从重定向请求里剥离的凭据头。
+    static let credentialHeaderNames = ["Authorization", "Proxy-Authorization", "Cookie"]
+
+    /// 给重定向后的请求做安全处理：
+    /// - 目标协议不是 http / https → 返回 nil（不跟随，把 3xx 响应原样交回调用方）；
+    /// - 目标 origin 与初始请求不同（跨 host / 跨端口 / 降级 https→http）→ 剥离 Authorization / Proxy-Authorization / Cookie；
+    /// - 同源 → 保留凭据：`URLSession` 构造重定向请求时会把 Authorization 等凭据头拿掉，
+    ///   这里用初始请求的凭据头在「缺失时」补回去（同源重定向按 RFC 应继续带凭据）。
+    ///
+    /// - Parameter originalCredentialHeaders: 初始请求上的凭据头（名字 → 值）；只用于同源补回。
+    static func sanitizedRedirect(
+        _ request: URLRequest,
+        from initialOrigin: Origin?,
+        originalCredentialHeaders: [String: String] = [:]
+    ) -> URLRequest? {
+        guard HTTPURLPolicy.isAllowed(request.url) else { return nil }
+        guard let initialOrigin, let target = Origin(url: request.url), target == initialOrigin else {
+            // 换 host / 换端口 / 改协议（含 https → http 降级）一律剥凭据；没有初始 origin 时也保守剥离。
+            return strippingCredentials(request)
+        }
+        guard !originalCredentialHeaders.isEmpty else { return request }
+        var copy = request
+        for (name, value) in originalCredentialHeaders where copy.value(forHTTPHeaderField: name) == nil {
+            copy.setValue(value, forHTTPHeaderField: name)
+        }
+        return copy
+    }
+
+    /// 从请求上取出凭据头（`credentialHeaderNames` 里的、有值的那些）。
+    static func credentialHeaders(of request: URLRequest) -> [String: String] {
+        var result: [String: String] = [:]
+        for name in credentialHeaderNames {
+            if let value = request.value(forHTTPHeaderField: name), !value.isEmpty {
+                result[name] = value
+            }
+        }
+        return result
+    }
+
+    /// 返回去掉 `Authorization` / `Proxy-Authorization` / `Cookie` 的请求副本。
+    static func strippingCredentials(_ request: URLRequest) -> URLRequest {
+        var copy = request
+        for name in credentialHeaderNames {
+            copy.setValue(nil, forHTTPHeaderField: name)
+        }
+        return copy
+    }
+}
+
 /// `URLSessionDataDelegate`：收到 response 时建落盘文件，收到数据块就写盘，完成 / 失败 / 取消时恢复 continuation。
 /// 同时处理重定向策略（`.none` 时不跟随，把 3xx 原样返回）。
 private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let policy: HTTPRedirectPolicy
     private let destinationURL: URL
+    /// 初始请求的 origin（scheme + host + port）；重定向到别的 origin 时据此剥离凭据头。
+    private let initialOrigin: HTTPRedirectSecurity.Origin?
+    /// 初始请求上的凭据头（Authorization / Proxy-Authorization / Cookie），同源重定向时补回（URLSession 会清掉它们）。
+    private let initialCredentialHeaders: [String: String]
     private let progressGate: ProgressGate
     private let uploadProgressGate: ProgressGate
 
@@ -368,11 +461,15 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
     init(
         policy: HTTPRedirectPolicy,
         destinationURL: URL,
+        initialOrigin: HTTPRedirectSecurity.Origin?,
+        initialCredentialHeaders: [String: String],
         progressGate: ProgressGate,
         uploadProgressGate: ProgressGate
     ) {
         self.policy = policy
         self.destinationURL = destinationURL
+        self.initialOrigin = initialOrigin
+        self.initialCredentialHeaders = initialCredentialHeaders
         self.progressGate = progressGate
         self.uploadProgressGate = uploadProgressGate
     }
@@ -418,6 +515,8 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
             finish(with: CocoaError(.fileWriteUnknown))
             return
         }
+        // L3：响应体可能含敏感数据，落盘即收紧到 0600（只给当前用户读）。
+        SecureFilePermissions.hardenFile(destinationURL)
         lock.lock()
         httpResponse = http
         fileHandle = handle
@@ -465,7 +564,17 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
     ) {
         switch policy {
         case .follow:
-            completionHandler(request)
+            // L2：重定向只允许跟到 http / https；跨 origin（host / 端口变了，或 https 降级成 http）时
+            // 剥离 Authorization / Proxy-Authorization / Cookie，避免把凭据带到第三方。
+            guard let safeRequest = HTTPRedirectSecurity.sanitizedRedirect(
+                request,
+                from: initialOrigin,
+                originalCredentialHeaders: initialCredentialHeaders
+            ) else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(safeRequest)
         case .none:
             completionHandler(nil)
         }

@@ -112,6 +112,9 @@ public struct ProjectStore {
     }
 
     /// 创建/补齐目录结构（幂等）。
+    ///
+    /// `.trequest/` 及其子目录（cache / history）建出来就是 **0700**（安全审计 M2 / L3：里面是历史、
+    /// 响应缓存、本地状态，只给当前用户读）；同时把已存在 `.trequest` 树里的旧权限收紧（旧版本按 umask 是 0755/0644）。
     public func prepareDirectories() throws {
         let fileManager = FileManager.default
         for relative in ProjectTemplates.requiredDirectories {
@@ -122,6 +125,14 @@ public struct ProjectStore {
                 throw ProjectStoreError.writeFailed(dir, error.localizedDescription)
             }
         }
+        SecureFilePermissions.hardenDirectory(localDirectoryURL, createIfNeeded: true)
+        SecureFilePermissions.hardenTree(localDirectoryURL)
+    }
+
+    /// 把已有项目 `.trequest/` 下的目录 / 文件权限收紧到 0700 / 0600（第一次打开项目时调，幂等）。
+    public func hardenLocalDirectoryPermissions() {
+        guard FileManager.default.fileExists(atPath: localDirectoryURL.path) else { return }
+        SecureFilePermissions.hardenTree(localDirectoryURL)
     }
 
     /// 目录不是 git 仓库时执行 `git init`（失败只记告警）。
@@ -163,6 +174,8 @@ public struct ProjectStore {
     public static func loadProject(at url: URL) throws -> ProjectStore {
         var store = ProjectStore(rootURL: url)
         _ = try store.loadMeta()
+        // 第一次 load 时修正已有 `.trequest/` 的旧权限（0700 / 0600）；目录不存在时什么都不做。
+        store.hardenLocalDirectoryPermissions()
         return store
     }
 
@@ -350,9 +363,13 @@ public struct ProjectStore {
     }
 
     /// 原子写入：先写同目录临时文件，再替换目标文件。
+    ///
+    /// `.trequest/` 目录下的文件（`state.json` 等）固定 **0600**（目录 0700）；项目里可进 Git 的文件
+    ///（`project.json` / `collections/` / `environments/` / `credentials/refs.json`）保持默认 umask，方便共享。
     private func writeAtomically(_ data: Data, to url: URL) throws {
         let fileManager = FileManager.default
         let directory = url.deletingLastPathComponent()
+        let isLocal = url.standardizedFileURL.path.hasPrefix(localDirectoryURL.standardizedFileURL.path + "/")
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {
@@ -361,10 +378,18 @@ public struct ProjectStore {
         let tempURL = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         do {
             try data.write(to: tempURL, options: .atomic)
+            if isLocal {
+                SecureFilePermissions.hardenDirectory(localDirectoryURL)
+                SecureFilePermissions.hardenDirectory(directory)
+                SecureFilePermissions.hardenFile(tempURL)
+            }
             if fileManager.fileExists(atPath: url.path) {
                 _ = try fileManager.replaceItemAt(url, withItemAt: tempURL)
             } else {
                 try fileManager.moveItem(at: tempURL, to: url)
+            }
+            if isLocal {
+                SecureFilePermissions.hardenFile(url)
             }
         } catch {
             try? fileManager.removeItem(at: tempURL)

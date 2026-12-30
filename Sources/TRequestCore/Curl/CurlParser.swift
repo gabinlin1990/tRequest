@@ -79,6 +79,15 @@ public enum CurlParser {
             warnings.append(text)
         }
 
+        /// 校验并追加请求头（M1：与主路径 / 脚本共用 `HTTPHeaderValidation`）。非法头记 warning 并忽略。
+        func appendHeader(name: String, value: String) {
+            if let issue = HTTPHeaderValidation.issue(name: name, value: value) {
+                addWarning("忽略非法请求头（\(issue)）：\(HTTPHeaderValidation.safeDisplay(name + ": " + value))")
+                return
+            }
+            headers.append(KeyValueItem(key: name, value: value))
+        }
+
         func noteURL(_ raw: String) {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { return }
@@ -126,7 +135,7 @@ public enum CurlParser {
                 if name.isEmpty {
                     addWarning("忽略无效请求头：\(value)")
                 } else {
-                    headers.append(KeyValueItem(key: name, value: headerValue))
+                    appendHeader(name: name, value: headerValue)
                 }
                 return
             }
@@ -135,7 +144,7 @@ public enum CurlParser {
                 if name.isEmpty {
                     addWarning("忽略无效请求头：\(value)")
                 } else {
-                    headers.append(KeyValueItem(key: name, value: ""))
+                    appendHeader(name: name, value: "")
                 }
                 return
             }
@@ -217,6 +226,13 @@ public enum CurlParser {
                     addWarning("-F 的文件路径是空的，已忽略：\(raw)")
                     return
                 }
+                // M3：绝对路径 / `..` 穿越的文件片段要提醒（发送时会读取该文件；共享的 cURL 可能借此外传本机文件）。
+                let isAbsolutePath = path.hasPrefix("/") || path.hasPrefix("~")
+                let hasParentTraversal = path.split(separator: "/").contains("..")
+                if isAbsolutePath || hasParentTraversal {
+                    let kind = isAbsolutePath ? "绝对路径" : "上级目录（..）"
+                    addWarning("-F 文件片段「\(name)」引用了\(kind)：\(path)——发送时会读取该文件内容，请确认来源可信")
+                }
                 multipartParts.append(.file(name: name, path: path, contentType: contentType))
             } else if content.hasPrefix("<") {
                 addWarning("-F 的 name=<file（读文件当文本）不受支持，已忽略：\(raw)")
@@ -267,8 +283,8 @@ public enum CurlParser {
             case "d": applyData(value, allowFileSyntax: true, label: "-d")
             case "F": applyForm(value)
             case "u": applyUser(value)
-            case "A": headers.append(KeyValueItem(key: "User-Agent", value: value))
-            case "e": headers.append(KeyValueItem(key: "Referer", value: value))
+            case "A": appendHeader(name: "User-Agent", value: value)
+            case "e": appendHeader(name: "Referer", value: value)
             case "m": applyMaxTime(value)
             case "o": addWarning("-o/--output \(value) 不受支持（响应直接显示在 tRequest 里），已忽略")
             case "x": addWarning("-x/--proxy \(value) 不受支持，已忽略：tRequest 走系统网络设置")
@@ -378,9 +394,9 @@ public enum CurlParser {
             case "user":
                 if let v = value() { applyUser(v) }
             case "user-agent":
-                if let v = value() { headers.append(KeyValueItem(key: "User-Agent", value: v)) }
+                if let v = value() { appendHeader(name: "User-Agent", value: v) }
             case "referer":
-                if let v = value() { headers.append(KeyValueItem(key: "Referer", value: v)) }
+                if let v = value() { appendHeader(name: "Referer", value: v) }
             case "url":
                 if let v = value() { noteURL(v) }
             case "max-time":
@@ -459,6 +475,12 @@ public enum CurlParser {
         }
         if !url.contains("://") {
             url = "http://" + url
+        } else if let schemeRange = url.range(of: "://") {
+            // L2：协议白名单提醒（发送前 RequestPreparer 会直接拒绝非 http / https）。
+            let scheme = String(url[..<schemeRange.lowerBound]).lowercased()
+            if !HTTPURLPolicy.allowedSchemes.contains(scheme) {
+                addWarning("URL 的协议「\(scheme)」不受支持：tRequest 只发送 \(HTTPURLPolicy.allowedSchemesText) 请求，请改成 http / https 后再发送")
+            }
         }
 
         let explicitContentType = headers.last {

@@ -1,14 +1,24 @@
 import Foundation
 
-/// 脚本运行限额（超时 / 响应体读取上限 / 日志上限）。
+/// 脚本运行限额（超时 / 响应体读取上限 / 日志上限 / 源码长度上限）。
 ///
 /// 内存口径（见 `docs/MEMORY.md` §3.1）：脚本只按需读响应体前缀（默认 64 KB），不把大响应整块交给脚本；
-/// 日志条数与单条长度也封顶，避免死循环里 `console.log` 把内存吃光。
+/// 日志条数、单条长度与总长度都封顶，避免死循环里 `console.log` 把内存吃光。
+///
+/// 安全（审计 M4）：超时靠私有符号 `JSContextGroupSetExecutionTimeLimit`
+///（`ScriptEngine.supportsExecutionTimeout` 暴露是否可用）。**默认 fail-closed**：
+/// `requireTimeoutEnforcement == true` 且拿不到超时保护时，脚本**拒绝执行**（返回 ScriptError 说明原因），
+/// 而不是静默无超时地跑（那样 `while(true){}` 会把发送线程永久卡住）。
+/// 只有明确知道自己在做什么（例如单测里注入假超时实现）才把 `requireTimeoutEnforcement` 关掉。
 public struct ScriptLimits: Codable, Equatable, Sendable {
     public static let defaultTimeoutMs = 2000
     public static let defaultResponseBodyByteLimit = 64 * 1024
     public static let defaultMaxLogEntries = 200
     public static let defaultMaxLogCharacters = 4000
+    /// 单次脚本源码长度上限（字符数，默认 200_000 ≈ 200 KB）；`<= 0` 表示不限制。
+    public static let defaultMaxScriptCharacters = 200_000
+    /// 一次执行里全部日志字符总和上限（默认 20_000）；`<= 0` 表示不限制。
+    public static let defaultMaxLogTotalCharacters = 20_000
 
     /// 单次脚本执行超时（毫秒；`<= 0` 表示不设超时，仅调试用）。
     public var timeoutMs: Int
@@ -18,20 +28,44 @@ public struct ScriptLimits: Codable, Equatable, Sendable {
     public var maxLogEntries: Int
     /// 单条日志最多保留多少字符（超出截断）。
     public var maxLogCharacters: Int
+    /// 全部日志字符总和上限（默认 20_000；超出后追加一条省略提示并停止记录）。
+    public var maxLogTotalCharacters: Int
+    /// 脚本源码长度上限（字符数，默认 200_000；超长脚本直接拒绝执行）。
+    public var maxScriptCharacters: Int
+    /// 是否需要强制超时保护（默认 true：超时保护不可用时**拒绝执行脚本**，fail-closed）。
+    public var requireTimeoutEnforcement: Bool
 
     public init(
         timeoutMs: Int = ScriptLimits.defaultTimeoutMs,
         responseBodyByteLimit: Int = ScriptLimits.defaultResponseBodyByteLimit,
         maxLogEntries: Int = ScriptLimits.defaultMaxLogEntries,
-        maxLogCharacters: Int = ScriptLimits.defaultMaxLogCharacters
+        maxLogCharacters: Int = ScriptLimits.defaultMaxLogCharacters,
+        maxLogTotalCharacters: Int = ScriptLimits.defaultMaxLogTotalCharacters,
+        maxScriptCharacters: Int = ScriptLimits.defaultMaxScriptCharacters,
+        requireTimeoutEnforcement: Bool = true
     ) {
         self.timeoutMs = timeoutMs
         self.responseBodyByteLimit = responseBodyByteLimit
         self.maxLogEntries = maxLogEntries
         self.maxLogCharacters = maxLogCharacters
+        self.maxLogTotalCharacters = maxLogTotalCharacters
+        self.maxScriptCharacters = maxScriptCharacters
+        self.requireTimeoutEnforcement = requireTimeoutEnforcement
     }
 
     public static let `default` = ScriptLimits()
+
+    /// 容忍解码：旧 JSON 缺新字段时用默认值（超时保护默认开启）。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.timeoutMs = (try? container.decodeIfPresent(Int.self, forKey: .timeoutMs)) ?? Self.defaultTimeoutMs
+        self.responseBodyByteLimit = (try? container.decodeIfPresent(Int.self, forKey: .responseBodyByteLimit)) ?? Self.defaultResponseBodyByteLimit
+        self.maxLogEntries = (try? container.decodeIfPresent(Int.self, forKey: .maxLogEntries)) ?? Self.defaultMaxLogEntries
+        self.maxLogCharacters = (try? container.decodeIfPresent(Int.self, forKey: .maxLogCharacters)) ?? Self.defaultMaxLogCharacters
+        self.maxLogTotalCharacters = (try? container.decodeIfPresent(Int.self, forKey: .maxLogTotalCharacters)) ?? Self.defaultMaxLogTotalCharacters
+        self.maxScriptCharacters = (try? container.decodeIfPresent(Int.self, forKey: .maxScriptCharacters)) ?? Self.defaultMaxScriptCharacters
+        self.requireTimeoutEnforcement = (try? container.decodeIfPresent(Bool.self, forKey: .requireTimeoutEnforcement)) ?? true
+    }
 }
 
 /// 一行请求头 / query 参数（脚本快照里用；保留顺序）。
@@ -332,6 +366,8 @@ public struct PreRequestScriptInput: Sendable {
     /// `credential(id)` 桥接回调（可选；M3 第一版不接真实 vault，由调用方注入）。
     public var credentialProvider: (@Sendable (String) -> String?)?
     public var limits: ScriptLimits
+    /// 执行超时保护实现（默认 `ScriptTimeoutEnforcer.system`；单测可注入假实现验证 fail-closed）。
+    public var timeoutEnforcer: ScriptTimeoutEnforcer
 
     public init(
         script: String,
@@ -339,7 +375,8 @@ public struct PreRequestScriptInput: Sendable {
         environment: [String: String] = [:],
         context: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
-        limits: ScriptLimits = .default
+        limits: ScriptLimits = .default,
+        timeoutEnforcer: ScriptTimeoutEnforcer = .system
     ) {
         self.script = script
         self.request = request
@@ -347,6 +384,7 @@ public struct PreRequestScriptInput: Sendable {
         self.context = context
         self.credentialProvider = credentialProvider
         self.limits = limits
+        self.timeoutEnforcer = timeoutEnforcer
     }
 }
 
@@ -401,6 +439,8 @@ public struct PostResponseScriptInput: Sendable {
     public var context: [String: String]
     public var credentialProvider: (@Sendable (String) -> String?)?
     public var limits: ScriptLimits
+    /// 执行超时保护实现（默认 `ScriptTimeoutEnforcer.system`；单测可注入假实现验证 fail-closed）。
+    public var timeoutEnforcer: ScriptTimeoutEnforcer
 
     public init(
         script: String,
@@ -408,7 +448,8 @@ public struct PostResponseScriptInput: Sendable {
         environment: [String: String] = [:],
         context: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
-        limits: ScriptLimits = .default
+        limits: ScriptLimits = .default,
+        timeoutEnforcer: ScriptTimeoutEnforcer = .system
     ) {
         self.script = script
         self.response = response
@@ -416,6 +457,7 @@ public struct PostResponseScriptInput: Sendable {
         self.context = context
         self.credentialProvider = credentialProvider
         self.limits = limits
+        self.timeoutEnforcer = timeoutEnforcer
     }
 }
 

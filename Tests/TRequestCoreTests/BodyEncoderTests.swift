@@ -174,4 +174,82 @@ final class BodyEncoderTests: XCTestCase {
         XCTAssertTrue(first.hasPrefix("----tRequestBoundary"))
         XCTAssertNotEqual(first, second)
     }
+    // MARK: - L1：multipart 头净化 / M3：文件路径错误
+
+    func testMultipartContentTypeCRLFIsSanitized() throws {
+        let fileURL = try makeTemporaryFile(name: "a.txt", contents: Data("hi".utf8))
+        let encoded = try XCTUnwrap(BodyEncoder.encode(
+            .multipart([.file(name: "f", path: fileURL.path, contentType: "text/plain\r\n\r\n--forged; name=\"x\"\r\n\r\nEVIL")]),
+            resolver: VariableResolver()
+        ))
+        let text = String(decoding: encoded.data, as: UTF8.self)
+        XCTAssertTrue(text.contains("Content-Type: text/plain\r\n\r\n"), "只保留第一个 CR/LF 之前的 Content-Type")
+        XCTAssertFalse(text.contains("EVIL"), "Content-Type 里夹带的伪造分片内容应被丢掉：\(text)")
+        XCTAssertFalse(text.contains("forged"))
+        XCTAssertEqual(text.components(separatedBy: "Content-Type: text/plain").count - 1, 1, "只应有一个 Content-Type 头")
+    }
+
+    func testMultipartContentTypeOnlyControlCharactersFallsBackToDefault() throws {
+        let fileURL = try makeTemporaryFile(name: "a.png", contents: Data("hi".utf8))
+        let encoded = try XCTUnwrap(BodyEncoder.encode(
+            .multipart([.file(name: "f", path: fileURL.path, contentType: "\r\n\u{01}  ")]),
+            resolver: VariableResolver()
+        ))
+        let text = String(decoding: encoded.data, as: UTF8.self)
+        XCTAssertTrue(text.contains("Content-Type: image/png\r\n\r\n"), "净化后为空回退默认 Content-Type")
+    }
+
+    func testEscapeHeaderValueRemovesControlCharactersAndEscapesQuotes() {
+        XCTAssertEqual(BodyEncoder.escapeHeaderValue("a\rb\nc\u{0}d\"e\\f"), "abcd\\\"e\\\\f")
+        XCTAssertEqual(BodyEncoder.escapeHeaderValue("普通名字"), "普通名字")
+        XCTAssertEqual(BodyEncoder.sanitizeContentTypeHeader(" text/plain\r\nX: 1"), "text/plain")
+        XCTAssertNil(BodyEncoder.sanitizeContentTypeHeader(" \r\n "))
+        XCTAssertNil(BodyEncoder.sanitizeContentTypeHeader(nil))
+    }
+
+    func testMultipartDirectoryPathIsRejected() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("trequest-dir-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        temporaryFiles.append(dir)
+        XCTAssertThrowsError(try BodyEncoder.multipartData(
+            parts: [.file(name: "f", path: dir.path, contentType: nil)],
+            boundary: "B"
+        )) { error in
+            guard case BodyEncoderError.invalidFilePath(_, let reason) = error else {
+                return XCTFail("应为 invalidFilePath，实际 \(error)")
+            }
+            XCTAssertTrue(reason.contains("目录"), reason)
+        }
+    }
+
+    func testMultipartPathWithNULOrEmptyIsRejected() {
+        XCTAssertThrowsError(try BodyEncoder.multipartData(
+            parts: [.file(name: "f", path: "/tmp/a\u{0}b", contentType: nil)],
+            boundary: "B"
+        )) { error in
+            guard case BodyEncoderError.invalidFilePath(_, let reason) = error else {
+                return XCTFail("应为 invalidFilePath，实际 \(error)")
+            }
+            XCTAssertTrue(reason.contains("空字节"), reason)
+        }
+        XCTAssertThrowsError(try BodyEncoder.multipartData(
+            parts: [.file(name: "f", path: "   ", contentType: nil)],
+            boundary: "B"
+        )) { error in
+            guard case BodyEncoderError.invalidFilePath(_, let reason) = error else {
+                return XCTFail("应为 invalidFilePath，实际 \(error)")
+            }
+            XCTAssertTrue(reason.contains("路径为空"), reason)
+        }
+    }
+
+    func testMultipartFieldNameWithControlCharactersIsSanitized() throws {
+        let data = try BodyEncoder.multipartData(
+            parts: [.text(name: "fi\u{01}eld\r\nX-Evil: 1", value: "v")],
+            boundary: "B"
+        )
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("name=\"fieldX-Evil: 1\""), "控制字符被去掉，不产生新行：\(text)")
+        XCTAssertFalse(text.contains("X-Evil: 1\r\n"), "不能注入一个新的 multipart 头")
+    }
 }

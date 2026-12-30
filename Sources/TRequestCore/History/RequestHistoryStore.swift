@@ -33,7 +33,10 @@ public struct RequestHistoryFile: Codable, Equatable, Sendable {
 ///   不存完整响应体 / 响应头——所以文件大小有上界（约 200 ×（请求快照 + ~4KB 预览 + 元数据），通常几百 KB 量级），
 ///   不会随响应体大小无限增长；
 /// - **写入**：原子写（同目录临时文件 + 原子替换），沿用 `ProjectStore` 的做法；
-/// - **读取容错**：文件缺失 / 损坏 / 结构不对 / 单条记录坏了一律跳过，不抛错（历史是缓存，坏了当没历史）。
+/// - **读取容错**：文件缺失 / 损坏 / 结构不对 / 单条记录坏了一律跳过，不抛错（历史是缓存，坏了当没历史）；
+/// - **脱敏**（安全审计 M2）：`load()` / `save()` 都过一遍 `HistoryRedaction`——旧版本留下的明文历史
+///   读出来就是脱敏后的内存值，下次写盘就被替换掉（磁盘上的旧明文在 `save()` 后消失）；
+/// - **权限**：`.trequest/history/` 0700、`history.json` 0600（读写时顺手收紧已有文件的旧权限）。
 public struct RequestHistoryStore: Sendable {
     /// 默认保留条数（最近 200 条）。
     public static let defaultLimit = 200
@@ -65,9 +68,19 @@ public struct RequestHistoryStore: Sendable {
     // MARK: - 读
 
     /// 读取全部历史（按时间倒序，新 → 旧）。文件缺失 / 损坏 / 结构不对 → 空数组，不抛错。
+    ///
+    /// 返回的是**脱敏后**的条目（旧版本明文历史也在这一步去掉敏感值）；顺手把旧权限收紧到 0700 / 0600。
     public func load() -> [RequestHistoryEntry] {
+        hardenStoragePermissions()
         guard let data = try? Data(contentsOf: fileURL) else { return [] }
-        return Self.decodeEntries(from: data)
+        return Self.decodeEntries(from: data).map(HistoryRedaction.sanitize)
+    }
+
+    /// 历史目录（及其父目录 `.trequest`）0700、历史文件 0600；已存在的旧文件一并修正。
+    private func hardenStoragePermissions() {
+        SecureFilePermissions.hardenDirectory(directoryURL.deletingLastPathComponent(), createIfNeeded: false)
+        SecureFilePermissions.hardenDirectory(directoryURL, createIfNeeded: false)
+        SecureFilePermissions.hardenFile(fileURL)
     }
 
     // MARK: - 写
@@ -111,7 +124,7 @@ public struct RequestHistoryStore: Sendable {
     /// 把完整列表（按传入顺序，新 → 旧）裁剪到上限后原子写入。
     /// 空列表也会写一个 `{ schemaVersion, entries: [] }`，而不是删文件（调用方想删文件用 `clear()`）。
     public func save(_ entries: [RequestHistoryEntry]) throws {
-        let trimmed = entries.count > limit ? Array(entries.prefix(limit)) : entries
+        let trimmed = (entries.count > limit ? Array(entries.prefix(limit)) : entries).map(HistoryRedaction.sanitize)
         let file = RequestHistoryFile(schemaVersion: Self.currentSchemaVersion, entries: trimmed)
         let data: Data
         do {
@@ -169,22 +182,31 @@ public struct RequestHistoryStore: Sendable {
     // MARK: - 原子写
 
     /// 原子写入：先写同目录临时文件，再替换目标文件（同 `ProjectStore.writeAtomically`）。
+    /// 目录 0700、临时文件与最终文件 0600（`replaceItemAt` / `moveItem` 后都再收紧一次）。
     private func writeAtomically(_ data: Data, to url: URL) throws {
         let fileManager = FileManager.default
         let directory = url.deletingLastPathComponent()
         do {
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try fileManager.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: SecureFilePermissions.directoryMode]
+            )
         } catch {
             throw RequestHistoryStoreError.writeFailed(url, error.localizedDescription)
         }
+        SecureFilePermissions.hardenDirectory(directory.deletingLastPathComponent())
+        SecureFilePermissions.hardenDirectory(directory)
         let tempURL = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         do {
             try data.write(to: tempURL, options: .atomic)
+            SecureFilePermissions.hardenFile(tempURL)
             if fileManager.fileExists(atPath: url.path) {
                 _ = try fileManager.replaceItemAt(url, withItemAt: tempURL)
             } else {
                 try fileManager.moveItem(at: tempURL, to: url)
             }
+            SecureFilePermissions.hardenFile(url)
         } catch {
             try? fileManager.removeItem(at: tempURL)
             throw RequestHistoryStoreError.writeFailed(url, error.localizedDescription)
