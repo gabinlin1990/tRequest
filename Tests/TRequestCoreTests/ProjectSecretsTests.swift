@@ -202,7 +202,7 @@ final class ProjectSecretsTests: XCTestCase {
     // MARK: - 集合 / 分组 / 请求级 secret
 
     func testCollectionSecretsAcrossCollectionGroupAndRequestVariables() throws {
-        let (root, store) = try makeProject()
+        let (_, store) = try makeProject()
         let colSecret = KeyValueItem(key: "colSecret", value: "col-secret-value", isSecret: true)
         let groupSecret = KeyValueItem(key: "groupSecret", value: "group-secret-value", isSecret: true)
         let requestSecret = KeyValueItem(key: "reqSecret", value: "req-secret-value", isSecret: true)

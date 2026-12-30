@@ -694,23 +694,20 @@ public enum PostmanImporter {
             }
         }
         if !preScripts.isEmpty {
-            request.preRequestScript = commentedPostmanScript(preScripts.joined(separator: "\n\n"))
-            ctx.warn("请求「\(label)」的 prerequest 脚本使用 Postman 的 pm.* API，与 tRequest 脚本环境不兼容：已注释保留在 preRequestScript 里，不会执行")
+            request.preRequestScript = cleanedPostmanScript(preScripts.joined(separator: "\n\n"))
+            ctx.warn("请求「\(label)」的 prerequest 脚本已导入为前置脚本（Postman 的 pm.* API 由 tRequest 的兼容垫片提供，pm.sendRequest / pm.cookies 等不在垫片内）")
         }
         if !postScripts.isEmpty {
-            request.postResponseScript = commentedPostmanScript(postScripts.joined(separator: "\n\n"))
-            ctx.warn("请求「\(label)」的 test 脚本使用 Postman 的 pm.* API，与 tRequest 脚本环境不兼容：已注释保留在 postResponseScript 里，不会执行")
+            request.postResponseScript = cleanedPostmanScript(postScripts.joined(separator: "\n\n"))
+            ctx.warn("请求「\(label)」的 test 脚本已导入为后置脚本（pm.test / pm.expect / pm.response 由兼容垫片提供，未覆盖的 API 请见 docs/ARCHITECTURE.md §3）")
         }
     }
 
-    /// 把 Postman 脚本原文整段注释成合法 JS（不会执行），保留原文便于手工改写。
-    static func commentedPostmanScript(_ text: String) -> String {
-        var lines: [String] = ["// 从 Postman 导入的脚本（已禁用）：使用 Postman 的 pm.* API，与 tRequest 脚本环境不兼容，仅注释保留原文"]
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let cleaned = String(line).replacingOccurrences(of: "\r", with: "")
-            lines.append(cleaned.isEmpty ? "//" : "// \(cleaned)")
-        }
-        return lines.joined(separator: "\n")
+    /// 规整 Postman 脚本原文：去掉每行的 CR（Postman 的 `exec` 行数组可能带 `\r`），其余原样保留、**会执行**
+    /// （pm.* 由 `Scripting/PmShim.swift` 的兼容垫片提供，见 `docs/ARCHITECTURE.md` §3）。
+    static func cleanedPostmanScript(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
     }
 
     // MARK: - 集合变量

@@ -30,6 +30,8 @@ public struct ExecutionPreparation: Sendable {
     /// 应用前置脚本 env 变更后的环境变量表（仅本次执行生效，不写回项目环境文件）。
     public let environment: [String: String]
     public let environmentMutations: [ScriptVariableMutation]
+    /// 集合级变量只读快照（`pm.collectionVariables` 用；`complete` 跑后置脚本时沿用同一份）。
+    public var collectionVariables: [String: String] = [:]
     /// 前置脚本耗时（毫秒；没脚本时 0）。
     public let scriptDurationMs: Double
     /// 传给脚本 `credential(id)` 桥接的回调（`complete` 跑后置脚本时会再用一次）。
@@ -132,6 +134,8 @@ public enum RequestExecution {
     ) throws -> ExecutionPreparation {
         var environmentVariables = environment?.variableContext ?? [:]
         var effectiveContext = context
+        // 集合级变量（只读，给 pm.collectionVariables）：当前请求所属集合的启用变量；不继承时为 nil → 空表。
+        let collectionVariables = inheritance.map { VariableScope.table(from: $0.collection.variableItems) } ?? [:]
         // 继承的请求头 / 认证先合并进请求：前置脚本看到、也能改（不传 inheritance 就是原请求）。
         let baseRequest = inheritance?.applying(to: request) ?? request
         var workingRequest = baseRequest
@@ -148,6 +152,7 @@ public enum RequestExecution {
                 request: ScriptRequest(baseRequest),
                 environment: environmentVariables,
                 context: effectiveContext,
+                collectionVariables: collectionVariables,
                 credentialProvider: scriptCredentialProvider,
                 limits: limits
             )
@@ -177,6 +182,7 @@ public enum RequestExecution {
                 contextMutations: contextMutations,
                 environment: environmentVariables,
                 environmentMutations: environmentMutations,
+                collectionVariables: collectionVariables,
                 scriptDurationMs: scriptDurationMs,
                 scriptCredentialProvider: scriptCredentialProvider
             )
@@ -208,6 +214,7 @@ public enum RequestExecution {
             contextMutations: contextMutations,
             environment: environmentVariables,
             environmentMutations: environmentMutations,
+            collectionVariables: collectionVariables,
             scriptDurationMs: scriptDurationMs,
             scriptCredentialProvider: scriptCredentialProvider
         )
@@ -254,6 +261,7 @@ public enum RequestExecution {
                     response: snapshot,
                     environment: environment,
                     context: context,
+                    collectionVariables: preparation.collectionVariables,
                     credentialProvider: preparation.scriptCredentialProvider,
                     limits: limits,
                     request: ScriptRequest(request)

@@ -6,7 +6,7 @@ import TRequestCore
 /// 窗口写法参考 `EnvironmentManagerWindow`（独立 NSWindow；关窗即释放，重开重建，见 `AuxiliaryWindowHost`）。
 @MainActor
 enum CurlImportWindow {
-    private static let windowIdentifier = "tRequest.curlImport"
+    static let windowIdentifier = "tRequest.curlImport"
     private static var host: AuxiliaryWindowHost?
 
     static func show(model: AppModel) {

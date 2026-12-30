@@ -78,7 +78,7 @@ public final class RequestBodyFile: @unchecked Sendable, Equatable {
 
     /// 整份读出（只给小文件 / 测试；上传路径不要用——上传走 `uploadTask(with:fromFile:)`）。
     public func readAll() throws -> Data {
-        try Data(contentsOf: fileURL)
+        try Data(contentsOf: fileURL, options: .mappedIfSafe)
     }
 
     /// 读前 `maxBytes` 字节。

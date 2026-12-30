@@ -171,6 +171,42 @@ final class GraphQLTests: XCTestCase {
         }
     }
 
+    func testMakeBodyInvalidVariablesAfterInterpolationGivesEscapingHint() {
+        // 模板本身合法（变量放在字符串引号里），但变量值里的引号把 JSON 撑破了 → 专属错误 + 转义提示。
+        let graphQL = GraphQLRequest(query: "query Q($name: String!) { u(name: $name) { id } }", variables: "{\"name\": \"{{userName}}\"}")
+        XCTAssertThrowsError(try GraphQLRequestPreparer.makeBody(graphQL, variables: ["userName": "a\"b"])) { error in
+            guard case GraphQLPreparationError.invalidVariablesJSONAfterVariables(let message, let line, let column) = error else {
+                return XCTFail("应抛 invalidVariablesJSONAfterVariables，实际：\(error)")
+            }
+            XCTAssertFalse(message.isEmpty)
+            XCTAssertEqual(line, 1)
+            XCTAssertNotNil(column)
+            let description = (error as? GraphQLPreparationError)?.errorDescription ?? ""
+            XCTAssertTrue(description.contains("替换 {{变量}} 后"), description)
+            XCTAssertTrue(description.contains("转义"), description)
+        }
+    }
+
+    func testMakeBodyInvalidRawTemplateStillReportsPlainInvalidVariablesJSON() {
+        // 模板自己就写错了（不是合法 JSON）→ 仍然报普通 invalidVariablesJSON，不误报为「变量值没转义」。
+        // 这里用「多一个尾逗号」：替换前、替换后都不是合法 JSON。
+        let graphQL = GraphQLRequest(query: "{ a }", variables: "{\"id\": \"{{id}}\", }")
+        XCTAssertThrowsError(try GraphQLRequestPreparer.makeBody(graphQL, variables: ["id": "7"])) { error in
+            guard case GraphQLPreparationError.invalidVariablesJSON = error else {
+                return XCTFail("应抛 invalidVariablesJSON，实际：\(error)")
+            }
+        }
+    }
+
+    func testMakeBodyValidTemplateWithEscapedVariableValueStaysValid() throws {
+        // 变量值自带转义后的引号 → 插值后仍是合法 JSON（不会误报）。
+        let graphQL = GraphQLRequest(query: "{ a }", variables: "{\"name\": \"{{userName}}\"}")
+        let built = try GraphQLRequestPreparer.makeBody(graphQL, variables: ["userName": "a\\\"b"])
+        let object = try jsonObject(built.body)
+        let variables = try XCTUnwrap(object["variables"] as? [String: Any])
+        XCTAssertEqual(variables["name"] as? String, "a\"b", "变量值里的 \\\" 转义后就是 JSON 字面量 a\\\"b")
+    }
+
     func testMakeBodyNonObjectVariablesThrows() {
         for raw in ["[1, 2]", "\"text\"", "42", "true"] {
             XCTAssertThrowsError(try GraphQLRequestPreparer.makeBody(

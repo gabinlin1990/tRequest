@@ -4,6 +4,9 @@ import Foundation
 public enum GraphQLPreparationError: Error, Equatable, Sendable, LocalizedError {
     /// `variables` 解析完 `{{var}}` 后不是合法 JSON（带第一处错误说明与行列，1-based）。
     case invalidVariablesJSON(message: String, line: Int?, column: Int?)
+    /// `variables` 模板本身是合法 JSON，但 `{{var}}` 替换后不再是合法 JSON
+    /// （多半是变量值里的引号 / 反斜杠 / 换行没转义）。提示比 `invalidVariablesJSON` 更具体。
+    case invalidVariablesJSONAfterVariables(message: String, line: Int?, column: Int?)
     /// `variables` 是合法 JSON 但顶层不是对象（GraphQL over HTTP 要求 variables 是对象）。
     case variablesNotObject
 
@@ -14,6 +17,15 @@ public enum GraphQLPreparationError: Error, Equatable, Sendable, LocalizedError 
                 return "GraphQL variables 不是合法 JSON（第 \(line) 行第 \(column) 列：\(message)）"
             }
             return "GraphQL variables 不是合法 JSON（\(message)）"
+        case .invalidVariablesJSONAfterVariables(let message, let line, let column):
+            let location: String
+            if let line, let column {
+                location = "（第 \(line) 行第 \(column) 列：\(message)）"
+            } else {
+                location = "（\(message)）"
+            }
+            return "GraphQL variables 替换 {{变量}} 后不是合法 JSON\(location)：原模板本身合法，"
+                + "通常是变量值里的引号、反斜杠或换行没转义——请转义变量值（\\\" / \\\\ / \\n），或把值当 JSON 字面量写进 variables"
         case .variablesNotObject:
             return "GraphQL variables 必须是 JSON 对象（{...}）"
         }
@@ -39,10 +51,11 @@ public enum GraphQLRequestPreparer {
         resolver: VariableResolver
     ) throws -> (body: Data, contentType: String) {
         let query = resolver.resolve(graphQL.query)
-        let variablesText = resolver.resolve(graphQL.variables)
+        let rawVariables = graphQL.variables
+        let variablesText = resolver.resolve(rawVariables)
         let operationName = resolver.resolve(graphQL.operationName)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let variablesJSON = try normalizedVariablesJSON(variablesText)
+        let variablesJSON = try normalizedVariablesJSON(variablesText, rawTemplate: rawVariables)
 
         var json = "{\"query\":\(jsonString(query)),\"variables\":\(variablesJSON)"
         if !operationName.isEmpty {
@@ -61,13 +74,23 @@ public enum GraphQLRequestPreparer {
     }
 
     /// 校验并规范化 variables JSON 文本：空 / 空白 / `null` → `{}`；合法对象 → 压缩后的单行文本。
-    static func normalizedVariablesJSON(_ raw: String) throws -> String {
+    ///
+    /// - Parameter rawTemplate: 替换 `{{变量}}` **之前**的 variables 原文（可选）。给了且它本身是合法 JSON 对象时，
+    ///   解析后非法会抛 `invalidVariablesJSONAfterVariables`（提示「变量值没转义」），而不是笼统的模板语法错。
+    static func normalizedVariablesJSON(_ raw: String, rawTemplate: String? = nil) throws -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed == "null" {
             return "{}"
         }
         let validation = JSONTools.validateJSON(trimmed)
         if let message = validation.errorMessage {
+            if let rawTemplate, isCompleteObjectTemplate(rawTemplate, resolved: trimmed) {
+                throw GraphQLPreparationError.invalidVariablesJSONAfterVariables(
+                    message: message,
+                    line: validation.errorLine,
+                    column: validation.errorColumn
+                )
+            }
             throw GraphQLPreparationError.invalidVariablesJSON(
                 message: message,
                 line: validation.errorLine,
@@ -78,6 +101,14 @@ public enum GraphQLRequestPreparer {
             throw GraphQLPreparationError.variablesNotObject
         }
         return JSONTools.minifyJSON(trimmed) ?? trimmed
+    }
+
+    /// variables 模板（替换前）本身是不是一个合法 JSON 对象（＝错误只可能来自变量值插值）。
+    static func isCompleteObjectTemplate(_ template: String, resolved: String) -> Bool {
+        let trimmed = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "null", trimmed != resolved else { return false }
+        guard trimmed.hasPrefix("{") else { return false }
+        return JSONTools.validateJSON(trimmed).errorMessage == nil
     }
 
     /// 把任意文本转成 JSON 字符串字面量（含引号）：转义 `"` `\` 与控制字符，非 ASCII 原样保留（UTF-8 JSON 合法）。

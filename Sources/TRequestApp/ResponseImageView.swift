@@ -3,6 +3,11 @@ import AppKit
 import ImageIO
 import TRequestCore
 
+/// `ResponseImagePreview`（含 `NSImage`，非 Sendable）跨后台线程返回用的盒子。
+private struct DetachedImagePreview: @unchecked Sendable {
+    let preview: ResponseImagePreview?
+}
+
 /// 解码后的图片预览：下采样缩略图 + 原图像素尺寸（来自元数据，不解整图）。
 struct ResponseImagePreview {
     /// 下采样后的缩略图（`NSImage` 包一层 `CGImage`）。
@@ -24,9 +29,9 @@ struct ResponseImagePreview {
 /// 尝试解码；`image/svg+xml` 在 Core 里归 XML 文本，不会走到这里。
 struct ResponseImageView: View {
     /// 超过这个大小就不解码预览（避免一张特大图卡住界面），只给提示 + 让用户另存。
-    static let previewByteLimit = 32 * 1024 * 1024
+    nonisolated static let previewByteLimit = 32 * 1024 * 1024
     /// 下采样上限：缩略图长边最多这么多像素（RGBA 最坏约 2048×2048×4 ≈ 16 MB，与原图尺寸无关）。
-    static let maxThumbnailPixelSize = 2048
+    nonisolated static let maxThumbnailPixelSize = 2048
 
     let responseBody: ResponseBody
     let display: ResponseBodyDisplay
@@ -40,7 +45,10 @@ struct ResponseImageView: View {
 
     /// ImageIO 从文件下采样解码：长边限制在 `maxPixelSize`，带 EXIF 方向校正；失败返回 nil。
     /// 只按文件 URL 打开，不读整份 `Data`。
-    static func makePreview(
+    ///
+    /// `nonisolated`：`SwiftUI.View` 是 `@MainActor`，但这个方法只读 `Sendable` 入参 + 静态常量，
+    /// `.task` 里要在 `Task.detached` 后台线程调它（审计 Q14）。
+    nonisolated static func makePreview(
         from body: ResponseBody,
         display: ResponseBodyDisplay,
         maxPixelSize: Int = maxThumbnailPixelSize
@@ -67,7 +75,7 @@ struct ResponseImageView: View {
     }
 
     /// 只读元数据里的原始像素宽高（`kCGImagePropertyPixelWidth/Height`），不解码像素。
-    static func sourcePixelSize(_ source: CGImageSource) -> CGSize? {
+    nonisolated static func sourcePixelSize(_ source: CGImageSource) -> CGSize? {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
               let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
@@ -124,10 +132,16 @@ struct ResponseImageView: View {
         }
         .task(id: responseBody.fileURL) {
             // 同一响应只解一次；换响应（fileURL 变）才重新下采样。
+            // 解码（ImageIO 读文件 + 下采样，最多 2048² 像素）放后台线程，别卡主线程（审计 Q14）。
             preview = nil
             didAttempt = false
-            let decoded = Self.makePreview(from: responseBody, display: display)
-            preview = decoded
+            let body = responseBody
+            let displayInfo = display
+            let decoded = await Task.detached(priority: .userInitiated) {
+                DetachedImagePreview(preview: ResponseImageView.makePreview(from: body, display: displayInfo))
+            }.value
+            guard !Task.isCancelled else { return }
+            preview = decoded.preview
             didAttempt = true
         }
     }

@@ -562,33 +562,46 @@ private struct HistoryStatusBadge: View {
 enum HistoryFormatting {
     /// 列表里的时间：今天 `HH:mm:ss`；昨天 `昨天 HH:mm`；今年 `M月d日 HH:mm`；更早 `yyyy年M月d日 HH:mm`。
     static func timeText(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: L10n.isChinese ? "zh_CN" : "en_US_POSIX")
         if calendar.isDate(date, inSameDayAs: now) {
-            formatter.dateFormat = "HH:mm:ss"
-            return formatter.string(from: date)
+            return format(date, calendar: calendar, format: "HH:mm:ss")
         }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
-            formatter.dateFormat = "HH:mm"
-            return L10n.t("昨天 ", "Yesterday ") + formatter.string(from: date)
+            return L10n.t("昨天 ", "Yesterday ") + format(date, calendar: calendar, format: "HH:mm")
         }
         if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-            formatter.dateFormat = L10n.t("M月d日 HH:mm", "MMM d, HH:mm")
-            return formatter.string(from: date)
+            return format(date, calendar: calendar, format: L10n.t("M月d日 HH:mm", "MMM d, HH:mm"))
         }
-        formatter.dateFormat = L10n.t("yyyy年M月d日 HH:mm", "MMM d, yyyy HH:mm")
-        return formatter.string(from: date)
+        return format(date, calendar: calendar, format: L10n.t("yyyy年M月d日 HH:mm", "MMM d, yyyy HH:mm"))
     }
 
     /// 详情里的完整时间：`yyyy年M月d日 HH:mm:ss`。
     static func fullTimeText(_ date: Date, calendar: Calendar = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: L10n.isChinese ? "zh_CN" : "en_US_POSIX")
-        formatter.dateFormat = L10n.t("yyyy年M月d日 HH:mm:ss", "MMM d, yyyy HH:mm:ss")
+        format(date, calendar: calendar, format: L10n.t("yyyy年M月d日 HH:mm:ss", "MMM d, yyyy HH:mm:ss"))
+    }
+
+    /// `DateFormatter` 建一次是重量级（加载 locale 数据）：历史列表每行每次重绘都新建一个（审计 Q12）。
+    /// 这里按「语言 + 日历 + 时区 + 格式串」缓存复用；`DateFormatter` 本身不是线程安全的，取用与
+    /// `string(from:)` 都在同一把锁内完成。
+    private static let formatterLock = NSLock()
+    private static var formatterCache: [String: DateFormatter] = [:]
+
+    private static func format(_ date: Date, calendar: Calendar, format: String) -> String {
+        let localeID = L10n.isChinese ? "zh_CN" : "en_US_POSIX"
+        let key = "\(localeID)|\(calendar.identifier)|\(calendar.timeZone.identifier)|\(format)"
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        let formatter: DateFormatter
+        if let cached = formatterCache[key] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.calendar = calendar
+            created.timeZone = calendar.timeZone
+            created.locale = Locale(identifier: localeID)
+            created.dateFormat = format
+            formatterCache[key] = created
+            formatter = created
+        }
         return formatter.string(from: date)
     }
 

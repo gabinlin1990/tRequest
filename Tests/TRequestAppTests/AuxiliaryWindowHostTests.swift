@@ -63,6 +63,30 @@ final class AuxiliaryWindowHostTests: XCTestCase {
         CurlImportWindow.close()
     }
 
+    func testAuxiliaryWindowIdentifiersCoverEveryWindowAndDoNotMatchMain() {
+        // Q16：所有独立窗口的标识都进 `AppModel.auxiliaryWindowIdentifiers`——在这些窗口里按 ⌘Z 不会去撤主窗口的集合操作。
+        let all = [
+            HistoryWindow.windowIdentifier,
+            CredentialManagerWindow.windowIdentifier,
+            EnvironmentManagerWindow.windowIdentifier,
+            HelpWindow.windowIdentifier,
+            CurlImportWindow.windowIdentifier,
+            GitWindow.windowIdentifier,
+            RunnerWindow.windowIdentifier,
+            ScopeSettingsWindow.collectionWindowIdentifier,
+            ScopeSettingsWindow.groupWindowIdentifier
+        ]
+        XCTAssertEqual(Set(all).count, all.count, "辅助窗口标识不能重复")
+        XCTAssertEqual(AppModel.auxiliaryWindowIdentifiers, Set(all), "窗口表必须覆盖全部辅助窗口")
+        for identifier in all {
+            XCTAssertTrue(AppModel.isAuxiliaryWindowIdentifier(identifier), identifier)
+        }
+        XCTAssertFalse(AppModel.isAuxiliaryWindowIdentifier(nil), "没有 key window / 主窗口（无标识）→ 不是辅助窗口")
+        XCTAssertFalse(AppModel.isAuxiliaryWindowIdentifier(""))
+        XCTAssertFalse(AppModel.isAuxiliaryWindowIdentifier("tRequest.main"))
+        XCTAssertFalse(AppModel.isAuxiliaryWindowIdentifier("NSWindow"))
+    }
+
     func testEditorUndoLimitConstants() {
         XCTAssertEqual(CodeTextLimits.undoLevels, 50, "编辑器自带撤销栈上限 50（W5 / Q6）")
         XCTAssertEqual(CodeTextLimits.undoLevels, WorkspaceUndoHistory.maxUndoLevels)

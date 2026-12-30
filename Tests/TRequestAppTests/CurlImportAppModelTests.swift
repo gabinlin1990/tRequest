@@ -62,7 +62,7 @@ final class CurlImportAppModelTests: XCTestCase {
 
     func testImportAddsToCollectionOfPrimarySelection() throws {
         let root = makeTemporaryDirectory()
-        var store = try ProjectStore.createProject(at: root, name: "curl-test", initGit: false)
+        let store = try ProjectStore.createProject(at: root, name: "curl-test", initGit: false)
         let first = APIRequest(name: "第一", method: .get, url: "https://one.example/a")
         let second = APIRequest(name: "第二", method: .get, url: "https://two.example/b")
         try store.save(collection: CollectionGroup(name: "集合一", items: [.request(first)]))
@@ -91,7 +91,7 @@ final class CurlImportAppModelTests: XCTestCase {
 
     func testImportFallsBackToFirstCollectionWhenNothingSelected() throws {
         let root = makeTemporaryDirectory()
-        var store = try ProjectStore.createProject(at: root, name: "curl-test", initGit: false)
+        let store = try ProjectStore.createProject(at: root, name: "curl-test", initGit: false)
         let only = APIRequest(name: "唯一", method: .get, url: "https://one.example/a")
         try store.save(collection: CollectionGroup(name: "集合一", items: [.request(only)]))
         // 放两个集合并清掉选区：不选任何请求时加到「第一个集合」（listCollections 的顺序）

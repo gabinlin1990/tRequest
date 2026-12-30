@@ -21,6 +21,12 @@ final class MutableClock: @unchecked Sendable {
         lock.unlock()
     }
 
+    func set(_ date: Date) {
+        lock.lock()
+        value = date
+        lock.unlock()
+    }
+
     func increment() {
         lock.lock()
         counter += 1
@@ -353,7 +359,7 @@ final class CustomHTTPCredentialTests: XCTestCase {
 
     func testTokenServiceFailureReportsErrorAndReturnsNil() async throws {
         let clock = MutableClock(fixedNow)
-        var configuration = config(endpoint: "http://127.0.0.1:9/token", expiresInPath: "$.data.expires_in")
+        let configuration = config(endpoint: "http://127.0.0.1:9/token", expiresInPath: "$.data.expires_in")
         let (vault, _) = try makeVaultWithCustom(clock: clock, configuration: configuration)
         let transport: CredentialHTTPTransport = { _ in
             CredentialEndpointResponse(statusCode: 503, body: Data("secret-body-marker".utf8))

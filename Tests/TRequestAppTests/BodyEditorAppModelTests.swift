@@ -25,7 +25,7 @@ final class BodyEditorAppModelTests: XCTestCase {
 
     /// 预置若干请求的项目（用于测试载入已有请求体的映射）。
     private func openProject(_ root: URL, requests: [APIRequest]) throws -> AppModel {
-        var store = try ProjectStore.createProject(at: root, name: "body-test", initGit: false)
+        let store = try ProjectStore.createProject(at: root, name: "body-test", initGit: false)
         try store.save(collection: CollectionGroup(name: "集合", items: requests.map { .request($0) }))
         let model = AppModel()
         model.openOrCreateProject(at: root)
@@ -488,7 +488,7 @@ final class BodyEditorAppModelTests: XCTestCase {
         let sha = BinaryBodyStorage.sha256Hex(data)
         let request = APIRequest(name: "缺文件二进制", method: .post, url: "https://api.test/bin",
                                  body: .binary(data: data))
-        var store = try ProjectStore.createProject(at: root, name: "binary-test", initGit: false)
+        let store = try ProjectStore.createProject(at: root, name: "binary-test", initGit: false)
         let collection = CollectionGroup(name: "集合", items: [.request(request)])
         try store.save(collection: collection)
         // 删掉 .trequest/files/<sha>.bin：加载时校验失败 → 保留 .binaryFile 引用

@@ -227,8 +227,8 @@ final class RequestInheritanceTests: XCTestCase {
 
     func testEffectiveAuthIsNoneWhenNobodyConfiguresIt() {
         let request = APIRequest(name: "R", method: .get, url: "https://a")
-        let group = CollectionGroup(name: "G", items: [.request(request)], auth: .none)
-        let collection = CollectionGroup(name: "C", items: [.group(group)], auth: .none)
+        let group = CollectionGroup(name: "G", items: [.request(request)], auth: APIAuthRef.none)
+        let collection = CollectionGroup(name: "C", items: [.group(group)], auth: APIAuthRef.none)
         let inheritance = collection.inheritance(forRequestID: request.id)
         XCTAssertEqual(inheritance?.effectiveAuth(for: request), APIAuthRef.none)
         XCTAssertEqual(inheritance?.applying(to: request).auth, APIAuthRef.none)

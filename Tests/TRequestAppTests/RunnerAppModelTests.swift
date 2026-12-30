@@ -28,7 +28,7 @@ final class RunnerAppModelTests: XCTestCase {
     }
 
     private func writeCollections(_ collections: [CollectionGroup], environments: [APIEnvironment] = [], to root: URL) throws {
-        var store = try ProjectStore.createProject(at: root, name: "runner-tests", initGit: false)
+        let store = try ProjectStore.createProject(at: root, name: "runner-tests", initGit: false)
         for collection in collections {
             try store.save(collection: collection)
         }
@@ -544,8 +544,11 @@ final class RunnerAppModelTests: XCTestCase {
         try writeCollections([collection], to: root)
         let model = openModel(root)
         configureSelection(model, collectionID: collection.id)
-        var body = Data("SECRET-BODY-MARKER".utf8)
-        body.append(Data(repeating: 0x5A, count: 120_000))
+        let body: Data = {
+            var data = Data("SECRET-BODY-MARKER".utf8)
+            data.append(Data(repeating: 0x5A, count: 120_000))
+            return data
+        }()
         RunnerStubURLProtocol.reset { _ in .init(status: 200, body: body) }
         let before = projectFileSnapshot(root)
 
@@ -964,7 +967,6 @@ final class RunnerAppModelTests: XCTestCase {
             .request(APIRequest(name: "A", method: .get, url: "https://api.test/a"))
         ])
         try writeCollections([collection], to: root)
-        let model = openModel(root)
         let report = RunnerReport(
             startedAt: Date(timeIntervalSince1970: 100),
             finishedAt: Date(timeIntervalSince1970: 101),
@@ -1006,5 +1008,109 @@ final class RunnerAppModelTests: XCTestCase {
         XCTAssertTrue(json.hasSuffix(".json"), json)
         XCTAssertEqual(junit.count, "tRequest-Runner-20270115-080000.xml".count)
         XCTAssertEqual(junit.dropFirst("tRequest-Runner-".count).dropLast(".xml".count).count, 15)
+    }
+
+    // MARK: - 配置草稿持久化（`.trequest/state.json` 的 runnerDraft）
+
+    private func stateFile(_ root: URL) -> URL {
+        root.appendingPathComponent(".trequest/state.json")
+    }
+
+    private func savedLocalState(_ root: URL) -> ProjectLocalState? {
+        guard let data = try? Data(contentsOf: stateFile(root)) else { return nil }
+        return try? JSONCoding.decode(ProjectLocalState.self, from: data)
+    }
+
+    func testRunnerDraftPersistsToStateAndRestoresOnReopen() throws {
+        let root = makeTemporaryDirectory()
+        let (collection, a, _, _) = makeTreeCollection()
+        let environment = APIEnvironment(name: "生产", variables: [KeyValueItem(key: "host", value: "prod.test")])
+        try writeCollections([collection], environments: [environment], to: root)
+
+        let model = openModel(root)
+        model.prepareRunnerDraft()
+        model.selectRunnerCollection(collection.id)
+        model.runnerSelectedRequestIDs = [a.id]
+        model.runnerEnvironmentID = environment.id
+        model.runnerConcurrency = 7
+        model.runnerStopOnFirstFailure = true
+
+        let saved = try XCTUnwrap(savedLocalState(root)?.runnerDraft, "state.json 应有 runnerDraft")
+        XCTAssertEqual(saved.collectionID, collection.id)
+        XCTAssertEqual(saved.requestIDs, [a.id])
+        XCTAssertEqual(saved.environmentID, environment.id)
+        XCTAssertEqual(saved.concurrency, 7)
+        XCTAssertTrue(saved.stopOnFirstFailure)
+
+        // 重新打开项目：草稿恢复，且视为已初始化（首次打开面板不再用当前选区覆盖它）。
+        let reopened = openModel(root)
+        XCTAssertTrue(reopened.runnerDraftInitialized)
+        XCTAssertEqual(reopened.runnerSelectedCollectionID, collection.id)
+        XCTAssertEqual(reopened.runnerSelectedRequestIDs, [a.id])
+        XCTAssertEqual(reopened.runnerEnvironmentID, environment.id)
+        XCTAssertEqual(reopened.runnerConcurrency, 7)
+        XCTAssertTrue(reopened.runnerStopOnFirstFailure)
+    }
+
+    func testRunnerDraftRestoreDropsStaleIDsAndMissingReferences() throws {
+        let root = makeTemporaryDirectory()
+        let (collection, a, _, _) = makeTreeCollection()
+        try writeCollections([collection], to: root)
+
+        // 手写一份「引用了已删除集合 / 请求 / 环境 + 越界并发」的草稿。
+        let store = try ProjectStore.loadProject(at: root)
+        try store.saveLocalState(ProjectLocalState(
+            contextVariables: ["keep": "1"],
+            runnerDraft: RunnerDraftState(
+                collectionID: UUID(),
+                requestIDs: [a.id, UUID()],
+                environmentID: UUID(),
+                concurrency: 99,
+                stopOnFirstFailure: true
+            )
+        ))
+
+        let model = openModel(root)
+        XCTAssertTrue(model.runnerDraftInitialized, "有草稿就视为已初始化")
+        XCTAssertNil(model.runnerSelectedCollectionID, "不存在的集合 → nil")
+        XCTAssertEqual(model.runnerSelectedRequestIDs, [a.id], "已删掉的请求 id 被过滤，仍存在的保留")
+        XCTAssertNil(model.runnerEnvironmentID, "不存在的环境 → nil")
+        XCTAssertEqual(model.runnerConcurrency, RunnerConfiguration.defaultConcurrency, "越界并发回退默认")
+        XCTAssertTrue(model.runnerStopOnFirstFailure)
+        XCTAssertEqual(model.contextVariables, ["keep": "1"], "同一份 state.json 里的上下文不受影响")
+    }
+
+    func testRunnerDraftNotWrittenBeforePanelOpened() throws {
+        let root = makeTemporaryDirectory()
+        let (collection, _, _, _) = makeTreeCollection()
+        try writeCollections([collection], to: root)
+
+        let model = openModel(root)
+        XCTAssertFalse(model.runnerDraftInitialized)
+        // 没打开过面板时改草稿字段不写盘（避免给没配置过的项目塞一份默认草稿）。
+        model.runnerConcurrency = 9
+        XCTAssertNil(savedLocalState(root)?.runnerDraft, "草稿未初始化时不写盘")
+
+        // 首次打开面板（prepareRunnerDraft）后：草稿初始化 → 之后改字段就落盘。
+        model.prepareRunnerDraft()
+        XCTAssertTrue(model.runnerDraftInitialized)
+        model.runnerConcurrency = 11
+        let saved = try XCTUnwrap(savedLocalState(root)?.runnerDraft)
+        XCTAssertEqual(saved.concurrency, 11)
+        XCTAssertEqual(saved.collectionID, collection.id)
+    }
+
+    func testMissingRunnerDraftInStateLeavesDraftUninitializedOnOpen() throws {
+        let root = makeTemporaryDirectory()
+        let (collection, _, _, _) = makeTreeCollection()
+        try writeCollections([collection], to: root)
+        let store = try ProjectStore.loadProject(at: root)
+        try store.saveLocalState(ProjectLocalState(selectedEnvironmentID: nil, contextVariables: [:]))
+
+        let model = openModel(root)
+        XCTAssertFalse(model.runnerDraftInitialized, "旧 state.json 没有草稿 → 首次打开面板再预填")
+        XCTAssertEqual(model.runnerConcurrency, RunnerConfiguration.defaultConcurrency)
+        XCTAssertNil(model.runnerSelectedCollectionID)
+        XCTAssertFalse(model.runnerStopOnFirstFailure)
     }
 }

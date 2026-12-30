@@ -363,6 +363,8 @@ public struct PreRequestScriptInput: Sendable {
     public var request: ScriptRequest
     public var environment: [String: String]
     public var context: [String: String]
+    /// 集合级变量（只读）：`pm.collectionVariables.get / has` 用（`RequestExecution.prepare` 从 `inheritance` 取）。
+    public var collectionVariables: [String: String]
     /// `credential(id)` 桥接回调（可选；M3 第一版不接真实 vault，由调用方注入）。
     public var credentialProvider: (@Sendable (String) -> String?)?
     public var limits: ScriptLimits
@@ -374,6 +376,7 @@ public struct PreRequestScriptInput: Sendable {
         request: ScriptRequest,
         environment: [String: String] = [:],
         context: [String: String] = [:],
+        collectionVariables: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
         timeoutEnforcer: ScriptTimeoutEnforcer = .system
@@ -382,6 +385,7 @@ public struct PreRequestScriptInput: Sendable {
         self.request = request
         self.environment = environment
         self.context = context
+        self.collectionVariables = collectionVariables
         self.credentialProvider = credentialProvider
         self.limits = limits
         self.timeoutEnforcer = timeoutEnforcer
@@ -437,6 +441,8 @@ public struct PostResponseScriptInput: Sendable {
     public var response: ScriptResponseSnapshot
     public var environment: [String: String]
     public var context: [String: String]
+    /// 集合级变量（只读）：`pm.collectionVariables.get / has` 用。
+    public var collectionVariables: [String: String]
     public var credentialProvider: (@Sendable (String) -> String?)?
     public var limits: ScriptLimits
     /// 执行超时保护实现（默认 `ScriptTimeoutEnforcer.system`；单测可注入假实现验证 fail-closed）。
@@ -450,6 +456,7 @@ public struct PostResponseScriptInput: Sendable {
         response: ScriptResponseSnapshot,
         environment: [String: String] = [:],
         context: [String: String] = [:],
+        collectionVariables: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
         timeoutEnforcer: ScriptTimeoutEnforcer = .system,
@@ -459,6 +466,7 @@ public struct PostResponseScriptInput: Sendable {
         self.response = response
         self.environment = environment
         self.context = context
+        self.collectionVariables = collectionVariables
         self.credentialProvider = credentialProvider
         self.limits = limits
         self.timeoutEnforcer = timeoutEnforcer

@@ -636,7 +636,7 @@ final class PostmanImporterTests: XCTestCase {
 
     // MARK: - 脚本事件
 
-    func testItemScriptsPreservedAsCommentsWithWarning() {
+    func testItemScriptsAreImportedAsRealScriptsWithMappingWarning() {
         let result = parse("""
         {
           "info": {"name": "Scripts"},
@@ -654,16 +654,63 @@ final class PostmanImporterTests: XCTestCase {
         """)
         XCTAssertTrue(result.isSuccess)
         let request = result.requests[0]
-        XCTAssertTrue(request.preRequestScript.hasPrefix("// 从 Postman 导入的脚本"))
-        XCTAssertTrue(request.preRequestScript.contains("// pm.environment.set(\"ts\", Date.now());"))
-        XCTAssertTrue(request.preRequestScript.contains("// console.log(\"pre\");"))
-        XCTAssertFalse(request.preRequestScript.split(separator: "\n").contains { !$0.hasPrefix("//") && !$0.isEmpty },
-                       "Postman 脚本只能以注释形式保留，不能有会执行的代码")
-        XCTAssertTrue(request.postResponseScript.contains("// pm.test("))
-        XCTAssertTrue(result.warnings.contains { $0.contains("prerequest") && $0.contains("不兼容") })
-        XCTAssertTrue(result.warnings.contains { $0.contains("test 脚本") && $0.contains("不兼容") })
+        // pm.* 兼容垫片已存在：prerequest / test 直接落到前置 / 后置脚本（不再注释保留），CR 被规整掉。
+        XCTAssertEqual(request.preRequestScript, "pm.environment.set(\"ts\", Date.now());\nconsole.log(\"pre\");")
+        XCTAssertEqual(request.postResponseScript, "pm.test(\"ok\", function () { pm.response.to.have.status(200); });")
+        XCTAssertTrue(result.warnings.contains { $0.contains("prerequest") && $0.contains("已导入为前置脚本") })
+        XCTAssertTrue(result.warnings.contains { $0.contains("test 脚本") && $0.contains("已导入为后置脚本") })
         XCTAssertTrue(result.warnings.contains { $0.contains("mystery") && $0.contains("未知的脚本事件") })
         XCTAssertTrue(result.warnings.contains { $0.contains("pre.js") && $0.contains("外部脚本") })
+    }
+
+    func testImportedPostmanScriptsRunInSandbox() throws {
+        let result = parse("""
+        {
+          "info": {"name": "Run"},
+          "variable": [{"key": "base", "value": "https://api.example.com"}],
+          "item": [{
+            "name": "Run scripts",
+            "request": {"method": "GET", "url": "{{base}}/ping"},
+            "event": [
+              {"listen": "prerequest", "script": {"exec": ["pm.environment.set(\\"stamp\\", \\"t1\\");", "console.log('coll=' + pm.collectionVariables.get('base'));"]}},
+              {"listen": "test", "script": {"exec": ["pm.test(\\"状态 200\\", function () {", "  pm.response.to.have.status(200);", "  pm.expect(pm.response.json().ok).to.equal(true);", "});"]}}
+            ]
+          }]
+        }
+        """)
+        XCTAssertTrue(result.isSuccess)
+        let request = result.requests[0]
+        let snapshot = ScriptResponseSnapshot(
+            statusCode: 200,
+            headers: ["Content-Type": "application/json"],
+            durationMs: 5,
+            bodyText: "{\"ok\":true}",
+            bodyByteCount: 11,
+            bodyTruncated: false
+        )
+        let pre = ScriptEngine.runPreRequest(
+            script: request.preRequestScript,
+            request: ScriptRequest(request),
+            environment: [:],
+            context: [:],
+            collectionVariables: ["base": "https://api.example.com"]
+        )
+        XCTAssertNil(pre.error, pre.error?.message ?? "")
+        XCTAssertEqual(pre.environment["stamp"], "t1")
+        XCTAssertEqual(pre.logs, ["coll=https://api.example.com"])
+
+        let post = ScriptEngine.runPostResponse(
+            script: request.postResponseScript,
+            response: snapshot,
+            environment: pre.environment,
+            context: [:],
+            collectionVariables: ["base": "https://api.example.com"],
+            request: ScriptRequest(request)
+        )
+        XCTAssertNil(post.error, post.error?.message ?? "")
+        XCTAssertEqual(post.assertions.count, 1)
+        XCTAssertEqual(post.assertions.first?.name, "状态 200")
+        XCTAssertEqual(post.assertions.first?.passed, true)
     }
 
     func testCollectionAndFolderLevelScriptsWarnAndAreNotImported() {

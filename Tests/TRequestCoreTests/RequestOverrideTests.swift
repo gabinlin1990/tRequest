@@ -20,12 +20,12 @@ final class RequestOverrideTests: XCTestCase {
             method: .post,
             url: "https://example.test/x",
             timeoutOverride: 2.5,
-            redirectPolicyOverride: .none
+            redirectPolicyOverride: RedirectPolicyOverride.none
         )
         let data = try JSONEncoder().encode(request)
         let decoded = try JSONDecoder().decode(APIRequest.self, from: data)
         XCTAssertEqual(decoded.timeoutOverride, 2.5)
-        XCTAssertEqual(decoded.redirectPolicyOverride, .none)
+        XCTAssertEqual(decoded.redirectPolicyOverride, RedirectPolicyOverride.none)
     }
 
     func testDecodeIgnoresInvalidTimeoutOverrides() throws {
@@ -42,7 +42,7 @@ final class RequestOverrideTests: XCTestCase {
         let decoded = try JSONDecoder().decode(APIRequest.self, from: Data("{\"redirectPolicyOverride\":\"always\"}".utf8))
         XCTAssertNil(decoded.redirectPolicyOverride, "未知值忽略（回退默认跟随）")
         let follow = try JSONDecoder().decode(APIRequest.self, from: Data("{\"redirectPolicyOverride\":\"follow\"}".utf8))
-        XCTAssertEqual(follow.redirectPolicyOverride, .follow)
+        XCTAssertEqual(follow.redirectPolicyOverride, RedirectPolicyOverride.follow)
     }
 
     func testEffectiveTimeoutUsesValidOverrideOnly() {
@@ -57,8 +57,8 @@ final class RequestOverrideTests: XCTestCase {
 
     func testEffectiveRedirectPolicyMapping() {
         XCTAssertNil(APIRequest().effectiveRedirectPolicy)
-        XCTAssertEqual(APIRequest(redirectPolicyOverride: .follow).effectiveRedirectPolicy, .follow)
-        XCTAssertEqual(APIRequest(redirectPolicyOverride: .none).effectiveRedirectPolicy, .none)
+        XCTAssertEqual(APIRequest(redirectPolicyOverride: RedirectPolicyOverride.follow).effectiveRedirectPolicy, HTTPRedirectPolicy.follow)
+        XCTAssertEqual(APIRequest(redirectPolicyOverride: RedirectPolicyOverride.none).effectiveRedirectPolicy, HTTPRedirectPolicy.none)
     }
 
     func testOldRequestJSONStillDecodesWithNilOverrides() throws {

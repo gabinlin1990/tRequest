@@ -153,7 +153,7 @@ final class CollectionGroupEditingTests: XCTestCase {
     }
 
     func testMoveRequestsIntoNestedGroup() {
-        let a = request("A"), b = request("B")
+        let a = request("A")
         let deep = group("深层", [])
         var collection = CollectionGroup(name: "主集合", items: [
             .request(a),
