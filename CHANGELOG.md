@@ -1,0 +1,25 @@
+# Changelog
+
+本项目遵循语义化版本（[SemVer](https://semver.org/lang/zh-CN/)）。日期为 Asia/Shanghai。
+这里记开发者技术明细；面向用户的发版说明写在 `docs/RELEASE_NOTES.md`（GitHub Release 正文与 `appcast.json` 的出处）。
+
+## [Unreleased]
+
+### 新增（签名 / 打包 / 发版管线，照 tShot）
+
+- **`tRequest.entitlements`**（仓库根）：只给需要的三项 + 书签——`com.apple.security.app-sandbox`、`com.apple.security.network.client`、`com.apple.security.files.user-selected.read-write`、`com.apple.security.files.bookmarks.app-scope`（记用户授权过的项目文件夹）。不含麦克风 / 摄像头 / 下载目录等 tRequest 用不到的权限。
+- **`scripts/build-app.sh`（开发用）改进**：默认工具链是 CommandLineTools 时自动优先用 `/Applications/Xcode.app/Contents/Developer`（CLT 的 swift 编 `Sources/TRequestApp/SidebarView.swift` 会误报 “cannot assign to property: 'self' is immutable” 与类型检查超时，Xcode 工具链正常）；仍产出 `build/tRequest.app`（**ad-hoc 签名、不开沙盒**，方便用 `TREQUEST_PROJECT_PATH` 指任意目录调试），并校验签名为 adhoc、不带沙盒 / get-task-allow entitlements。
+- **`scripts/make-release.sh`**（SwiftPM 版，对照 tShot 的 xcodebuild 版改写）：
+  - 版本号：`RELEASE_VERSION` 环境变量优先，否则读 `Config/Info.plist` 的 `CFBundleShortVersionString`；
+  - 构建：Xcode 工具链 `swift build -c release --arch arm64 --arch x86_64` 出通用二进制（实测可用；失败时退回本机单架构并警告）；
+  - 组装 `build/release/tRequest.app`：`Contents/MacOS/tRequest`（SwiftPM 可执行文件叫 `TRequestApp`，装进 app 改名为 `tRequest`，与 Info.plist 的 `CFBundleExecutable` 一致）、`Info.plist`、`PkgInfo`、`Resources/AppIcon.icns`（`Config/AppIcon.icns` 存在才带）；
+  - 签名：自动挑本机 `Apple Development` 身份（默认 Team `47P7D42GZW`，`TREQUEST_SIGN_IDENTITY` / `TREQUEST_DEVELOPMENT_TEAM` 可覆盖；`TREQUEST_ADHOC=1` 退回 ad-hoc），`--options runtime` + `--entitlements tRequest.entitlements`，先签主可执行文件再签 bundle（不用 `--deep`）；
+  - 发版断言（在打 zip 之前）：`codesign --verify --deep --strict` 通过；entitlements 不含 `com.apple.security.get-task-allow`、含 app-sandbox / network.client / files.user-selected.read-write；flags 带 `runtime`；`TeamIdentifier=47P7D42GZW`、`Authority=Apple Development`；
+  - 打包：`ditto -c -k --keepParent` → `build/release/tRequest-<版本>.zip` + `sha256`；`appcast.json` 字段与 tShot 相同（`version` / `minOS` / `zipURL` / `sha256` / `notes` / `zipMirrors`（配置了 `GITEE_REPO` 才有）/ `history`（从 `docs/RELEASE_NOTES.md` 的 `## [x.y.z]` 段生成）/ `signature`）；签名原文与 tShot 的 `UpdateFeed.signingPayload()` 同构，域分隔符换成 `tRequest-appcast-v1`；
+  - 签名私钥 `~/.config/trequest/appcast-signing-key`（`TREQUEST_APPCAST_SIGNING_KEY` 可覆盖），签完用仓库里的公钥 `scripts/appcast-public-key.txt` 自检（`appcast-sign.swift verify`），验不过不产出 `appcast.json`。
+- **`scripts/appcast-sign.swift`**：从 tShot 拷贝，新增 `verify <公钥 base64> <原文> <签名>` 子命令（签名自检用）。
+- **`scripts/release.sh` + `scripts/release.conf`**：从 tShot 拷贝并泛化——版本号文件支持 plist（`VERSION_FORMAT=plist`：XML plist 做文本级替换，只改目标字段的值，`Config/Info.plist` 的注释 / 排版 / 字段顺序原样保留；读值用 `/usr/libexec/PlistBuddy`，二进制 plist 写走 `plistlib`；`json` 模式仍走原正则）；Gitee 令牌路径改配置项 `GITEE_TOKEN_FILE`；错误提示用配置里的 `$RELEASE_NOTES_FILE`；⚠️ 提醒词表去掉 tShot 专属 token。tRequest 配置：`REPO=gabinlin1990/tRequest`（仓库未建，待核对）、`GITEE_REPO=""`（先不镜像）、`VERSION_FILE=Config/Info.plist`、`TEST_CMD='bash scripts/test.sh'`。
+- **新 Ed25519 密钥对**（tRequest 专用，不复用 tShot 的）：私钥 `~/.config/trequest/appcast-signing-key`（0600，不进仓库），公钥 `/KUX5CRzkScizdF1GwI97SQ7nJrfpiuXbDhSz2CbqMQ=`（记在 `scripts/appcast-public-key.txt` 与 `docs/RELEASE.md`）。
+- **文档**：新增 `docs/RELEASE.md`、`docs/RELEASE_NOTES.md`、`CHANGELOG.md`；`docs/PRD.md` / `docs/ARCHITECTURE.md` / `AGENTS.md` 里“Developer ID 公证 + Sparkle”改为实际路线（Apple Development 签名 + Hardened Runtime、不公证；自研 appcast 更新器，不引入 Sparkle）。
+
+验证：见 `docs/RELEASE.md`；`bash scripts/test.sh` 全绿；`scripts/build-app.sh` 在默认 CLT 下自动切 Xcode 工具链成功；`scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md` 产出 zip + appcast 并通过签名 / 验签断言；`scripts/release.sh --dry-run` 通过（未真发版、未 push）。

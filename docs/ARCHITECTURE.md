@@ -2,13 +2,13 @@
 
 ## 0. 工程形态
 
-- **SwiftPM 包**（`Package.swift`），不维护 `.xcodeproj`：`swift build` / `swift test` 即可开发，`scripts/build-app.sh` 负责组装 `.app`、签名、公证。
+- **SwiftPM 包**（`Package.swift`），不维护 `.xcodeproj`：`swift build` / `swift test` 即可开发；`scripts/build-app.sh` 负责本地开发打包（`build/tRequest.app`，ad-hoc、不开沙盒），`scripts/make-release.sh` 负责发版打包与签名（Apple Development + Hardened Runtime + `tRequest.entitlements`，不公证）。发版流程见 `docs/RELEASE.md`。
 - `swift build` 用 CommandLineTools 就能跑；`swift test` 需要 XCTest，只有完整 Xcode 提供，所以 `scripts/test.sh` 在找不到 XCTest 时会自动把 `DEVELOPER_DIR` 指到 `/Applications/Xcode.app/Contents/Developer`（不必改全局 `xcode-select`）。
 - `Package.swift` 的 `TRequestApp` target 用 `-sectcreate __TEXT __info_plist`（`unsafeFlags`，路径取 `Context.packageDirectory` 的绝对路径）把 `Config/Info.plist` 嵌进可执行文件：Xcode 里选 scheme `TRequestApp` 按 ⌘R 跑出来的就是正常 app 窗口（菜单栏叫 tRequest、bundle id 生效），不必先打包 `.app`。`Config/Info.plist` 是唯一一份，`scripts/build-app.sh` 打包时也复制它。因为用了 `unsafeFlags`，`TRequestApp` 这个 target 不能被别的包当依赖引用（本项目不需要）。
 - 语言模式：Swift 6 工具链、`swiftLanguageModes: [.v5]`（先不啃严格并发），最低 **macOS 14**。
-- 零第三方运行时依赖（和 tShot 一致的做法）。JS 用系统 `JavaScriptCore`，加密用 `CryptoKit`，网络 `URLSession`，Git 走 `/usr/bin/git`。唯一例外是发版阶段引入 Sparkle（`binaryTarget`，只在 App 目标里）。
+- 零第三方运行时依赖（和 tShot 一致的做法）。JS 用系统 `JavaScriptCore`，加密用 `CryptoKit`，网络 `URLSession`，Git 走 `/usr/bin/git`。更新机制用自研 appcast 更新器（`appcast.json` + CryptoKit Ed25519 验签 + zip SHA-256），不引入 Sparkle，零第三方依赖仍然成立。
 - **许可证**：Apache License 2.0（根目录 `LICENSE`，与 tShot 一致）。核心功能开源免费；增值功能（批量并发 / Runner 数据驱动 / 报告导出 / 凭证审计 / 高级 OAuth 辅助 / 批量凭证管理）的商业化边界见 PRD 第四节。现阶段不写 license 校验 / paywall，发版前再切。
-- **应用配置**：`Config/Info.plist` 固定包名 `tRequest`、bundle id `io.github.gabinlin1990.trequest`（不变）。App Sandbox 开启，entitlements 只给：`com.apple.security.network.client`（发任意 HTTP(S) 请求）、`com.apple.security.files.user-selected.read-write`（用户选择文件/导出）、Keychain（凭证 vault 主密钥）。网络服务端、下载目录等不需要的权限不开。
+- **应用配置**：`Config/Info.plist` 固定包名 `tRequest`、bundle id `io.github.gabinlin1990.trequest`（不变）。App Sandbox 开启（`tRequest.entitlements`，发布构建生效），entitlements 只给：`com.apple.security.network.client`（发任意 HTTP(S) 请求 / 更新检查）、`com.apple.security.files.user-selected.read-write`（用户选择文件/导出）、`com.apple.security.files.bookmarks.app-scope`（记住用户授权过的项目文件夹）、Keychain（凭证 vault 主密钥）。网络服务端、下载目录、麦克风/摄像头等不需要的权限不开。本地开发构建 `scripts/build-app.sh` 是 ad-hoc、不开沙盒（方便用 `TREQUEST_PROJECT_PATH` 指任意目录调试）。
 - **界面语言**：现阶段界面只做简体中文（文案集中放在一个 Catalog 里，方便以后抽取），**不做 9 语翻译**；界面稳定后再抽 L10n 机制，再扩英文 / 多语。`CFBundleDevelopmentRegion` 为 `zh_CN`。
 - 工程目录：
 
@@ -106,7 +106,7 @@ my-project/
 - **M3 脚本 + 断言**：JSC 沙箱、前置/后置、断言套件、上下文链式传递。
 - **M4 OpenAPI + 迁移导入**：3.0/3.1 导入（tags 分组、容错警告）、导出子集；Postman / Insomnia 导入（迁移入口，免费）。
 - **M5 批量运行 + 报告**：并发执行器、统计、表格报告（阈值配色）；Runner 数据驱动（CSV/JSON 数据集）+ JUnit 报告导出（增值功能，商业边界见 PRD 第四节）。
-- **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、开发者 ID 公证 + Sparkle；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
+- **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、发版管线与 appcast 更新器（签名 / 不公证说明见 `docs/RELEASE.md`；已有打包 / appcast / 发布脚本，更新器本身待接入）；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
 - **M7 后期里程碑（M6 之后）**：WebSocket（连接管理、收发帧、消息时间线）、gRPC（proto 定义 / 反射、一元调用与状态码/metadata）。这两个协议已在范围内，只是排在主线之后。
 
 ## 8. 明确不做的

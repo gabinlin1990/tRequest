@@ -8,8 +8,8 @@ tRequest：macOS 原生 API 测试客户端，本地优先。Swift 6 工具链�
 
 硬约束（不要违反）：
 
-- **全部本地执行**：请求、凭证、脚本、断言都在本机；除用户显式发起的请求、用户配置的凭证端点、Sparkle 更新外不发任何网络请求；不收集遥测。
-- **零第三方运行时依赖**：网络 `URLSession`、脚本 `JavaScriptCore`、加密 `CryptoKit`、Git `/usr/bin/git`。只有 Sparkle 例外（仅在发布阶段接入）。
+- **全部本地执行**：请求、凭证、脚本、断言都在本机；除用户显式发起的请求、用户配置的凭证端点、用户触发的更新检查 / 下载（自研 appcast，见 `docs/RELEASE.md`）外不发任何网络请求；不收集遥测。
+- **零第三方运行时依赖**：网络 `URLSession`、脚本 `JavaScriptCore`、加密 `CryptoKit`、Git `/usr/bin/git`。更新用自研 appcast 更新器（Ed25519 验签 + zip SHA-256，无第三方框架），不引入 Sparkle。
 - **凭证明文不进项目目录、不进 Git**：项目里只有凭证引用 ID 与获取规则，真值在用户级加密 vault（Keychain 主密钥）。
 - **自动生成的 `.gitignore` 必须排除** `.trequest/`（响应缓存、历史、临时数据、证书）。
 - **脚本沙箱**：只暴露白名单桥接对象，不给文件系统 / 进程 / 网络原语。
@@ -21,7 +21,9 @@ tRequest：macOS 原生 API 测试客户端，本地优先。Swift 6 工具链�
 swift build
 swift test
 bash scripts/test.sh            # 必跑：类型检查 + 编译 + 单测
-bash scripts/build-app.sh       # 组装 build/tRequest.app
+bash scripts/build-app.sh       # 本地开发打包：build/tRequest.app（ad-hoc、不开沙盒）
+bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md  # 发版打包：build/release/tRequest-<版本>.zip + appcast.json（Apple Development 签名，断言无 get-task-allow + Hardened Runtime）
+bash scripts/release.sh --dry-run   # 一键发版预览（不改文件不联网）；真发版 bash scripts/release.sh（会 push + 建 GitHub Release）
 .build/debug/TRequestApp --self-test [目录]   # 无界面自检（不弹窗、只连 127.0.0.1，退出码 0/1）
 ```
 
@@ -34,8 +36,10 @@ Sources/TRequestCore/    纯逻辑库（无 AppKit/SwiftUI 依赖）：模型、
                          凭证、脚本沙箱、批量执行、OpenAPI、Git、报告
 Sources/TRequestApp/     SwiftUI 壳 / 窗口 / 菜单
 Tests/TRequestCoreTests/ XCTest
-scripts/                 test.sh / build-app.sh
-Config/Info.plist
+scripts/                 test.sh / build-app.sh / make-release.sh / release.sh / release.conf / appcast-sign.swift
+Config/Info.plist        版本号（CFBundleShortVersionString / CFBundleVersion）唯一出处；发布构建由 release.sh 改
+Config/AppIcon.icns      可选：存在则打进 app 的 Resources
+tRequest.entitlements    发布构建的 App Sandbox 权限（开发构建 build-app.sh 不用）
 docs/                    PRD.md / ARCHITECTURE.md / …
 ```
 
