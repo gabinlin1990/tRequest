@@ -336,6 +336,9 @@ struct SidebarView: View {
                 }
                 beginRename(id: request.id, currentName: request.name)
             }
+            Button("复制为 cURL") {
+                model.copyRequestAsCurl(id: request.id)
+            }
         }
 
         Divider()
