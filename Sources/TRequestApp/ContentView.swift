@@ -31,6 +31,23 @@ struct ContentView: View {
             OpenAPIExportSheet(state: state)
                 .environmentObject(model)
         }
+        .sheet(isPresented: Binding(
+            get: { model.onboardingPresented },
+            set: { presented in
+                if presented {
+                    model.showOnboarding()
+                } else {
+                    model.dismissOnboarding(markSeen: true)
+                }
+            }
+        )) {
+            OnboardingSheet()
+                .environmentObject(model)
+        }
+        .onAppear {
+            // 首启（还没看过入门引导）自动弹一次；`--self-test` / CLI 在入口就退出、不建窗口，走不到这里。
+            model.presentOnboardingIfNeeded()
+        }
     }
 
     // MARK: - 工具栏（unified toolbar）
@@ -166,43 +183,6 @@ struct EnvironmentToolbarPicker: View {
         .frame(width: 150)
         .help(L10n.t("当前环境", "Current Environment"))
         .disabled(model.projectURL == nil)
-    }
-}
-
-/// 空项目引导。
-struct WelcomeView: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "hand.wave")
-                .font(.system(size: 36))
-                .foregroundStyle(.secondary)
-            Text(L10n.t("欢迎使用 tRequest", "Welcome to tRequest"))
-                .font(.title2.weight(.semibold))
-            Text(L10n.t("本地优先的 macOS API 测试客户端。项目就是一个 Git 仓库。", "A local-first macOS API test client. A project is just a Git repository."))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
-            HStack(spacing: 12) {
-                Button(L10n.t("新建项目…", "New Project…")) { model.createProject() }
-                    .keyboardShortcut(.defaultAction)
-                Button(L10n.t("打开项目…", "Open Project…")) { model.openProject() }
-            }
-            if !model.warnings.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(model.warnings, id: \.self) { warning in
-                        Label(warning, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .padding(.top, 8)
-            }
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
