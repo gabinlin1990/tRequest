@@ -5,6 +5,30 @@
 
 ## [Unreleased]
 
+### 新增（Collection Runner App 界面：批量运行窗口 / 结果表格 / 报告导出，`feat/runner-ui`）
+
+**App（`Sources/TRequestApp/`；未改 `HTTPClient.swift` 与 `SettingsView`）**
+- 新 `RunnerSupport.swift`（纯逻辑，无状态 / 不碰磁盘网络）：`RunnerDataSourceKind`（csv / json）、`RunnerExportKind`（junit / json）、`RunnerProgressSnapshot`（done / total / currentName）、`RunnerRunState`（`idle` / `running(进度)` / `finished(报告)` / `cancelled(报告)` / `failed(说明)` + `isRunning` / `summaryText`）、`RunnerCandidateRequest`（请求勾选清单行）；`RunnerSupport`：`candidates(in:)`（集合树展平、分组路径名与 `RunnerRequest.flatten` 一致、SSE 标记）、`runnerRequests(in:selectedIDs:)`（勾选子集按**树顺序**展开，SSE 不剔除、交 Core 记 `skipped`）、`clampConcurrency`（1...32）、`formatDuration` / `formatByteCount` / `formatPercent` / `assertionSummary` / `errorSummary` / `statusLabel` / `mutationText`、`color(for:)`（`RunnerThresholds.severity` 绿 / 黄 / 红语义色，状态码 / 行级）、`sortedStatusDistribution`、`parseDataSource`（CSV / JSON + 4 MB 上限）、`suggestedExportFilename`、`columnsSummary`、`describe`。
+- 新 `AppModel+Runner.swift`（`AppModel` 的批量运行状态与操作；状态存储在 `AppModel.swift`）：`@Published` `runnerState` / `runnerProgress` / `runnerReport` / `runnerSelectedItemID`（= `RunnerItemResult.index`）/ 配置草稿（`runnerSelectedCollectionID` / `runnerSelectedRequestIDs` / `runnerEnvironmentID` / `runnerConcurrency` 默认 4 / `runnerStopOnFirstFailure` / `runnerDataSource` + `runnerDataSourceFileName` / `runnerDataSourceKind` / 内联 `runnerDataSourceError` / `runnerStatusMessage` / `runnerCancelRequested`）。
+  - `prepareRunnerDraft(collectionID:requestIDs:)`：打开窗口前预选——菜单入口（⇧⌘R）用当前主选中请求所在集合 + 当前选中的那些请求（没有选中就保留草稿 / 第一个集合全部请求）；侧栏集合右键（显式 `collectionID`）选整个集合（同一集合再打开保留部分勾选）；环境首次沿用当前选中环境，之后保留草稿里的选择（含「无环境」）；不重置已有报告。
+  - `selectRunnerCollection` / `setRunnerRequestSelected` / `selectAllRunnerRequests` / `deselectAllRunnerRequests`（运行中不改）；`loadRunnerDataSource(from:kind:)`（先按文件大小拦 4 MB 再读再解析；错误内联显示并清空数据源、保留文件名；`clearRunnerDataSource`）；`chooseRunnerCSVDataSource` / `chooseRunnerJSONDataSource`（NSOpenPanel）。
+  - `startRunner()`：预检（没项目 / 没选集合 / 没勾请求 / 数据源错误 → `runnerState = .failed(说明)`）；运行中禁止重复启动（直接返回 false）；并发夹取 1–32、单请求超时沿用 `requestTimeoutSeconds`（默认 60 秒）；构建 `HTTPClient(configuration:storageDirectory:networkSettings:)`（`.trequest/cache/`，网络设置取 `networkSettingsProvider()`）、`CredentialCache`（先 `refreshTokens(for:)` 再逐项解密，`makeRunnerCredentialCache()`）、`initialContext = contextVariables`、`projectDirectory` / `bodyStorageDirectory`；`Task.detached` 跑 `Runner.execute`（不阻塞主线程），`progress` 回主线程更新 `runnerProgress` / `runnerState(.running)`；`runnerGeneration` 丢弃迟到回调；结束收报告（`finished` / `cancelled`）并自动选中第一条失败项；**不写项目文件、不落盘报告**（只留会话内存）。线程模型：`@Published` 只在主线程改，`Runner.execute` 全在后台，`cancelRunner()` → `runnerTask.cancel()` → Core 返回 `cancelled == true` 的报告。
+  - `cancelRunner()`（重复取消无事发生）、`clearRunnerReport()`（非运行中才可清；回 `idle`，保留勾选 / 配置）、`resetRunnerForProjectChange()`（`apply(store:)` 换项目时清空状态 / 报告 / 草稿并取消在途运行）。
+  - `exportRunnerReportJUnit` / `exportRunnerReportJSON`（NSSavePanel 建议文件名 → 后台编码 + 原子写 UTF-8 → 状态条消息；另提供 `exportRunnerReportJUnit(to:)` / `exportRunnerReportJSON(to:)` 与 `runnerJUnitData()` / `runnerJSONData()`；无报告时返回 false +「还没有可导出的报告」，不写文件）。
+- 新 `RunnerView.swift`（`RunnerWindow` + `RunnerView`）：独立 `NSWindow`（`identifier = tRequest.runner`，1080×700，min 860×520；走 `AuxiliaryWindowHost` 关窗即释放，重开重建；报告 / 配置草稿留在 AppModel，关窗重开还在）。
+  - 配置区：集合 Picker、环境 Picker（含无环境）、并发 Stepper 1–32（显示等于夹取后数值）、「首错即停」Toggle、「运行 / 停止」主按钮（运行中变停止，选 0 个请求 / 数据源错误时禁用）、数据源 Menu（不使用数据源 / 选择 CSV… / 选择 JSON…）+ 已载入文件名 · 行数 × 列数 + 列名 `{{列}}` 摘要 / 错误内联红字 / 「清除」。
+  - 左侧请求勾选清单：方法色标、分组路径名、SSE 胶囊标签、全选 / 全不选、`已选/总数` 计数；运行中禁用勾选。
+  - 右侧：运行中 `ProgressView`（done / total）+ 最近完成请求名 + 「取消运行」+ 正在停止提示；空状态说明（每项独立变量快照 / 不存响应体 / SSE 跳过 / 阈值配色 / 报告只在内存；选 0 个请求时橙字提示）；失败说明；报告视图——统计条（总数 / 通过 / 失败 / 跳过 / 取消 / 成功率 / 平均 / p70 / p95 / 总耗时 + 状态码分布胶囊按阈值着色）、取消横幅、`Table`（列：请求名 + 阈值色圆点、行（iterationIndex+1）、方法、状态码胶囊（阈值色）、耗时（阈值色）、大小、断言 通过/总数、错误摘要；`.inset(alternatesRowBackgrounds:)`）、选中行下方详情（断言 ✓/✗ + 名称 + 消息 + 期望 / 实际、错误 / 跳过 / 取消原因、上下文变更、URL；提示不含响应体 / 脚本日志）。
+  - 底部：状态条消息 / 提示 + 「清空结果」「导出 JUnit XML…」「导出 JSON…」（无报告 / 运行中禁用）。
+- `AppModel.swift`：新增 Runner 状态存储属性（见上）+ `makeRunnerCredentialCache()`；`apply(store:)` 里调用 `resetRunnerForProjectChange()`。
+- 入口：`TRequestApp.swift` 新菜单「运行 → 运行集合…」（⇧⌘R，没打开项目禁用）；`SidebarView.swift` 集合标题右键「运行集合…」（预选该集合）；`AppWindows.swift` 帮助快捷键表补「运行集合… ⇧⌘R」（窗口 440×430 → 440×452）。
+
+**测试**（基于 main `43e9eb7`：Core 1083 + App 206 = 1289）：1289 → **1310**（Core 1083 不变；App 206 → 227 = +21）。
+- 新 `Tests/TRequestAppTests/RunnerAppModelTests.swift` 21 项 + `RunnerStubURLProtocol.swift`（按请求返回状态码 / 响应体 / 延迟 / 错误，记录请求与同时在途峰值；不连真实网络）：勾选子集按树顺序跑 + 报告 / 状态 / 不写项目文件（文件快照前后一致）、SSE 跳过（不发请求、`skipReason`、不进成功率分母）、首错即停（后项 skipped、只发 1 条、自动选中失败项）、并发夹取 99→32 / 0→1 与并发 2 在途峰值 ≤2、CSV 数据源 2 行 × 2 请求 = 4 项固定顺序（数据行优先）+ `{{列名}}` 替换 + 起始进度 total 4、JSON 数据源解析 + 坏 JSON / 重复表头 / >4 MB 文件内联错误 + 重载恢复 + 清除、预检失败（没项目 / 没勾请求 / 数据源错误进 `.failed` 且不发请求）、取消（在途 + 未开始全记 cancelled、report.cancelled、不再发新项、可再跑且新报告覆盖）、运行中重复启动被忽略（不多发请求）、进度单调递增 + 当前项名字 + 结束后清空、报告只留摘要（120 KB 响应体不进 JSON / JUnit、项目目录无报告文件）、环境 + 上下文变量（context > 环境，脚本 context 变更只记在报告不写回项目上下文）、vault 凭证注入 Authorization Bearer（项目目录无明文）、JUnit XML（结构 / 转义 / 与导出器字节一致）+ JSON 往返（items / stats / configuration / cancelled）+ 状态条消息 + 写失败返回 false、无报告导出失败不写文件、预选 / 集合切换 / 全选全不选 / 环境默认、清空结果回 idle 保留勾选、换项目清空状态、`RunnerSupport` 纯逻辑（候选 / 树顺序 / 并发夹取 / 格式化 / 状态码分布 / 数据源解析 / 列名摘要）、`RunnerRunState.summaryText`、建议文件名。
+- 未测（只编译推断）：`RunnerWindow.show` / 窗口创建与关闭、SwiftUI 布局 / 表格列宽 / 配色观感、`NSOpenPanel` / `NSSavePanel` 面板本身、右键菜单与菜单快捷键触发、Help 窗口新行排版。
+
+**验证**：`bash scripts/test.sh` **1310/1310** 绿（Core 1083 + App 227）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-runnerui-dd build` BUILD SUCCEEDED（**0 warning**）。未启动任何 GUI；Runner Core 未改（`Runner.execute` 签名暂无 `inheritance:` / 请求级超时覆盖，App 未传集合 / 分组级变量 / 请求头 / 认证继承；报告不含脚本日志，留后续）。文档：CHANGELOG、README 功能总览、ARCHITECTURE §5、ROADMAP（§1 / §3.3 / §3.6 / §6 + 计数）。
+
 ### 新增（网络设置：代理 / 客户端证书 / TLS 选项 / 请求级超时与重定向覆盖，`feat/network-settings`）
 
 **Core 网络配置（`TRequestCore/HTTP/`）**

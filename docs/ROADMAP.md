@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `43e9eb7`（网络设置合入后）· 单测：按 CHANGELOG 记录 1289 项（Core 1083 + App 206）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `c358438` + `feat/runner-ui` 合并后 · 单测：`scripts/test.sh` 1310 项全绿（Core 1083 + App 227）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -21,7 +21,7 @@
 
 ### 0.1 发布门槛 checklist（全勾才发 0.1.0）
 
-- [ ] `bash scripts/test.sh` 全绿（按 CHANGELOG 记录 1289；发版前实跑一次）
+- [ ] `bash scripts/test.sh` 全绿（按 CHANGELOG 记录 1310；发版前实跑一次）
 - [ ] §6 真机验收 checklist 全过（含 SSE 行；开发环境无 GUI，必须补）
 - [ ] 沙盒版实机验证：Keychain 主密钥弹授权 / vault 容器路径 / `TREQUEST_PROJECT_PATH` / 文件书签 / 沙盒下 `--self-test`
 - [ ] GUI 基准补齐（`docs/bench/`：锁屏态无窗口部分已测，窗口 / 交互部分待解锁后测）
@@ -32,7 +32,7 @@
 
 | 项 | 状态 | 优先级 | 来源 |
 |---|---|---|---|
-| **批量 Runner UI + 报告导出**：运行面板 / 配置持久化 / 表格视图 + 阈值配色 / JUnit + JSON 导出 / 进度与取消（Core 已在 main `f0f49cf`，UI 分支 `feat/runner-ui` 进行中） | 🚧 | P0（0.2 主线） | PRD §6 · 架构§5 |
+| **批量 Runner UI + 报告导出**：运行面板 / 表格视图 + 阈值配色 / JUnit + JSON 导出 / 进度与取消已落地（Core `f0f49cf` + App 窗口 `feat/runner-ui`，菜单「运行 → 运行集合…」⇧⌘R / 集合右键）；仍缺配置持久化（草稿只在会话内存） | ✅ / ⬜ | P0（0.2 主线） | PRD §6 · 架构§5 |
 | **多级变量 / secret / 继承的 App 编辑 UI**：集合 / 分组 / 请求级变量编辑、secret 打码显示、继承预览（Core 已在 main `5f6d36b`，App 未接） | ⬜ | P0（0.2 主线） | PRD §8 · 架构§9 |
 | **GraphQL Core + UI**：query / mutation 编辑 + variables + operationName、响应 `data` / `errors` 分区（Core 分支 `feat/graphql-core` 进行中，schema 内省可后置） | 🚧 | P0（0.2 主线） | PRD §1.1 · 架构§7 |
 | **SSE 收尾**：自动重连（`retry` / `Last-Event-ID`）、后置脚本 / 断言求值、事件搜索 / 过滤 / 另存、响应头 tab（第一版已在 main `ef5ede0`） | ⬜ | P1 | PRD §1 · 架构§13 |
@@ -77,7 +77,7 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 32,550 行（`Sources/` 101 个 Swift 文件），1140 个 XCTest（Core 942 + App 198）。
+代码约 35,950 行（`Sources/` 110 个 Swift 文件），1310 个 XCTest（Core 1083 + App 227）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
@@ -103,6 +103,7 @@
 | M5 Runner 核心（仅 Core 纯逻辑） | `TRequestCore/Runner/`：`Runner.execute`（`TaskGroup` + 共享游标 worker 限并发，默认 4 上限 32；每项走 `RequestExecution.prepare` → `HTTPClient.send` → `RequestExecution.complete`；SSE 跳过；响应体不入结果、临时文件随项释放；每项独立 context 快照不共享；数据驱动 CSV/JSON N×M；取消 / stopOnFirstFailure / 进度回调）、`RunnerStats`（nearest-rank p70/p95、状态码分布、成功率、错误分类、最慢榜）、`RunnerThresholds` 阈值配色、`JUnitReportExporter` + `RunnerJSONExporter`（往返） | `feat/runner`（见 CHANGELOG） |
 | OAuth2 + 自定义 HTTP 凭证（**归 0.2**） | `OAuth2PKCE` / `OAuth2Client` / `OAuth2LoopbackServer` / `OAuth2Authorizer`（`ASWebAuthenticationSession`）；`CustomHTTPCredentialFetcher`（只允许 loopback 端点、5 秒超时、1 MB 上限）；`CredentialTokenService`（到期前 60 秒刷新 + single-flight）；凭证窗新增 OAuth2 / 自定义 HTTP 表单与「授权登录 / 刷新 / 清除 / 测试获取」；`CredentialAuthRetry` 401 重试纯逻辑（发送路径尚未接） | `eb57b2c` + `6577ef7` |
 | 多级变量 + secret + 继承（**Core 归 0.2**） | `VariableScope`（请求级 > context > 集合 > 分组（由内向外）> 环境）；`RequestInheritance`（集合 / 分组头与认证继承，请求自身覆盖）；`ProjectSecrets`（`.trequest/secrets.json` 0600，secret 变量真值不进项目 JSON）；`RequestExecution` / `RequestPreparer` 接 `inheritance:`；App 编辑 UI 待接 | `5f6d36b` + `12edc49` |
+| M5 Runner App 接线（批量运行窗口 / 结果表格 / 报告导出，**归 0.2**） | `RunnerView.swift`（独立窗口：配置区 集合 / 环境 / 并发 1–32 / 首错即停 / CSV·JSON 数据源、请求勾选清单 + 全选 / 全不选、运行进度与取消、统计条 + 阈值配色 `Table` + 行详情、清空结果、导出 JUnit XML / JSON）、`AppModel+Runner.swift`（`runnerState` idle / running / finished / cancelled / failed + `runnerProgress` / `runnerReport` / 配置草稿 / 数据源；`Task.detached` 跑 `Runner.execute`、可取消、运行中禁止重复启动；报告只存会话内存、不写项目文件）、`RunnerSupport.swift`（纯逻辑）；入口「运行 → 运行集合…」⇧⌘R 与侧栏集合右键「运行集合…」 | `feat/runner-ui`（见 CHANGELOG） |
 | 网络设置（**归 0.2**） | `NetworkSettings` / `NetworkProxyDictionary` / `NetworkChallengeHandler`（手动 HTTP 代理 / SOCKS、p12 客户端证书、`allowInsecureTLS` + 证书指纹白名单、预置 `Proxy-Authorization`）；`NetworkSettingsStore`（非敏感进 UserDefaults、密码进 Keychain）；请求级 `timeoutOverride` / `redirectPolicyOverride`；设置窗「网络」区；`HTTPClient` + `SSEClient` 共用 | `43e9eb7` + `99a76a2` |
 
 > 版本归属：上表从「SSE」到「网络设置」这批（含 OpenAPI / Postman / 代码生成 / Runner Core / OAuth2 / 变量继承 / 网络设置）已在 `main`，但**按 §0 归到 0.2.0 发版**；0.1 只按 §0.1 清单验收。
@@ -115,7 +116,6 @@
 
 | 项 | 线程 / 分支 | 现状 | 待办 |
 |---|---|---|---|
-| **批量 Runner UI**（→ 0.2 P0） | #58 · `feat/runner-ui` | 进行中：运行面板 / 配置 / 表格 / 报告导出接线（Core 已在 main `f0f49cf`） | 完成后并进 0.2 清单 §0.2 |
 | **GraphQL Core**（→ 0.2 P0） | #59 · `feat/graphql-core` | 进行中：Parser / 模型 / 请求模式（UI 随后） | 完成后并进 0.2 清单 §0.2 |
 | **真机验收**（→ 0.1 门槛） | — | **所有 UI 交互从头到尾只做过编译 + 纯逻辑单测，从未启动过 GUI 点过**（开发环境无 GUI 权限） | 见 §6，发版前必须逐项走 |
 
@@ -144,7 +144,7 @@
 | WebSocket（M7）：连接管理、收发文本/二进制帧、消息时间线 | P2 | PRD §1.1 · 架构§7 |
 | gRPC（M7）：`.proto` / 服务端反射一元调用，状态码 + metadata；**需先评估零依赖下自研 HTTP/2 帧的成本** | P2 | PRD §1.1 · 架构§4/§7 |
 
-### 3.3 脚本与断言（差异化重点）——四项已在 M3 落地（见 §1；Runner 引擎已落地 Core，批量断言套件 / Runner UI 仍待做）
+### 3.3 脚本与断言（差异化重点）——四项已在 M3 落地（见 §1；Runner 引擎与批量运行窗口已落地，批量断言套件仍待做）
 
 | 项 | 优先级 | 来源 |
 |---|---|---|
@@ -176,10 +176,10 @@
 
 | 项 | 优先级 | 来源 |
 |---|---|---|
-| ~~批量并发运行器~~ ✅ 核心已落地（`TRequestCore/Runner/Runner.swift`，`feat/runner`）；仍有 UI 接线（运行面板 / 配置持久化） | P1 | PRD §6 · 架构§5（M5） |
-| ~~统计：总数 / 成功数 / 成功率 / 状态码分布 / 平均 / p70 / p95~~ ✅ 已落地（`RunnerStats`） | P1 | PRD §6 |
-| ~~表格报告 + 阈值配色~~ 模型已落地（`RunnerThresholds` / `RunnerCellSeverity` / `RunnerItemResult` 不嵌响应体）；表格视图 UI 待做 | P1 | PRD §6 |
-| ~~Runner 数据驱动（CSV / JSON 数据集）+ JUnit XML 报告导出~~ ✅ Core 已落地（`RunnerDataSource` / `JUnitReportExporter` / `RunnerJSONExporter`） | P2 | PRD §8（增值） |
+| ~~批量并发运行器~~ ✅ 核心 + App UI 已落地（`TRequestCore/Runner/Runner.swift` `feat/runner`；批量运行窗口 `RunnerView.swift` + `AppModel+Runner.swift` `feat/runner-ui`，菜单「运行 → 运行集合…」⇧⌘R / 集合右键「运行集合…」）；仍待做：配置持久化（现在配置草稿只在会话内存） | P1 | PRD §6 · 架构§5（M5） |
+| ~~统计：总数 / 成功数 / 成功率 / 状态码分布 / 平均 / p70 / p95~~ ✅ 已落地（`RunnerStats`；窗口统计条 + 状态码分布胶囊） | P1 | PRD §6 |
+| ~~表格报告 + 阈值配色~~ ✅ 已落地（`RunnerThresholds` / `RunnerCellSeverity`；`RunnerView` 的 `Table` 阈值色点 / 胶囊 + 行详情断言 ✓/✗） | P1 | PRD §6 |
+| ~~Runner 数据驱动（CSV / JSON 数据集）+ JUnit XML 报告导出~~ ✅ Core 已落地（`RunnerDataSource` / `JUnitReportExporter` / `RunnerJSONExporter`）；App 窗口可选 CSV / JSON 文件（≤4 MB）并导出 JUnit XML / JSON | P2 | PRD §8（增值） |
 | license 校验 / 付费边界 | P2 | PRD §4（发版前再切，现阶段不写 paywall） |
 
 ### 3.7 Git
@@ -262,6 +262,7 @@
 - [ ] 发版包：`make-release.sh` 产物装到 `/Applications` 后同样跑一遍
 - [ ] 质量修复批次新增的 UI 行为（同样只看过编译）：请求区「准备告警」小字条、发送前「项目外文件」确认弹窗（默认按钮「取消」）、滚动 / 输入时的高亮与行号刷新、辅助窗口关窗即释放（重开重建）、凭证窗关闭后明文草稿清空
 - [ ] SSE：请求名旁 HTTP / SSE 分段切换、SSE 模式隐藏「请求体」tab 与说明条、响应区 `SSEStreamView`（事件列表 / 自动滚动 / 点选详情 / 复制 data / 停止 / 清空 / 错误条）、工具条与菜单「连接 / 停止 SSE」、真实远端 `text/event-stream` 服务（含 gzip / HTTP/2 / 长连接空闲超时）
+- [ ] 批量运行窗（菜单「运行 → 运行集合…」⇧⌘R / 侧栏集合右键「运行集合…」）：集合 / 环境 / 并发 Stepper / 首错即停 / 数据源 CSV·JSON（文件面板、文件名 + 行数、错误内联、清除）/ 请求勾选清单（全选 / 全不选）/ 运行 → 停止 / 进度条 / 统计条与状态码分布 / `Table` 阈值配色与行选中详情 / 清空结果 / 导出 JUnit XML·JSON（NSSavePanel）/ 关窗重开报告仍在
 
 ---
 
