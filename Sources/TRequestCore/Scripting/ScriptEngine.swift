@@ -50,6 +50,43 @@ enum ScriptExecutionLimit {
     }
 }
 
+/// 脚本执行超时保护的可注入抽象（审计 M4）。
+///
+/// 默认实现 `.system` 包着 `ScriptExecutionLimit`（dlsym 私有符号 `JSContextGroupSetExecutionTimeLimit`）。
+/// 单测可以注入「符号不可用 / arm 失败」的假实现，验证引擎 **fail-closed**（拒绝执行脚本而不是无超时地跑）。
+public struct ScriptTimeoutEnforcer: @unchecked Sendable {
+    /// 当前系统上超时保护是否可用（符号找得到）。
+    public let isAvailable: () -> Bool
+    /// 给这个 context 设执行时间上限（秒）；成功返回 true。
+    public let arm: (JSContext, Double) -> Bool
+    /// 清除执行时间上限（脚本正常结束后必须调）。
+    public let disarm: (JSContext) -> Void
+
+    public init(
+        isAvailable: @escaping () -> Bool,
+        arm: @escaping (JSContext, Double) -> Bool,
+        disarm: @escaping (JSContext) -> Void
+    ) {
+        self.isAvailable = isAvailable
+        self.arm = arm
+        self.disarm = disarm
+    }
+
+    /// 系统实现：走 `JavaScriptCore` 的私有超时符号（与 M3 第一版行为一致）。
+    public static let system = ScriptTimeoutEnforcer(
+        isAvailable: { ScriptExecutionLimit.isAvailable },
+        arm: { context, seconds in ScriptExecutionLimit.arm(for: context, seconds: seconds) },
+        disarm: { context in ScriptExecutionLimit.disarm(for: context) }
+    )
+
+    /// 永远不可用（单测 / 诊断用：验证 fail-closed 分支）。
+    public static let unavailable = ScriptTimeoutEnforcer(
+        isAvailable: { false },
+        arm: { _, _ in false },
+        disarm: { _ in }
+    )
+}
+
 /// JavaScriptCore 脚本引擎（M3 第一版：纯 Core，不接 UI）。
 ///
 /// 安全模型（见 `docs/ARCHITECTURE.md` §3）：
@@ -76,7 +113,8 @@ public enum ScriptEngine {
         environment: [String: String] = [:],
         context: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
-        limits: ScriptLimits = .default
+        limits: ScriptLimits = .default,
+        timeoutEnforcer: ScriptTimeoutEnforcer = .system
     ) -> PreRequestScriptResult {
         runPreRequest(PreRequestScriptInput(
             script: script,
@@ -84,7 +122,8 @@ public enum ScriptEngine {
             environment: environment,
             context: context,
             credentialProvider: credentialProvider,
-            limits: limits
+            limits: limits,
+            timeoutEnforcer: timeoutEnforcer
         ))
     }
 
@@ -97,7 +136,8 @@ public enum ScriptEngine {
             contextVariables: input.context,
             request: input.request,
             response: nil,
-            credentialProvider: input.credentialProvider
+            credentialProvider: input.credentialProvider,
+            timeoutEnforcer: input.timeoutEnforcer
         )
         let (error, durationMs) = session.run()
         let finalRequest = session.request ?? input.request
@@ -123,7 +163,8 @@ public enum ScriptEngine {
         environment: [String: String] = [:],
         context: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
-        limits: ScriptLimits = .default
+        limits: ScriptLimits = .default,
+        timeoutEnforcer: ScriptTimeoutEnforcer = .system
     ) -> PostResponseScriptResult {
         runPostResponse(PostResponseScriptInput(
             script: script,
@@ -131,7 +172,8 @@ public enum ScriptEngine {
             environment: environment,
             context: context,
             credentialProvider: credentialProvider,
-            limits: limits
+            limits: limits,
+            timeoutEnforcer: timeoutEnforcer
         ))
     }
 
@@ -142,10 +184,19 @@ public enum ScriptEngine {
         environment: [String: String] = [:],
         context: [String: String] = [:],
         credentialProvider: (@Sendable (String) -> String?)? = nil,
-        limits: ScriptLimits = .default
+        limits: ScriptLimits = .default,
+        timeoutEnforcer: ScriptTimeoutEnforcer = .system
     ) -> PostResponseScriptResult {
         let snapshot = ScriptResponseSnapshot(response: response, bodyByteLimit: limits.responseBodyByteLimit)
-        return runPostResponse(script: script, response: snapshot, environment: environment, context: context, credentialProvider: credentialProvider, limits: limits)
+        return runPostResponse(
+            script: script,
+            response: snapshot,
+            environment: environment,
+            context: context,
+            credentialProvider: credentialProvider,
+            limits: limits,
+            timeoutEnforcer: timeoutEnforcer
+        )
     }
 
     public static func runPostResponse(_ input: PostResponseScriptInput) -> PostResponseScriptResult {
@@ -157,7 +208,8 @@ public enum ScriptEngine {
             contextVariables: input.context,
             request: nil,
             response: input.response,
-            credentialProvider: input.credentialProvider
+            credentialProvider: input.credentialProvider,
+            timeoutEnforcer: input.timeoutEnforcer
         )
         let (error, durationMs) = session.run()
         return PostResponseScriptResult(
@@ -186,6 +238,7 @@ final class ScriptSession {
     let script: String
     let limits: ScriptLimits
     let credentialProvider: (@Sendable (String) -> String?)?
+    let timeoutEnforcer: ScriptTimeoutEnforcer
     var request: ScriptRequest?
     let response: ScriptResponseSnapshot?
     var environment: [String: String]
@@ -196,6 +249,8 @@ final class ScriptSession {
     var assertions: [AssertionOutcome] = []
 
     private var logsOverflowed = false
+    private var logTotalOverflowed = false
+    private var loggedCharacters = 0
     private var virtualMachine: JSVirtualMachine?
     private var jsContext: JSContext?
     private var evaluator: AssertionEvaluator?
@@ -208,7 +263,8 @@ final class ScriptSession {
         contextVariables: [String: String],
         request: ScriptRequest?,
         response: ScriptResponseSnapshot?,
-        credentialProvider: (@Sendable (String) -> String?)?
+        credentialProvider: (@Sendable (String) -> String?)?,
+        timeoutEnforcer: ScriptTimeoutEnforcer
     ) {
         self.phase = phase
         self.script = script
@@ -218,6 +274,7 @@ final class ScriptSession {
         self.request = request
         self.response = response
         self.credentialProvider = credentialProvider
+        self.timeoutEnforcer = timeoutEnforcer
         if let response {
             self.evaluator = AssertionEvaluator(snapshot: response)
         }
@@ -228,6 +285,34 @@ final class ScriptSession {
         let start = DispatchTime.now().uptimeNanoseconds
         if script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return (nil, 0)
+        }
+
+        // M4：脚本源码长度上限（默认 200_000 字符）——超长脚本直接拒绝执行，不建 JS 上下文。
+        if limits.maxScriptCharacters > 0 {
+            let characterCount = script.unicodeScalars.count
+            if characterCount > limits.maxScriptCharacters {
+                return (
+                    ScriptErrorInfo(
+                        kind: .runtime,
+                        message: "脚本过长（\(characterCount) 字符，上限 \(limits.maxScriptCharacters) 字符），已拒绝执行"
+                    ),
+                    elapsedMilliseconds(since: start)
+                )
+            }
+        }
+
+        // M4：fail-closed —— 需要超时保护但系统拿不到超时符号时**拒绝执行**，
+        // 绝不静默退化成「无超时地跑」（否则 `while(true){}` 会把发送线程永久卡住）。
+        let timeoutSeconds = Double(limits.timeoutMs) / 1000.0
+        if timeoutSeconds > 0, limits.requireTimeoutEnforcement, !timeoutEnforcer.isAvailable() {
+            return (
+                ScriptErrorInfo(
+                    kind: .runtime,
+                    message: "当前系统不支持脚本超时保护（JavaScriptCore 的执行超时接口不可用），已拒绝执行脚本；"
+                        + "如确需在无超时保护下运行，请把 ScriptLimits.requireTimeoutEnforcement 设为 false"
+                ),
+                elapsedMilliseconds(since: start)
+            )
         }
 
         let machine = JSVirtualMachine()
@@ -244,11 +329,19 @@ final class ScriptSession {
             return (installError, elapsedMilliseconds(since: start))
         }
 
-        let timeoutSeconds = Double(limits.timeoutMs) / 1000.0
-        let armed = timeoutSeconds > 0 ? ScriptExecutionLimit.arm(for: context, seconds: timeoutSeconds) : false
+        let armed = timeoutSeconds > 0 ? timeoutEnforcer.arm(context, timeoutSeconds) : false
+        if timeoutSeconds > 0, limits.requireTimeoutEnforcement, !armed {
+            return (
+                ScriptErrorInfo(
+                    kind: .runtime,
+                    message: "无法启用脚本超时保护（设置执行超时上限失败），已拒绝执行脚本"
+                ),
+                elapsedMilliseconds(since: start)
+            )
+        }
         _ = context.evaluateScript(script, withSourceURL: ScriptEngine.userScriptURL)
         if armed {
-            ScriptExecutionLimit.disarm(for: context)
+            timeoutEnforcer.disarm(context)
         }
 
         let error: ScriptErrorInfo?
@@ -425,7 +518,18 @@ final class ScriptSession {
             }
             return
         }
-        logs.append(truncatedLog(text))
+        let entry = truncatedLog(text)
+        // 全部日志字符总和上限（防止大量中等长度日志把内存 / 界面撑爆）。
+        let maxTotal = limits.maxLogTotalCharacters
+        if maxTotal > 0, loggedCharacters + entry.count > maxTotal {
+            if !logTotalOverflowed {
+                logTotalOverflowed = true
+                logs.append("[日志总长度已达上限（\(maxTotal) 字符），后续日志已省略]")
+            }
+            return
+        }
+        loggedCharacters += entry.count
+        logs.append(entry)
     }
 
     private func truncatedLog(_ text: String) -> String {
@@ -778,20 +882,15 @@ final class ScriptSession {
 
     // MARK: - 小工具
 
+    /// 脚本 `request.setHeader` / `request.setHeaders` 与主路径共用的请求头校验（`HTTPHeaderValidation`）：
+    /// 空名、非法 token 字符、CR / LF / 控制字符都拒绝并给出中文原因。
     private static func headerIssue(name: String, value: String) -> String? {
-        guard !name.isEmpty else { return "请求头名称不能为空" }
-        if containsLineBreak(name) {
-            return "请求头名称不能包含换行"
-        }
-        if containsLineBreak(value) {
-            return "请求头值不能包含换行"
-        }
-        return nil
+        HTTPHeaderValidation.issue(name: name, value: value)
     }
 
     /// 按 Unicode 标量判断是否含换行（注意：Swift 里 `"\r\n"` 是单个 Character，不能用 `contains("\r")` / `contains("\n")`）。
     static func containsLineBreak(_ text: String) -> Bool {
-        text.unicodeScalars.contains { $0.value == 0x0A || $0.value == 0x0D }
+        HTTPHeaderValidation.containsLineBreak(text)
     }
 
     static func integerValue(fromJSONText text: String) -> Int? {

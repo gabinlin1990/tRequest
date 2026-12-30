@@ -105,6 +105,8 @@ public enum RequestExecution {
     ///   - credentials: 凭证来源（`{{cred:<id>}}` 与 `request.auth` 注入）。
     ///   - scriptCredentialProvider: 脚本里 `credential(id)` 的回调（可选）。
     ///   - limits: 脚本限额（超时 / 响应体前缀上限 / 日志上限）。
+    ///   - bodyStorageDirectory: 请求体落盘目录（nil = 系统临时目录）。
+    ///   - projectDirectory: 项目根目录；给了时 `preparation.externalFilePaths` 只列项目目录外的 multipart 文件（M3）。
     public static func prepare(
         _ request: APIRequest,
         environment: APIEnvironment? = nil,
@@ -112,7 +114,8 @@ public enum RequestExecution {
         credentials: CredentialProviding? = nil,
         scriptCredentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
-        bodyStorageDirectory: URL? = nil
+        bodyStorageDirectory: URL? = nil,
+        projectDirectory: URL? = nil
     ) throws -> ExecutionPreparation {
         var environmentVariables = environment?.variableContext ?? [:]
         var effectiveContext = context
@@ -172,7 +175,8 @@ public enum RequestExecution {
             workingRequest,
             variables: variables,
             credentials: credentials,
-            bodyStorageDirectory: bodyStorageDirectory
+            bodyStorageDirectory: bodyStorageDirectory,
+            projectDirectory: projectDirectory
         )
         return ExecutionPreparation(
             request: workingRequest,
@@ -300,7 +304,8 @@ public enum RequestExecution {
         redirectPolicy: HTTPRedirectPolicy? = nil,
         uploadProgress: HTTPUploadProgressHandler? = nil,
         progress: HTTPProgressHandler? = nil,
-        bodyStorageDirectory: URL? = nil
+        bodyStorageDirectory: URL? = nil,
+        projectDirectory: URL? = nil
     ) async throws -> ExecutionResult {
         let preparation = try prepare(
             request,
@@ -309,7 +314,8 @@ public enum RequestExecution {
             credentials: credentials,
             scriptCredentialProvider: scriptCredentialProvider,
             limits: limits,
-            bodyStorageDirectory: bodyStorageDirectory
+            bodyStorageDirectory: bodyStorageDirectory,
+            projectDirectory: projectDirectory
         )
         if preparation.isAborted {
             return abortedResult(preparation)

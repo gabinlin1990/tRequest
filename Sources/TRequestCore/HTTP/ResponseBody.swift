@@ -48,6 +48,8 @@ public final class ResponseBody: @unchecked Sendable {
         ResponseBody.prepareCacheDirectory(dir)
         let url = ResponseBody.makeTemporaryFileURL(in: dir)
         try data.write(to: url, options: .atomic)
+        // L3：响应体可能含 token / 隐私数据：文件 0600。
+        SecureFilePermissions.hardenFile(url)
         self.init(fileURL: url, byteCount: data.count, ownsFile: true)
     }
 
@@ -68,7 +70,7 @@ public final class ResponseBody: @unchecked Sendable {
         directory.appendingPathComponent("\(prefix)-\(UUID().uuidString).body")
     }
 
-    /// 确保缓存目录存在 + 清理过期遗留文件（每个目录每进程只扫一次）。
+    /// 确保缓存目录存在（**0700**，L3：响应体 / 请求体缓存只给当前用户读）+ 清理过期遗留文件（每个目录每进程只扫一次）。
     public static func prepareCacheDirectory(_ directory: URL) {
         let path = directory.standardizedFileURL.path
         directoryLock.lock()
@@ -78,10 +80,13 @@ public final class ResponseBody: @unchecked Sendable {
 
         let fm = FileManager.default
         if !alreadyPrepared {
-            try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            SecureFilePermissions.hardenDirectory(directory, createIfNeeded: true)
             sweepStaleFiles(in: directory)
         } else if !fm.fileExists(atPath: path) {
-            try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            SecureFilePermissions.hardenDirectory(directory, createIfNeeded: true)
+        } else {
+            // 目录被别的东西重建回 0755 时也顺手收紧（幂等、廉价）。
+            SecureFilePermissions.hardenDirectory(directory)
         }
     }
 

@@ -14,7 +14,9 @@ let package = Package(
         // 自研更新器（独立仓库 https://github.com/gabinlin1990/AppUpdater，Apache-2.0，零第三方依赖）。
         // 用版本化的 URL 依赖，别人 clone 本仓库后可直接解析编译（版本锁定见 Package.resolved）。
         // 本地同时改 AppUpdater 时可临时 `swift package edit AppUpdater --path ../AppUpdater`（unedit 还原）。
-        .package(url: "https://github.com/gabinlin1990/AppUpdater.git", from: "0.1.0"),
+        // 安全审计 L8：用 exact 钉死 0.1.0（原 from: 允许任意 <1.0.0 的 0.x 被 `swift package update` 自动升上来）；
+        // 升级 AppUpdater 时改这里的 exact 版本并跑 `swift package resolve` 更新 Package.resolved。
+        .package(url: "https://github.com/gabinlin1990/AppUpdater.git", exact: "0.1.0"),
     ],
     targets: [
         .target(

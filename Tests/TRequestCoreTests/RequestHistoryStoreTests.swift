@@ -85,7 +85,8 @@ final class RequestHistoryStoreTests: XCTestCase {
             queryItems: [KeyValueItem(key: "dryRun", value: "1")],
             headers: [
                 KeyValueItem(key: "Content-Type", value: "application/json"),
-                KeyValueItem(key: "X-Token", value: "Bearer {{token}}"),
+                // 非敏感名（值里的占位符原样保留；敏感头另见 HistoryRedactionTests）
+                KeyValueItem(key: "X-Trace", value: "trace-{{trace}}"),
                 KeyValueItem(key: "X-Off", value: "no", enabled: false)
             ],
             body: .raw(text: "{\"name\":\"alice\"}", contentType: "application/json"),

@@ -6,6 +6,9 @@ import Foundation
 /// - 只存**发送那一刻的请求快照** + 结果摘要，用于「载入到编辑器」与「重新发送」；
 /// - **不存完整响应体**：最多存 `previewCharacterLimit`（4096）个字符的文本预览（二进制 / 空响应不存预览）；
 /// - 不存响应头（省空间；历史是调试缓存，不是响应归档）；
+/// - **敏感信息脱敏**（安全审计 M2）：请求快照里的敏感头（`Authorization` / `Cookie` / `X-Api-Key` …）
+///   、`url` / `finalURL` 里敏感 query 参数的值、URL userinfo 密码在**构造时**就替换成占位符
+///   `HistoryRedaction.redactedValue`（`••••`）——文件里不落明文；规则见 `HistoryRedaction`；
 /// - 所有字段容忍缺字段 / 未知字段 / 坏值（手改文件、旧版本文件不崩）。
 public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
     /// 响应预览最多保留的字符数（约 4 KB 文本，按 `Character` 计）。
@@ -57,9 +60,10 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
         self.id = id
         self.timestamp = timestamp
         self.method = method ?? request.method
-        self.url = url ?? request.url
-        self.request = request
-        self.finalURL = finalURL
+        // 脱敏在这里统一做（构造 → 落盘 / 内存里都是脱敏后的值；幂等）。
+        self.url = HistoryRedaction.maskURL(url ?? request.url)
+        self.request = HistoryRedaction.redact(request)
+        self.finalURL = finalURL.map { HistoryRedaction.maskURL($0) }
         self.environmentID = environmentID
         self.environmentName = environmentName
         self.statusCode = statusCode
@@ -107,6 +111,19 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
 }
 
 public extension RequestHistoryEntry {
+    /// 重放 / 载入编辑器用的请求快照：去掉「敏感名 + 值为脱敏占位符」的请求头与 query 参数。
+    ///
+    /// 历史文件里存的是脱敏后的快照（`request`），所以重放**不会**带旧凭据：
+    /// - 需要认证的请求请用「认证」里的凭证引用（`request.auth`）或环境变量重新补齐；
+    /// - `request.url` 里被掩码的 query 参数（`?api_key=••••`）仍然保留占位符，发送前需要手动改回真实值
+    ///   （`RequestPreparer` 会对占位符参数给一条 warning）。
+    var replayRequest: APIRequest {
+        var snapshot = request
+        snapshot.headers = snapshot.headers.filter { !HistoryRedaction.isRedactedPlaceholder(name: $0.key, value: $0.value) }
+        snapshot.queryItems = snapshot.queryItems.filter { !HistoryRedaction.isRedactedPlaceholder(name: $0.key, value: $0.value) }
+        return snapshot
+    }
+
     /// 列表 / 详情里显示的 URL：优先最终 URL（变量已解析），没有就显示请求快照里的原 URL。
     var displayURL: String {
         if let finalURL, !finalURL.isEmpty { return finalURL }

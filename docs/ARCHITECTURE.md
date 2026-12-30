@@ -116,7 +116,7 @@ my-project/
 ## 3. 脚本沙箱（M3 已落地：沙箱 + 断言引擎 + 发送流程接线 + 编辑 UI）
 
 - `JavaScriptCore` 的 `JSContext`，只注入白名单桥接对象：`request`（method/url/headers/query/body 读写，仅前置）、`response`（status/headers/body 前缀/durationMs，仅后置）、`env`（环境变量读写）、`context`（跨请求上下文）、`credential(id)`（宿主注入回调）、`assert.*`、`console.*`。
-- 不暴露文件系统、`fetch`、`NSFileManager`、进程 API；每次运行新建 `JSVirtualMachine` + `JSContext`（用完即弃、跨执行不共享状态），执行超时走系统 `JSContextGroupSetExecutionTimeLimit`（`dlsym` 私有符号，默认 2000 ms；符号缺失时退化为不设超时，`ScriptEngine.supportsExecutionTimeout` 暴露）；日志条数 / 单条长度 / 响应体读取字节都有上限（`ScriptLimits`）。
+- 不暴露文件系统、`fetch`、`NSFileManager`、进程 API；每次运行新建 `JSVirtualMachine` + `JSContext`（用完即弃、跨执行不共享状态），执行超时走系统 `JSContextGroupSetExecutionTimeLimit`（`dlsym` 私有符号，默认 2000 ms；`ScriptEngine.supportsExecutionTimeout` 暴露是否可用）；**fail-closed**：`ScriptLimits.requireTimeoutEnforcement`（默认 true）下符号不可用或设不上超时 → **拒绝执行脚本**（返回 runtime 错误），不再退化成无超时运行（`ScriptTimeoutEnforcer` 可注入，单测覆盖）。上限：脚本源码长度 `maxScriptCharacters`（默认 200_000）、响应体读取字节 `responseBodyByteLimit`（64 KB）、日志条数 `maxLogEntries`（200）/ 单条 `maxLogCharacters`（4000）/ 总长 `maxLogTotalCharacters`（20_000）。脚本 `request.setHeader` / `setHeaders` 与主路径共用 `HTTPHeaderValidation`（token 头名 + 无 CR/LF/控制字符）。
 - 纯 Core 组件：`ScriptEngine`（运行前置 / 后置，`ScriptRequest` ↔ `APIRequest` 往返）、`AssertionModels`（`AssertionRule` / `AssertionOutcome` / `AssertionKind`）、`AssertionEngine`（`AssertionEvaluator` + `AssertionRunner`）、`JSONPath`、`RequestExecution`（发送流程编排，见下）。
 
 **请求模型**（`APIRequest`，随 `collections/<id>.json` 进 Git）：`preRequestScript: String` / `postResponseScript: String`（空串默认）、`assertions: [AssertionRule]`（空数组默认）。解码容忍缺字段 / 类型不对 / 未知字段，`assertions` 逐条容错（坏条目跳过、未知 type 保留 `.unknown`）；为空时不写进 JSON，旧项目文件不变；`schemaVersion` 不变。
@@ -145,6 +145,7 @@ my-project/
 
 - `URLSession` + 自定义 `URLSessionDelegate`（证书校验、客户端证书、重定向策略），`URLSessionConfiguration` 承担超时与代理；**下载**用 `URLSessionDataDelegate` 流式把响应体写到落盘文件（`<项目>/.trequest/cache/response-<uuid>.body`，无项目时系统临时目录 `tRequest-response-cache/`），进度经节流回调（`HTTPDownloadProgress`）推到 `AppModel.downloadProgress`，取消即 `task.cancel()` 并删除写了一半的临时文件；**上传**流式（`uploadTask(fromFile:)` / multipart 文件分片落盘拼装）尚未做，见 `docs/MEMORY.md` §6.1 P0-E。
 - 请求体编码器各自独立可测：raw(JSON/XML/text)、`application/x-www-form-urlencoded`、`multipart/form-data`、binary（当前仍整块在内存编码，上传流式待做）。
+- **发送前的安全校验**（审计 M1 / L1 / L2 / M3，见 §12）：`RequestPreparer` 解析后统一过 `HTTPHeaderValidation`（非法头跳过 + `RequestPreparation.warnings`）；URL 只允许 `http` / `https`（`HTTPURLPolicy`，其余抛 `HTTPClientError.unsupportedScheme`）；`HTTPRedirectSecurity` 在重定向时对非 http(s) 目标不跟随、跨 origin 剥离 `Authorization` / `Proxy-Authorization` / `Cookie`（同源把 URLSession 清掉的凭据头补回）；multipart 的 `Content-Type` / 字段名 / 文件名净化，文件路径为空 / 含 NUL / 是目录报 `BodyEncoderError.invalidFilePath`；`RequestPreparation.externalFilePaths` 列出项目目录外的文件片段（带规范化路径、大小与字段名，只报告不阻止）。
 - 响应体不常驻内存：`HTTPResponse` 只持 `ResponseBody`（文件 URL + 字节数，`deinit` 删临时文件）；按需读 API `readPrefix` / `read(range:)` / `readRange`；分类读前 4 KB、文本片段读 `limit × 4` 字节前缀、历史预览读前 4 KB、「另存为…」直接 `copyItem` 拷文件、图片预览 `CGImageSourceCreateWithURL` 从文件下采样；新响应替换旧响应时旧文件随 `ResponseBody` 释放删除，缓存目录首次使用扫掉 24 小时以上遗留文件。
 - **SSE** 归这一层顺带做：`URLSession` 的 `AsyncBytes` 逐行解析 `text/event-stream`，界面增量展示事件、可取消。
 - **其他协议**（各自独立模块，不污染 REST 的 `HTTPClient`）：GraphQL 复用 HTTP 层，只是请求体/响应体结构化（`GraphQL/`）；WebSocket 走 `URLSessionWebSocketTask`（`WebSocket/`，后期）；gRPC 走 HTTP/2（后期，需评估零第三方依赖下自研 HTTP/2 帧的成本，必要时发版前单独评审是否引入依赖）。
@@ -223,6 +224,8 @@ my-project/
 - `environmentID` / `environmentName`、`statusCode`、`durationMs`、`byteCount`、`errorMessage`；
 - `responsePreview`（响应文本预览，最多 **4096** 字符）+ `responseContentType`。
 
+**脱敏（审计 M2，见 §12）**：请求快照里敏感请求头（`Authorization` / `Proxy-Authorization` / `Cookie` / `X-Api-Key` 等，敏感名按「非字母数字切段、任意段命中敏感词表」判定）的值、`url` / `finalURL` 里敏感 query 参数的值、URL userinfo 密码，在**构造条目时**就替换成 `••••`（`HistoryRedaction`）；`RequestHistoryStore.load()` / `save()` 也各过一遍（旧明文历史读出即脱敏、再写盘即清掉磁盘明文）。**重放语义**：`.trequest/history/history.json` 里没有凭据可带 —— `RequestHistoryEntry.replayRequest` 去掉脱敏占位符头 / query 项（重放不带旧 Authorization，由凭证引用 / 环境变量补）；`RequestPreparer` 也会跳过值为 `••••` 的敏感头并记 warning。请求体、响应预览（只是响应体文本、不含响应头）不脱敏。历史目录 0700、`history.json` 0600。
+
 **不存完整响应体，也不存响应头**：`responsePreview` 由 `RequestHistoryPreview.make` 从落盘文件生成——只读前 4 KB（`previewByteLimit`）；空 body / 二进制（NUL / 控制字符）/ 非法 UTF-8 一律 nil，文本在 4 KB 前缀上解码再按 `Character` 截断到 4096 字符（大响应体不会被整段读进内存）。
 
 **上限与文件大小**：`RequestHistoryStore` 默认最多保留最近 **200** 条（`defaultLimit`），`append` / `save` 超出丢最旧。因为每条只有请求快照 + ≤ 4 KB 预览 + 元数据，文件大小有上界（一般几百 KB 量级），不会随响应体大小或使用时长无限增长。
@@ -250,3 +253,26 @@ my-project/
 切换类型不清空其它类型的缓冲（切回去内容还在）；所有草稿字段改动走 `RequestEditorView` 的 `onChange` → `scheduleAutosave()`。载入已有请求时 `loadDraftFromSelection` 用 `BodyEditorSupport.kind(for:)` 判定类型（raw 按 Content-Type 是否含 `json` 分到 JSON / 文本，文本类型保留原 Content-Type）并把数据填进对应缓冲。
 
 纯逻辑在 `TRequestApp/BodyEditorSupport.swift`（`DraftBodyKind`、`DraftMultipartPart`、`BodyEditorSupport`：类型映射 / 二进制读文件 / 字节数格式化 / multipart 行内联提示）；界面在 `TRequestApp/BodyEditorViews.swift`（`MultipartBodyEditor`：行编辑 + `NSOpenPanel` 选文件；`BinaryBodyEditor`：选文件 / 更换 / 清除 / 文件名与大小显示）与 `RequestEditorView.swift`（类型分段选择器 + JSON 工具条 / 文本 Content-Type 输入框）。单测在 `Tests/TRequestAppTests/BodyEditorAppModelTests.swift`。
+
+
+## 12. 安全基线（2026-12-30 安全审计加固）
+
+本机开发者自用 + 可能导入他人共享的项目 / cURL 的威胁模型下的加固约定（逐条实现位置与测试见 CHANGELOG「安全加固」与 `docs/SECURITY.md`）：
+
+| 面 | 约定 | 实现 |
+|---|---|---|
+| 请求头 | 头名必须是 RFC 7230 token；头值禁 CR / LF / 控制字符。解析后统一校验（手写头、环境变量 / 脚本 `env.set` / `{{cred}}` 展开、认证注入、编码器 `Content-Type`），非法**跳过**并记 `RequestPreparation.warnings`；脚本 `setHeader` 直接报错；cURL `-H` 记 warning 忽略 | `HTTPHeaderValidation`、`RequestPreparer`、`ScriptEngine`、`CurlParser` |
+| URL 协议 | 只允许 `http` / `https`（`HTTPURLPolicy.allowedSchemes`；以后加 ws / wss 只改这一处）。准备阶段、`HTTPClient.send`、重定向三处都校验；cURL 导入给 warning | `RequestPreparer`、`HTTPClient`、`HTTPRedirectSecurity`、`CurlParser` |
+| 重定向 | 非 http(s) 目标不跟随（3xx 原样交回）；跨 origin（host / 端口 / 协议变了，含 https→http 降级）剥离 `Authorization` / `Proxy-Authorization` / `Cookie`；同源保留（URLSession 会清掉凭据头，由初始请求补回） | `HTTPRedirectSecurity` |
+| 历史 | 敏感头值 / 敏感 query 值 / userinfo 密码 → `••••`（构造 + load + save 三处幂等）；请求体与响应预览不脱敏；重放用 `replayRequest`（去掉占位符头 / query），`RequestPreparer` 兜底跳过 `••••` 并 warning | `HistoryRedaction`、`RequestHistoryEntry`、`RequestHistoryStore` |
+| 本地文件权限 | `.trequest/` 目录 0700、其下文件 0600（含 `state.json`、`history/history.json`、`cache/` 响应体与请求体）；旧权限在 `loadProject` / 历史读写时顺手修正（`hardenTree` 不跟随符号链接）；`$TMPDIR` 的响应 / 请求体缓存目录 0700、文件 0600；Git 跟踪文件保持默认 umask | `SecureFilePermissions`、`ProjectStore`、`RequestHistoryStore`、`ResponseBody`、`BodyEncoder`、`HTTPClient` |
+| multipart | `Content-Type` / 字段名 / 文件名净化（截到第一个 CR/LF、去掉控制字符、引号与反斜杠转义）；路径为空 / 含 NUL / 是目录报 `invalidFilePath`；项目外文件（含 `../`、软链外指）列进 `RequestPreparation.externalFilePaths`（路径规范化 + 字节数 + 字段名），**只报告不阻止**，发送前确认由 App 侧做；cURL `-F @绝对路径/..` 给 warning | `BodyEncoder`、`RequestPreparer`、`CurlParser` |
+| 脚本沙箱 | 超时保护不可用 / 设不上 → **拒绝执行**（fail-closed，`ScriptLimits.requireTimeoutEnforcement` 默认 true）；源码长度 200 KB 上限；日志条数 / 单条 / 总长上限；无堆内存上限（JSC 无公开 API，接受；中期走 XPC / 子进程隔离） | `ScriptEngine`、`ScriptLimits`、`ScriptTimeoutEnforcer` |
+| 依赖 | AppUpdater 用 `exact: "0.1.0"` 钉死 + `Package.resolved`；升级须人工改 exact 版本并 resolve | `Package.swift` |
+| 仓库卫生 | 仓库根 `.gitignore` 含 `.trequest/` | `.gitignore` |
+
+**已知接受 / 待产品决策**（审计里的 L4 / L5 / L6 与其它取舍）：
+- **L4** 凭证仓库主密钥读出后常驻进程内存（`KeychainMasterKeyProvider.cachedKey`，不 zeroize）、`AfterFirstUnlockThisDeviceOnly`：本机单用户工具，接受；加固方向是锁屏 / 空闲清缓存或改 `WhenUnlockedThisDeviceOnly`。
+- **L5** 响应体落盘无大小上限（磁盘 DoS）：待加可配置上限（默认如 512 MB，超限取消并报错）。
+- **L6** cURL `-u user:pass` 转成明文 `Authorization: Basic` 头写进项目 JSON：模型里没有存凭证真值的位置，解析器与「复制为 cURL」都有中文警告；待产品决策（导入时提供「改为新建凭证引用」快捷动作）。
+- ATS 全局放开（`NSAllowsArbitraryLoads`，API 调试工具必需）、发布签名不公证、`URLSession` 会话内自动 cookie（待确认是否期望工具语义）、`URLSession` 自身在跨域重定向时也会剥 Authorization（我们另有应用层兜底）。

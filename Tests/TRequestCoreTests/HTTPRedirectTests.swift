@@ -150,4 +150,221 @@ final class HTTPRedirectTests: XCTestCase {
         XCTAssertEqual(response.finalURL?.path, "/final")
         XCTAssertEqual(created.requests.map(\.path), ["/start", "/final"])
     }
+
+    // MARK: - L2：重定向安全（纯逻辑）
+
+    private func makeRedirectRequest(url: String, headers: [String: String]) -> URLRequest {
+        var request = URLRequest(url: URL(string: url)!)
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return request
+    }
+
+    func testRedirectOriginNormalizesDefaultPortsAndCase() {
+        XCTAssertEqual(
+            HTTPRedirectSecurity.Origin(url: URL(string: "http://Example.COM:80/a")),
+            HTTPRedirectSecurity.Origin(url: URL(string: "http://example.com/b"))
+        )
+        XCTAssertEqual(
+            HTTPRedirectSecurity.Origin(url: URL(string: "https://example.com/a")),
+            HTTPRedirectSecurity.Origin(url: URL(string: "https://example.com:443/a"))
+        )
+        XCTAssertNotEqual(
+            HTTPRedirectSecurity.Origin(url: URL(string: "https://example.com/a")),
+            HTTPRedirectSecurity.Origin(url: URL(string: "http://example.com/a")),
+            "https → http 降级算跨 origin"
+        )
+        XCTAssertNotEqual(
+            HTTPRedirectSecurity.Origin(url: URL(string: "http://example.com:8080/a")),
+            HTTPRedirectSecurity.Origin(url: URL(string: "http://example.com/a")),
+            "端口不同算跨 origin"
+        )
+        XCTAssertNil(HTTPRedirectSecurity.Origin(url: nil))
+    }
+
+    func testSameOriginRedirectKeepsCredentials() {
+        let origin = HTTPRedirectSecurity.Origin(url: URL(string: "https://api.test:8443/start"))
+        let request = makeRedirectRequest(
+            url: "https://api.test:8443/next",
+            headers: ["Authorization": "Bearer t", "Cookie": "sid=1", "Proxy-Authorization": "Basic p", "X-Trace": "x"]
+        )
+        let result = HTTPRedirectSecurity.sanitizedRedirect(request, from: origin)
+        XCTAssertEqual(result?.value(forHTTPHeaderField: "Authorization"), "Bearer t")
+        XCTAssertEqual(result?.value(forHTTPHeaderField: "Cookie"), "sid=1")
+        XCTAssertEqual(result?.value(forHTTPHeaderField: "Proxy-Authorization"), "Basic p")
+        XCTAssertEqual(result?.value(forHTTPHeaderField: "X-Trace"), "x")
+    }
+
+    func testSameOriginRedirectRestoresCredentialHeadersDroppedByURLSession() {
+        let origin = HTTPRedirectSecurity.Origin(url: URL(string: "https://api.test/start"))
+        // URLSession 会给出去掉 Authorization 的重定向请求；同源时应按初始请求补回
+        let stripped = makeRedirectRequest(url: "https://api.test/next", headers: ["X-Trace": "x"])
+        let restored = HTTPRedirectSecurity.sanitizedRedirect(
+            stripped,
+            from: origin,
+            originalCredentialHeaders: ["Authorization": "Bearer t"]
+        )
+        XCTAssertEqual(restored?.value(forHTTPHeaderField: "Authorization"), "Bearer t")
+        XCTAssertEqual(restored?.value(forHTTPHeaderField: "X-Trace"), "x")
+
+        // 跨 origin 时绝不补回
+        let cross = makeRedirectRequest(url: "https://evil.test/next", headers: ["X-Trace": "x"])
+        let strippedCross = HTTPRedirectSecurity.sanitizedRedirect(
+            cross,
+            from: origin,
+            originalCredentialHeaders: ["Authorization": "Bearer t"]
+        )
+        XCTAssertNil(strippedCross?.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(strippedCross?.value(forHTTPHeaderField: "X-Trace"), "x")
+    }
+
+    func testCrossOriginRedirectStripsCredentials() {
+        let origin = HTTPRedirectSecurity.Origin(url: URL(string: "https://api.test/start"))
+        for target in [
+            "https://evil.test/next",             // 换 host
+            "https://api.test:8443/next",         // 换端口
+            "http://api.test/next",               // https 降级成 http
+            "http://evil.test/next"
+        ] {
+            let request = makeRedirectRequest(
+                url: target,
+                headers: ["Authorization": "Bearer t", "Cookie": "sid=1", "Proxy-Authorization": "Basic p", "X-Trace": "x"]
+            )
+            guard let result = HTTPRedirectSecurity.sanitizedRedirect(request, from: origin) else {
+                XCTFail("http/https 重定向应继续跟随：\(target)")
+                continue
+            }
+            XCTAssertNil(result.value(forHTTPHeaderField: "Authorization"), "跨 origin 剥离 Authorization：\(target)")
+            XCTAssertNil(result.value(forHTTPHeaderField: "Cookie"), "跨 origin 剥离 Cookie：\(target)")
+            XCTAssertNil(result.value(forHTTPHeaderField: "Proxy-Authorization"), "跨 origin 剥离 Proxy-Authorization：\(target)")
+            XCTAssertEqual(result.value(forHTTPHeaderField: "X-Trace"), "x", "非凭据头保留：\(target)")
+        }
+    }
+
+    func testRedirectToNonHTTPSchemeIsNotFollowed() {
+        let origin = HTTPRedirectSecurity.Origin(url: URL(string: "https://api.test/start"))
+        let request = makeRedirectRequest(url: "file:///etc/passwd", headers: ["Authorization": "Bearer t"])
+        XCTAssertNil(HTTPRedirectSecurity.sanitizedRedirect(request, from: origin), "file:// 重定向一律不跟随")
+        XCTAssertNil(HTTPRedirectSecurity.sanitizedRedirect(makeRedirectRequest(url: "ftp://api.test/x", headers: [:]), from: origin))
+        XCTAssertNil(HTTPRedirectSecurity.sanitizedRedirect(makeRedirectRequest(url: "gopher://api.test/x", headers: [:]), from: origin))
+    }
+
+    func testMissingInitialOriginStripsCredentialsConservatively() {
+        let request = makeRedirectRequest(url: "https://api.test/next", headers: ["Authorization": "Bearer t", "X-Trace": "x"])
+        let result = HTTPRedirectSecurity.sanitizedRedirect(request, from: nil)
+        XCTAssertNil(result?.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(result?.value(forHTTPHeaderField: "X-Trace"), "x")
+    }
+
+    // MARK: - L2：重定向安全（真实 socket）
+
+    func testSameOriginRedirectKeepsAuthorizationHeader() async throws {
+        let scratch = makeScratchDirectory("same-origin-auth")
+        let server = try makeRelativeRedirectServer()
+        server.start()
+        defer { server.stop() }
+
+        let request = APIRequest(
+            method: .get,
+            url: server.baseURL + "/start",
+            headers: [
+                KeyValueItem(key: "Authorization", value: "Bearer same-origin-token"),
+                KeyValueItem(key: "Cookie", value: "sid=abc"),
+                KeyValueItem(key: "X-Trace", value: "t-1")
+            ]
+        )
+        let response = try await makeClient(storageDirectory: scratch).send(request, timeout: 10, redirectPolicy: HTTPRedirectPolicy.follow)
+
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(server.requests.map(\.path), ["/start", "/final"])
+        for seen in server.requests {
+            XCTAssertEqual(seen.headers["authorization"], "Bearer same-origin-token", "同源重定向保留 Authorization（\(seen.path)）")
+            XCTAssertEqual(seen.headers["cookie"], "sid=abc")
+            XCTAssertEqual(seen.headers["x-trace"], "t-1")
+        }
+    }
+
+    func testCrossOriginRedirectStripsAuthorizationAndCookieOverRealSockets() async throws {
+        let scratch = makeScratchDirectory("cross-origin-auth")
+        let target = try LocalHTTPTestServer { request in
+            LocalHTTPTestServer.Response(status: 200, headers: ["Content-Type": "text/plain"], body: Data("second".utf8))
+        }
+        target.start()
+        defer { target.stop() }
+
+        let targetBase = target.baseURL
+        let source = try LocalHTTPTestServer { request in
+            switch request.path {
+            case "/start":
+                return LocalHTTPTestServer.Response(
+                    status: 302,
+                    headers: ["Location": targetBase + "/final", "Content-Type": "text/plain"],
+                    body: Data("moved".utf8)
+                )
+            default:
+                return LocalHTTPTestServer.Response(status: 404, body: Data())
+            }
+        }
+        source.start()
+        defer { source.stop() }
+
+        let request = APIRequest(
+            method: .get,
+            url: source.baseURL + "/start",
+            headers: [
+                KeyValueItem(key: "Authorization", value: "Bearer cross-origin-token"),
+                KeyValueItem(key: "Cookie", value: "sid=secret"),
+                KeyValueItem(key: "Proxy-Authorization", value: "Basic cHJveHk="),
+                KeyValueItem(key: "X-Trace", value: "t-1")
+            ]
+        )
+        let response = try await makeClient(storageDirectory: scratch).send(request, timeout: 10, redirectPolicy: HTTPRedirectPolicy.follow)
+
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(response.bodyText, "second")
+        XCTAssertEqual(source.requests.map(\.path), ["/start"])
+        XCTAssertEqual(target.requests.map(\.path), ["/final"])
+        let first = try XCTUnwrap(source.requests.first)
+        XCTAssertEqual(first.headers["authorization"], "Bearer cross-origin-token", "初始请求照常带凭据")
+        XCTAssertEqual(first.headers["cookie"], "sid=secret")
+        let redirected = try XCTUnwrap(target.requests.first)
+        XCTAssertNil(redirected.headers["authorization"], "跨 origin 重定向不能把 Authorization 带到新 host/端口")
+        XCTAssertNil(redirected.headers["cookie"], "跨 origin 重定向不能把 Cookie 带过去")
+        XCTAssertNil(redirected.headers["proxy-authorization"])
+        XCTAssertEqual(redirected.headers["x-trace"], "t-1", "非凭据头保留")
+    }
+
+    func testRedirectToFileSchemeIsNotFollowed() async throws {
+        let scratch = makeScratchDirectory("file-redirect")
+        let server = try LocalHTTPTestServer { request in
+            switch request.path {
+            case "/start":
+                return LocalHTTPTestServer.Response(
+                    status: 302,
+                    headers: ["Location": "file:///etc/passwd"],
+                    body: Data("nope".utf8)
+                )
+            default:
+                return LocalHTTPTestServer.Response(status: 404, body: Data())
+            }
+        }
+        server.start()
+        defer { server.stop() }
+
+        do {
+            let response = try await makeClient(storageDirectory: scratch).send(
+                APIRequest(method: .get, url: server.baseURL + "/start"),
+                timeout: 10,
+                redirectPolicy: HTTPRedirectPolicy.follow
+            )
+            // 我们的委托对 file:// 返回 nil（不跟随）→ 3xx 原样返回
+            XCTAssertEqual(response.statusCode, 302, "file:// 重定向不跟随，3xx 原样返回")
+            XCTAssertNotEqual(response.bodyText, "root:", "绝不能把 /etc/passwd 读进响应体")
+        } catch {
+            // 某些系统版本 URLSession 在网络层就直接拒绝跟随 file://（NSURLError -1102 等）——同样没有读到文件
+            XCTAssertFalse(error.localizedDescription.contains("root:"))
+        }
+        XCTAssertEqual(server.requests.map(\.path), ["/start"], "只请求了原地址，没有真的发出第二个请求")
+    }
 }

@@ -5,6 +5,8 @@ public enum BodyEncoderError: Error, LocalizedError, CustomStringConvertible {
     case fileNotFound(String)
     case fileUnreadable(String, String)
     case invalidBase64
+    /// multipart 文件路径本身不合法（为空 / 含 NUL / 指向目录）。`reason` 是中文原因。
+    case invalidFilePath(String, String)
     /// 请求体临时文件写失败（磁盘满 / 没权限 / 目录不可写）。
     case outputWriteFailed(String, String)
 
@@ -18,6 +20,8 @@ public enum BodyEncoderError: Error, LocalizedError, CustomStringConvertible {
             return "multipart 文件读取失败：\(path)（\(detail)）"
         case .invalidBase64:
             return "binary 请求体的 base64 内容无法解码"
+        case .invalidFilePath(let path, let reason):
+            return "multipart 文件路径无效：\(path)（\(reason)）"
         case .outputWriteFailed(let path, let detail):
             return "请求体临时文件写入失败：\(path)（\(detail)）"
         }
@@ -247,6 +251,8 @@ public enum BodyEncoder {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw BodyEncoderError.outputWriteFailed(url.path, "无法创建请求体临时文件")
         }
+        // 请求体里可能有上传的文件内容 / 大文本：落盘即收紧到 0600（只给当前用户读）。
+        SecureFilePermissions.hardenFile(url)
         do {
             let handle: FileHandle
             do {
@@ -302,14 +308,11 @@ public enum BodyEncoder {
             case .file(let name, let path, let contentType):
                 let resolvedName = escapeHeaderValue(resolver.resolve(name))
                 let resolvedPath = resolver.resolve(path)
-                let fileURL = URL(fileURLWithPath: resolvedPath)
-                guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                    throw BodyEncoderError.fileNotFound(resolvedPath)
-                }
-                let resolvedContentType = contentType?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let effectiveContentType = (resolvedContentType?.isEmpty == false)
-                    ? resolvedContentType!
-                    : (defaultContentType(forExtension: fileURL.pathExtension) ?? "application/octet-stream")
+                // M3：路径为空 / 含 NUL / 指向目录 → 清晰报错（不是 fileNotFound）。
+                let fileURL = try validatedFileURL(resolvedPath: resolvedPath)
+                // L1：Content-Type 也净化（只保留第一个 CR/LF 之前、去掉控制字符），防 multipart 体内注入伪造分片头。
+                let effectiveContentType = sanitizeContentTypeHeader(contentType)
+                    ?? (defaultContentType(forExtension: fileURL.pathExtension) ?? "application/octet-stream")
                 try sink.write(Data("--\(boundary)\(crlf)".utf8))
                 try sink.write(Data("Content-Disposition: form-data; name=\"\(resolvedName)\"; filename=\"\(escapeHeaderValue(fileURL.lastPathComponent))\"\(crlf)".utf8))
                 try sink.write(Data("Content-Type: \(effectiveContentType)\(crlf)\(crlf)".utf8))
@@ -334,13 +337,85 @@ public enum BodyEncoder {
         }
     }
 
-    /// 头部参数里的引号要转义，避免破坏 multipart 结构。
+    /// 头部参数（字段名 / 文件名）净化：引号与反斜杠转义，CR / LF / NUL / 其它控制字符直接去掉，避免破坏 multipart 结构。
     static func escapeHeaderValue(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\r", with: "")
-            .replacingOccurrences(of: "\n", with: "")
+        var out = ""
+        out.reserveCapacity(value.count)
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x5C: out += "\\\\"
+            case 0x22: out += "\\\""
+            case 0x00..<0x20, 0x7F: continue
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    /// multipart `Content-Type` 头值净化（L1）：只保留第一个 CR / LF 之前的内容、去掉其它控制字符并 trim；
+    /// 结果为空返回 nil（调用方回退默认类型）。策略是「替换成安全值」而不是报错——与 name / filename 的净化一致。
+    static func sanitizeContentTypeHeader(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var scalars = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            if scalar.value == 0x0A || scalar.value == 0x0D { break }
+            if scalar.value < 0x20 || scalar.value == 0x7F { continue }
+            scalars.append(scalar)
+        }
+        let cleaned = String(scalars).trimmingCharacters(in: .whitespaces)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    /// 校验 multipart 文件路径：空串 / 含 NUL → `invalidFilePath`；目录 → `invalidFilePath`；不存在 → `fileNotFound`。
+    static func validatedFileURL(resolvedPath: String) throws -> URL {
+        if resolvedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw BodyEncoderError.invalidFilePath(resolvedPath, "路径为空")
+        }
+        if resolvedPath.unicodeScalars.contains(where: { $0.value == 0x00 }) {
+            throw BodyEncoderError.invalidFilePath(HTTPHeaderValidation.safeDisplay(resolvedPath), "路径包含空字节（NUL）")
+        }
+        let fileURL = URL(fileURLWithPath: resolvedPath)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory) else {
+            throw BodyEncoderError.fileNotFound(resolvedPath)
+        }
+        if isDirectory.boolValue {
+            throw BodyEncoderError.invalidFilePath(resolvedPath, "路径指向目录，multipart 文件片段只能是普通文件")
+        }
+        return fileURL
+    }
+
+    // MARK: - multipart 文件引用（M3：项目目录外文件提示用）
+
+    /// multipart 文件分片的引用信息：解析后的字段名、规范化后的真实路径、文件大小。
+    struct MultipartFileReference: Equatable, Sendable {
+        let fieldName: String
+        let resolvedURL: URL
+        let byteCount: Int?
+    }
+
+    /// 列出 multipart 里所有文件分片（变量已解析、路径已 `standardizedFileURL` + `resolvingSymlinksInPath`）。
+    /// 空路径 / 含 NUL 的条目跳过（编码时由 `validatedFileURL` 报错），不在这里抛。
+    static func multipartFileReferences(parts: [MultipartPart], resolver: VariableResolver) -> [MultipartFileReference] {
+        var references: [MultipartFileReference] = []
+        for part in parts {
+            guard case .file(let name, let path, _) = part else { continue }
+            let resolvedPath = resolver.resolve(path)
+            guard !resolvedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            guard !resolvedPath.unicodeScalars.contains(where: { $0.value == 0x00 }) else { continue }
+            let url = URL(fileURLWithPath: resolvedPath).standardizedFileURL.resolvingSymlinksInPath()
+            var byteCount: Int?
+            if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+               (attributes[.type] as? FileAttributeType) == .typeRegular {
+                byteCount = (attributes[.size] as? NSNumber)?.intValue
+            }
+            references.append(MultipartFileReference(
+                fieldName: resolver.resolve(name),
+                resolvedURL: url,
+                byteCount: byteCount
+            ))
+        }
+        return references
     }
 
     // MARK: - binary base64（流式解码）
@@ -355,6 +430,7 @@ public enum BodyEncoder {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw BodyEncoderError.outputWriteFailed(url.path, "无法创建请求体临时文件")
         }
+        SecureFilePermissions.hardenFile(url)
         do {
             let handle: FileHandle
             do {
@@ -453,6 +529,7 @@ public enum BodyEncoder {
         let url = RequestBodyFile.makeTemporaryFileURL(in: directory)
         do {
             try data.write(to: url)
+            SecureFilePermissions.hardenFile(url)
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw BodyEncoderError.outputWriteFailed(url.path, error.localizedDescription)
