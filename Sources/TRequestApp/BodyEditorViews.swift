@@ -161,9 +161,16 @@ struct BinaryBodyEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             if model.draftBinaryBase64.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(L10n.t("还没有选择文件。", "No file selected yet."))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    if let ref = model.draftBinaryFileRef {
+                        Text(L10n.t("二进制请求体引用文件不可用（缺失或校验失败）：\(ref.kindName) · \(BodyEditorSupport.formatByteCount(model.draftBinaryByteCount))。原引用已保留，重新选择文件后会替换它。", "The referenced binary body file is unavailable (missing or failed verification): \(ref.kindName) · \(BodyEditorSupport.formatByteCount(model.draftBinaryByteCount)). The reference is kept; choosing a file replaces it."))
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(L10n.t("还没有选择文件。", "No file selected yet."))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                     Button {
                         model.chooseBinaryFile()
                     } label: {
@@ -212,7 +219,7 @@ struct BinaryBodyEditor: View {
                 .font(.caption)
             }
 
-            Text(L10n.t("文件内容读成 base64 存进项目的请求 JSON（上限 \(BodyEditorSupport.formatByteCount(AppModel.binaryFileSizeLimit))），所以请求文件会变大；大文件更适合用 multipart 文件分片（发送时才读盘，不进项目 JSON）。Content-Type 固定为 \(RequestBody.binaryContentType)。", "The file is read as base64 into the request JSON (limit \(BodyEditorSupport.formatByteCount(AppModel.binaryFileSizeLimit))), so the request file grows. For large files a multipart file part is a better fit (read from disk at send time, never stored in the project JSON). Content-Type is fixed to \(RequestBody.binaryContentType)."))
+            Text(L10n.t("文件上限 \(BodyEditorSupport.formatByteCount(AppModel.binaryFileSizeLimit))：小文件（< 16 KB）内联 base64 存进请求 JSON；大文件保存到项目 .trequest/files/ 只留引用（不进 Git）。Content-Type 固定为 \(RequestBody.binaryContentType)。", "Limit \(BodyEditorSupport.formatByteCount(AppModel.binaryFileSizeLimit)): small files (< 16 KB) are stored as base64 in the request JSON; larger ones are saved under .trequest/files/ with a reference (not in Git). Content-Type is fixed to \(RequestBody.binaryContentType)."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

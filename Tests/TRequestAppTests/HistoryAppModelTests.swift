@@ -493,4 +493,59 @@ final class HistoryAppModelTests: XCTestCase {
         XCTAssertNil(binary.text)
         XCTAssertTrue(binary.kindLabel.contains("binary"))
     }
+
+    // MARK: - 历史快照瘦身：重放拦截 / 载入预览
+
+    func testReplayIsBlockedWhenBodySnapshotIsTruncated() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let bigBody = String(repeating: "x", count: 20_000)
+        let request = APIRequest(name: "大请求", method: .post, url: "https://api.test/big",
+                                 body: .raw(text: bigBody, contentType: "text/plain"))
+        let entry = RequestHistoryEntry(request: request, statusCode: 200)
+        XCTAssertTrue(entry.isRequestBodyTruncated)
+        XCTAssertTrue(model.appendHistory(entry))
+
+        HistoryStubURLProtocol.reset(.init(statusCode: 200, body: Data("ok".utf8)))
+        XCTAssertFalse(model.replayHistoryEntry(id: entry.id), "截断的请求体不允许直接重放（不悄悄发预览）")
+        XCTAssertTrue(HistoryStubURLProtocol.requests.isEmpty, "不应发出任何请求")
+        XCTAssertTrue(model.message?.contains("无法直接重发") ?? false, "message: \(model.message ?? "nil")")
+
+        // history.json 小、不含完整 body
+        let text = try String(contentsOf: historyFile(root), encoding: .utf8)
+        XCTAssertFalse(text.contains(String(repeating: "x", count: 5000)))
+
+        // 载入到编辑器仍可用：只带 4 KB 预览，并提示快照不完整
+        let newID = try XCTUnwrap(model.loadHistoryEntryIntoEditor(id: entry.id))
+        XCTAssertNotNil(newID)
+        XCTAssertEqual(model.draftBodyKind, .text)
+        XCTAssertEqual(model.draftBodyText.utf8.count, 4096)
+        XCTAssertTrue(model.message?.contains("请求体快照不完整") ?? false, "message: \(model.message ?? "nil")")
+    }
+
+    func testBinaryHistoryEntryStripsBase64AndReplayIsBlocked() throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let data = Data((0..<6000).map { UInt8(($0 &* 7 &+ 3) & 0xFF) })
+        let request = APIRequest(name: "二进制请求", method: .post, url: "https://api.test/bin",
+                                 body: .binary(data: data))
+        let entry = RequestHistoryEntry(request: request, statusCode: 200)
+        XCTAssertTrue(entry.isRequestBodyTruncated)
+        XCTAssertEqual(entry.requestBodyInfo?.binaryStripped, true)
+        XCTAssertTrue(model.appendHistory(entry))
+
+        let text = try String(contentsOf: historyFile(root), encoding: .utf8)
+        XCTAssertFalse(text.contains(String(data.base64EncodedString().prefix(32))), "history.json 不含 base64 数据")
+
+        let reopened = makeModel(root)
+        let loaded = try XCTUnwrap(reopened.historyEntries.first)
+        XCTAssertTrue(loaded.isRequestBodyTruncated)
+        XCTAssertEqual(loaded.requestBodyInfo?.bodyByteCount, data.count)
+        XCTAssertEqual(loaded.requestBodyInfo?.binarySHA256, BinaryBodyStorage.sha256Hex(data))
+
+        HistoryStubURLProtocol.reset()
+        XCTAssertFalse(reopened.replayHistoryEntry(id: loaded.id), "二进制快照没数据，不能直接重放")
+        XCTAssertTrue(HistoryStubURLProtocol.requests.isEmpty)
+        XCTAssertTrue(reopened.message?.contains("二进制请求体") ?? false, "message: \(reopened.message ?? "nil")")
+    }
 }

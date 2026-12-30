@@ -187,6 +187,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var draftBinaryByteCount: Int = 0
     /// 二进制文件当前的文件名（只在本次会话展示用，不进模型）。
     @Published var draftBinaryFileName: String = ""
+    /// 二进制请求体是项目文件引用但文件不可用（缺失 / 校验失败）时保留的原引用（`.binaryFile`）：
+    /// 编辑时草稿缓冲里没有数据，保存时原样写回引用，不把请求体悄悄清成 none。
+    @Published var draftBinaryFileRef: RequestBody?
     /// 读二进制文件时的内联错误（太大 / 读不了 / 空文件）。
     @Published var draftBinaryError: String?
     /// 是否正在后台读取二进制文件。
@@ -1513,9 +1516,25 @@ final class AppModel: ObservableObject {
 
     /// 用**当前环境**重新发送一条历史里的请求快照：不改动当前草稿，结果照常记一条新历史（置顶）。
     /// 结果同时写进主窗口的响应区（`response` / `responseError`），和普通发送一样。发送中 / 找不到记录返回 false。
+    ///
+    /// 请求体快照被截断 / 二进制数据没存（`entry.isRequestBodyTruncated`）时**不重放**：
+    /// 不会在用户不知情时发出被截断的 body；给一条 `message` 提示改用「载入到编辑器」后补全。
     @discardableResult
     func replayHistoryEntry(id: UUID) -> Bool {
         guard !isSending, let entry = historyEntries.first(where: { $0.id == id }) else { return false }
+        guard !entry.isRequestBodyTruncated else {
+            let bytes = entry.requestBodyInfo?.bodyByteCount.map { BodyEditorSupport.formatByteCount($0) }
+            if entry.requestBodyInfo?.binaryStripped == true {
+                message = bytes.map {
+                    L10n.t("这条历史的二进制请求体（\($0)）没有保存数据，无法直接重发；请用「载入到编辑器」后重新选择文件", "This history entry's binary body (\($0)) is not stored, so it cannot be resent directly — load it into the editor and choose the file again")
+                } ?? L10n.t("这条历史的二进制请求体没有保存数据，无法直接重发；请用「载入到编辑器」后重新选择文件", "This history entry's binary body is not stored, so it cannot be resent directly — load it into the editor and choose the file again")
+            } else {
+                message = bytes.map {
+                    L10n.t("这条历史的请求体快照被截断（原约 \($0)，历史只存预览），无法直接重发；请用「载入到编辑器」后补全请求体", "This history entry's body snapshot was truncated (about \($0) originally; only a preview is kept), so it cannot be resent directly — load it into the editor and complete the body")
+                } ?? L10n.t("这条历史的请求体快照被截断（历史只存预览），无法直接重发；请用「载入到编辑器」后补全请求体", "This history entry's body snapshot was truncated (only a preview is kept), so it cannot be resent directly — load it into the editor and complete the body")
+            }
+            return false
+        }
         // 脱敏历史：`request` 快照里敏感头 / query 是占位符（••••），重放要用 `replayRequest`（去掉这些占位符，
         // 别把「••••」当真实值发出去）——凭证靠请求里的凭证引用 / 用户补上。
         // 请求快照带着 `requestMode`：SSE 请求重放时照样走 SSE 事件流。
@@ -1566,7 +1585,11 @@ final class AppModel: ObservableObject {
             collapsedCollectionIDs.remove(collectionID)
         }
         applySelection([createdID], primary: createdID)
-        message = L10n.t("已从历史载入为新请求「\(createdName)」", "Loaded from history as a new request “\(createdName)”")
+        if entry.isRequestBodyTruncated {
+            message = L10n.t("已从历史载入为新请求「\(createdName)」（请求体快照不完整：只载入了预览 / 引用，请补全后再发送）", "Loaded from history as a new request “\(createdName)” (the body snapshot is incomplete — only a preview / reference was loaded; complete it before sending)")
+        } else {
+            message = L10n.t("已从历史载入为新请求「\(createdName)」", "Loaded from history as a new request “\(createdName)”")
+        }
         return createdID
     }
 
@@ -1634,6 +1657,7 @@ final class AppModel: ObservableObject {
         draftMultipartParts = []
         draftBinaryBase64 = ""
         draftBinaryFileName = ""
+        draftBinaryFileRef = nil
         draftBinaryError = nil
         draftBinaryLoading = false
     }
@@ -1667,7 +1691,10 @@ final class AppModel: ObservableObject {
             // Q4：不每次 `trim` 整串（20 MB base64 每次调用都复制一份）。空判定只看首字节，
             // 首 / 尾真有空白才裁；正常路径零复制（COW 共享）。
             let base64 = draftBinaryBase64
-            guard let first = base64.utf8.first else { return .none }
+            guard let first = base64.utf8.first else {
+                // 文件引用不可用（缺失 / 校验失败）时保留原引用，不把请求体悄悄清成 none。
+                return draftBinaryFileRef ?? .none
+            }
             let trailing = base64.utf8.last ?? first
             if Self.isASCIIWhitespace(first) || Self.isASCIIWhitespace(trailing) {
                 let trimmed = base64.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1689,7 +1716,16 @@ final class AppModel: ObservableObject {
 
     /// 当前二进制请求体的字节数（缓存：由 `draftBinaryBase64.didSet` 算一次，视图只读它）。
     private func updateDraftBinaryByteCount() {
-        let count = BodyEditorSupport.base64DecodedByteCount(draftBinaryBase64)
+        let count: Int
+        if draftBinaryBase64.isEmpty {
+            if case .binaryFile(_, let byteCount, _)? = draftBinaryFileRef {
+                count = byteCount
+            } else {
+                count = 0
+            }
+        } else {
+            count = BodyEditorSupport.base64DecodedByteCount(draftBinaryBase64)
+        }
         if draftBinaryByteCount != count { draftBinaryByteCount = count }
     }
 
@@ -1698,7 +1734,7 @@ final class AppModel: ObservableObject {
     func chooseBinaryFile() {
         let panel = NSOpenPanel()
         panel.title = L10n.t("选择二进制请求体文件", "Choose a Binary Request Body File")
-        panel.message = L10n.t("文件会读成 base64 存进请求 JSON（上限 20 MB）", "The file is read as base64 and stored in the request JSON (up to 20 MB)")
+        panel.message = L10n.t("上限 20 MB；小文件内联进请求 JSON，大文件存到项目 .trequest/files/", "Up to 20 MB; small files are stored inline in the request JSON, larger ones under .trequest/files/")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -1719,6 +1755,7 @@ final class AppModel: ObservableObject {
         draftBinaryLoading = false
         switch outcome {
         case .loaded(let base64, let fileName, let byteCount):
+            draftBinaryFileRef = nil
             draftBinaryBase64 = base64
             draftBinaryFileName = fileName
             draftBinaryError = nil
@@ -1738,9 +1775,11 @@ final class AppModel: ObservableObject {
 
     /// 清掉已选的二进制文件。
     func clearBinaryFile() {
+        draftBinaryFileRef = nil
         draftBinaryBase64 = ""
         draftBinaryFileName = ""
         draftBinaryError = nil
+        updateDraftBinaryByteCount()
         scheduleAutosave()
     }
 
@@ -1825,6 +1864,11 @@ final class AppModel: ObservableObject {
             draftMultipartParts = parts.map(DraftMultipartPart.init)
         case .binary(let base64):
             draftBinaryBase64 = base64
+        case .binaryFile(let path, _, _):
+            // 项目文件引用不可用（缺失 / 校验失败）：草稿里没有数据，但保留引用（保存时原样写回，不丢引用）。
+            draftBinaryFileRef = request.body
+            draftBinaryFileName = URL(fileURLWithPath: path).lastPathComponent
+            updateDraftBinaryByteCount()
         }
         draftIsPersisted = true
         response = nil

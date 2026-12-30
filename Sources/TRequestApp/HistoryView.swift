@@ -195,7 +195,7 @@ struct HistoryView: View {
     @ViewBuilder
     private func rowMenu(for entry: RequestHistoryEntry) -> some View {
         Button(L10n.t("重新发送", "Resend")) { replay(entry) }
-            .disabled(model.isSending)
+            .disabled(model.isSending || entry.isRequestBodyTruncated)
         Button(L10n.t("载入到编辑器", "Load in Editor")) { loadIntoEditor(entry) }
         Divider()
         Button(L10n.t("删除此条", "Delete This Entry"), role: .destructive) { deleteHistoryEntry(id: entry.id) }
@@ -254,8 +254,10 @@ struct HistoryView: View {
                     } label: {
                         Label(L10n.t("重新发送", "Resend"), systemImage: "paperplane")
                     }
-                    .disabled(model.isSending)
-                    .help(L10n.t("用当前环境重新发送这条请求快照（不改动当前草稿，结果记一条新历史）", "Resend this request snapshot with the current environment (your draft stays untouched, and the result is recorded as a new history entry)"))
+                    .disabled(model.isSending || entry.isRequestBodyTruncated)
+                    .help(entry.isRequestBodyTruncated
+                        ? L10n.t("请求体快照不完整（大请求体只保留预览 / 二进制数据未保存），不能直接重新发送；请载入到编辑器补全", "The body snapshot is incomplete (large bodies keep only a preview / binary data is not stored), so it cannot be resent directly — load it into the editor and complete it")
+                        : L10n.t("用当前环境重新发送这条请求快照（不改动当前草稿，结果记一条新历史）", "Resend this request snapshot with the current environment (your draft stays untouched, and the result is recorded as a new history entry)"))
 
                     Button {
                         loadIntoEditor(entry)
@@ -321,6 +323,12 @@ struct HistoryView: View {
                 }
             }
             subTitle(L10n.t("请求体 · \(bodyInfo.kindLabel)", "Body · \(bodyInfo.kindLabel)"))
+            if let note = HistoryFormatting.truncationNote(for: entry) {
+                Label(note, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let text = bodyInfo.text, !text.isEmpty {
                 CodeTextEditor(
                     text: .constant(text),
@@ -584,6 +592,23 @@ enum HistoryFormatting {
         return formatter.string(from: date)
     }
 
+    /// 历史条目快照被瘦身时的提示文案（nil = 快照完整）。
+    static func truncationNote(for entry: RequestHistoryEntry) -> String? {
+        guard let info = entry.requestBodyInfo, info.truncated || info.fieldsTrimmed else { return nil }
+        if info.truncated {
+            let bytes = info.bodyByteCount.map { byteText($0) }
+            if info.binaryStripped {
+                return bytes.map {
+                    L10n.t("请求体快照不完整：二进制请求体（\($0)）没有存入历史，不能直接重新发送。", "Body snapshot incomplete: the binary body (\($0)) is not stored in history, so it cannot be resent directly.")
+                } ?? L10n.t("请求体快照不完整：二进制请求体没有存入历史，不能直接重新发送。", "Body snapshot incomplete: the binary body is not stored in history, so it cannot be resent directly.")
+            }
+            return bytes.map {
+                L10n.t("请求体快照已截断：原始约 \($0)，历史只保留预览，不能直接重新发送。", "Body snapshot truncated: about \($0) originally; only a preview is kept, so it cannot be resent directly.")
+            } ?? L10n.t("请求体快照已截断：历史只保留预览，不能直接重新发送。", "Body snapshot truncated: only a preview is kept, so it cannot be resent directly.")
+        }
+        return L10n.t("这条历史较大，部分字段（响应预览 / 脚本 / 请求头等）在单条 64 KB 上限内被裁剪。", "This entry was large, so some fields (response preview / scripts / headers) were trimmed to fit the 64 KB per-entry limit.")
+    }
+
     static func byteText(_ bytes: Int) -> String {
         if bytes < 1024 { return "\(bytes) B" }
         if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024.0) }
@@ -622,6 +647,8 @@ enum HistoryFormatting {
         case .binary(let base64):
             let approximateBytes = base64.count / 4 * 3
             return (L10n.t("binary · 约 \(approximateBytes) 字节（base64，不展开）", "binary · about \(approximateBytes) bytes (base64, not expanded)"), nil, L10n.t("二进制请求体不展开显示", "Binary request bodies aren't displayed"))
+        case .binaryFile(let path, let byteCount, _):
+            return (L10n.t("binary · \(byteCount) 字节（项目文件引用 .trequest/\(path)，不展开）", "binary · \(byteCount) bytes (project file reference .trequest/\(path), not expanded)"), nil, L10n.t("二进制请求体不展开显示", "Binary request bodies aren't displayed"))
         }
     }
 }

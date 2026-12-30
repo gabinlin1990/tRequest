@@ -376,7 +376,12 @@ public enum RequestPreparer {
             if !hasExplicitContentType {
                 setHeader(HeaderField(name: "Content-Type", value: built.contentType), in: &headers)
             }
-        } else if let encoded = try BodyEncoder.encodeForUpload(request.body, resolver: resolver, directory: bodyDirectory) {
+        } else if let encoded = try BodyEncoder.encodeForUpload(
+            request.body,
+            resolver: resolver,
+            directory: bodyDirectory,
+            binaryFileBaseDirectory: projectDirectory?.appendingPathComponent(ProjectTemplates.Directory.local, isDirectory: true)
+        ) {
             switch encoded.storage {
             case .memory(let data):
                 bodyData = data
@@ -593,8 +598,8 @@ public enum RequestPreparer {
     /// 与 `BodyEncoder.encode` 保持同一份「哪些文本会被替换」的字段清单（不读文件、不解码字节）。
     private static func scanBody(_ body: RequestBody, resolver: VariableResolver) {
         switch body {
-        case .none, .binary:
-            // binary 的 base64 内容不做变量替换（与 BodyEncoder 一致）。
+        case .none, .binary, .binaryFile:
+            // binary / binaryFile 的内容（base64 / 项目文件）不做变量替换（与 BodyEncoder 一致）。
             return
         case .raw(let text, _):
             _ = resolver.resolve(text)

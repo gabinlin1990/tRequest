@@ -52,6 +52,8 @@ public struct ProjectStore {
     public var localDirectoryURL: URL { rootURL.appendingPathComponent(ProjectTemplates.Directory.local, isDirectory: true) }
     public var cacheDirectoryURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.Directory.cache, isDirectory: true) }
     public var historyDirectoryURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.Directory.history, isDirectory: true) }
+    /// 大二进制请求体文件目录（`.trequest/files/`，`<sha256>.bin`；见 `BinaryBodyStorage`）。
+    public var binaryFilesDirectoryURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.Directory.files, isDirectory: true) }
     public var credentialRefsFileURL: URL { credentialsDirectoryURL.appendingPathComponent(ProjectTemplates.credentialRefsFileName) }
     /// 本地状态文件（`.trequest/state.json`，已被 `.gitignore` 排除）。
     public var localStateFileURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.localStateFileName) }
@@ -226,7 +228,9 @@ public struct ProjectStore {
                     localWarnings.append("\(url.lastPathComponent) 的 schemaVersion 为 \(decoded.schemaVersion)，按兼容模式加载")
                 }
                 let collection = decoded.fillingSecrets(secrets.scopeValues(decoded.id))
-                results.append(collection)
+                // 大二进制请求体文件引用（`binaryFile`）：校验 sha256 后读回成 `.binary(base64:)`；
+                // 文件缺失 / 校验失败记告警并保留引用（不崩；发送时 BodyEncoder 报明确错误）。
+                results.append(BinaryBodyStorage.hydrating(collection, localDirectory: localDirectoryURL, warnings: &localWarnings))
             } catch {
                 localWarnings.append("跳过无法解析的集合文件 \(url.lastPathComponent)：\(error.localizedDescription)")
             }
@@ -241,10 +245,27 @@ public struct ProjectStore {
     ///
     /// secret 变量（`KeyValueItem.isSecret`）的值**不写进集合文件**：条目 value 写空串，
     /// 真值写进本机 `.trequest/secrets.json`（0600，不进 Git），作用域 = 集合 id。
+    ///
+    /// 大二进制请求体（≥ 16 KB，见 `BinaryBodyStorage`）外置到 `.trequest/files/<sha256>.bin`，
+    /// 集合 JSON 只写文件引用（`binaryFile` / `byteCount` / `sha256`），不再内嵌 base64。
     public func save(collection: CollectionGroup) throws {
         let (sanitized, secrets) = collection.strippingSecrets()
+        let externalized = try BinaryBodyStorage.externalizing(sanitized, localDirectory: localDirectoryURL)
         try replaceSecrets(scope: collection.id, with: secrets)
-        try writeJSON(sanitized, to: collectionFileURL(id: collection.id))
+        try writeJSON(externalized, to: collectionFileURL(id: collection.id))
+    }
+
+    /// 清理 `.trequest/files/` 里没被任何集合引用的孤儿二进制文件（返回被删的文件名，排序）。
+    ///
+    /// 删除请求 / 把二进制 body 改小 / 删集合都不会立即删文件（去重文件可能被别的集合共享）；
+    /// 需要回收磁盘时调这个：扫描所有 `collections/*.json` 里的 `binaryFile` 引用，删掉没人引用的 `*.bin`。
+    /// 任何一个集合文件读不了 / 解析失败就放弃清理（返回空），宁可不删也不误删。
+    @discardableResult
+    public func cleanupOrphanBinaryFiles() -> [String] {
+        BinaryBodyStorage.cleanupOrphanFiles(
+            localDirectory: localDirectoryURL,
+            collectionFiles: jsonFiles(in: collectionsDirectoryURL)
+        )
     }
 
     /// 删除一个集合文件（连同 `.trequest/secrets.json` 里该集合作用域）。

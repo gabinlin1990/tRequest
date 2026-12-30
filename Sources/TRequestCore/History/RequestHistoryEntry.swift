@@ -40,6 +40,9 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
     public var responsePreview: String?
     /// 响应 Content-Type（有预览时用来标注；没有响应 / 失败时为 nil）。
     public var responseContentType: String?
+    /// 请求体快照的瘦身信息（大 body 只存预览 / 二进制不存数据 / 整条超 64 KB 裁剪）。
+    /// 旧条目没有这个键 → nil（`truncated` 视为 false）。规则见 `RequestHistorySlimming`。
+    public var requestBodyInfo: RequestHistoryBodyInfo?
 
     public init(
         id: UUID = UUID(),
@@ -55,7 +58,8 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
         byteCount: Int? = nil,
         errorMessage: String? = nil,
         responsePreview: String? = nil,
-        responseContentType: String? = nil
+        responseContentType: String? = nil,
+        requestBodyInfo: RequestHistoryBodyInfo? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -72,6 +76,10 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
         self.errorMessage = errorMessage
         self.responsePreview = responsePreview
         self.responseContentType = responseContentType
+        self.requestBodyInfo = requestBodyInfo
+        // 大请求体瘦身（4 KB raw 预览 / 8 KB 表单 / 二进制去数据 / 4 KB GraphQL / 单条 64 KB 上限）。
+        // 小 body 原样保留、requestBodyInfo 为 nil（历史 JSON 与旧版一致）。
+        self = RequestHistorySlimming.slim(self)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -79,6 +87,7 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
         case environmentID, environmentName
         case statusCode, durationMs, byteCount, errorMessage
         case responsePreview, responseContentType
+        case requestBodyInfo
     }
 
     /// 容忍解码：缺字段 / 类型不对一律回退默认值，未知字段忽略，**不抛错**（一条坏记录不拖垮整个文件）。
@@ -107,6 +116,8 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
         self.errorMessage = try? container.decodeIfPresent(String.self, forKey: .errorMessage)
         self.responsePreview = try? container.decodeIfPresent(String.self, forKey: .responsePreview)
         self.responseContentType = try? container.decodeIfPresent(String.self, forKey: .responseContentType)
+        // 旧条目没有这个键 → nil（truncated 视为 false）；坏类型也回退 nil。
+        self.requestBodyInfo = (try? container.decodeIfPresent(RequestHistoryBodyInfo.self, forKey: .requestBodyInfo)) ?? nil
     }
 }
 
@@ -122,6 +133,12 @@ public extension RequestHistoryEntry {
         snapshot.headers = snapshot.headers.filter { !HistoryRedaction.isRedactedPlaceholder(name: $0.key, value: $0.value) }
         snapshot.queryItems = snapshot.queryItems.filter { !HistoryRedaction.isRedactedPlaceholder(name: $0.key, value: $0.value) }
         return snapshot
+    }
+
+    /// 请求体快照是否不完整（raw / form / multipart / GraphQL 被截断，或二进制数据没存）。
+    /// 为 true 时 App 禁止直接重放（不会在用户不知情时发出被截断的 body）；「载入到编辑器」仍可手动补全。
+    var isRequestBodyTruncated: Bool {
+        requestBodyInfo?.truncated ?? false
     }
 
     /// 列表 / 详情里显示的 URL：优先最终 URL（变量已解析），没有就显示请求快照里的原 URL。

@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（i18n `feat/i18n` 合入后）· 单测：`scripts/test.sh` 1738 项全绿（Core 1347 + App 391）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（i18n `feat/i18n` 合入后）· 单测：`scripts/test.sh` 1771 项全绿（Core 1377 + App 394）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -59,7 +59,7 @@
 | 保存响应示例（响应快照 / example 存取） | ⬜ | P2 | 竞品调研 · PRD §7 |
 | CI：GitHub Actions（`.github/workflows/ci.yml`：`test` job = `scripts/test.sh` + `scripts/lint.sh` + 非阻塞 `scripts/coverage.sh`；`app-build` job = `scripts/build-app.sh` + artifact；`docs/CI.md`） | ✅ / ⬜（仍缺无窗口 bench job、GitHub 上首次真跑验证） | P1 | 用户 · 工程化 |
 | 覆盖率统计（`scripts/coverage.sh`：`swift test --enable-code-coverage` + `llvm-cov`，基线行 57.21% / 区域 67.24% / 函数 60.02–60.06%）+ 静态检查脚本（`scripts/lint.sh`，零依赖，基线 0 失败 0 告警） | ✅ | P2 | 工程化 |
-| 记忆 / 性能收尾：P0-E 残留（binary 只存文件路径 + `schemaVersion` 迁移，去掉 base64 内嵌 JSON）、历史 / 撤销大 body 快照、辅助窗复用削峰、`AppModel` 拆分、行号尺 / tokenize 热点 | ⬜ | P1 | `docs/MEMORY.md` §6 |
+| 记忆 / 性能收尾：P0-E 残留（binary 只存文件路径，去掉 base64 内嵌 JSON）✅（`perf/body-storage`：≥16 KB 外置 `.trequest/files/<sha256>.bin` + `binaryFile` 引用，旧内联兼容 / 再保存迁移，sha256 校验，孤儿清理；`schemaVersion` 不变——纯追加字段；内存仍读回 base64）；历史大 body 快照 ✅（`RequestHistorySlimming`：raw/GraphQL 4 KB、form/multipart 8 KB、binary 不存数据、单条 64 KB；截断条目禁重放）；辅助窗复用削峰 ✅（H5）；行号尺 / tokenize 热点 ✅（H3/H1）；仍余：`AppModel` 拆分 ⬜、撤销内存快照仍带大 base64（不落盘）⬜ | ✅ / ⬜ | P1 | `docs/MEMORY.md` §6 |
 | 质量审计 P2 / P3 清理 + 无障碍完善（`accessibilityLabel` 全覆盖、表头排序、拖拽插入指示线、多选整组拖） | ⬜ | P1 / P2 | 审计 · HIG 调研 |
 | Developer ID 公证评估（公开放发前提；现 Apple Development + Hardened Runtime） | ⬜ | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
 | 体验补尾：首次引导 / 空状态、外观与字体设置、撤销覆盖更多动作、菜单 / 快捷键补全 | ⬜ | P2 | PRD §7 · 用户 |

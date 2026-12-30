@@ -120,6 +120,10 @@ public enum CurlGenerator {
             inferredContentType = "application/octet-stream"
             bodyArgs.append("--data-binary \(shellQuote("<二进制请求体 \(byteCount) 字节（未包含）>"))")
             warnings.append("二进制请求体无法在 shell 命令里还原（\(byteCount) 字节）：已用占位文本代替，这条命令不能直接发原请求")
+        case .binaryFile(let path, let byteCount, _):
+            inferredContentType = "application/octet-stream"
+            bodyArgs.append("--data-binary \(shellQuote("<二进制请求体 \(byteCount) 字节，文件 .trequest/\(path)>"))")
+            warnings.append("二进制请求体是项目文件引用（.trequest/\(path)，\(byteCount) 字节）：已用占位文本代替，可改成 --data-binary @<文件路径>")
         }
 
         // 请求头参数（没显式写 Content-Type 时补上请求体实际会带的那个；multipart 由 curl 自己生成 boundary，不补）

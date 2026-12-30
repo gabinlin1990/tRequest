@@ -521,6 +521,15 @@ final class OpenAPIExportBuilder {
                 OpenAPIObjectMember(key: "format", value: .string("binary"))
             ])
             return contentObject(media: mediaObject(schema: schema, example: nil), contentType: "application/octet-stream")
+        case .binaryFile(let path, let byteCount, _):
+            if byteCount > 0 {
+                warning("请求「\(requestName)」的二进制请求体是项目文件引用（.trequest/\(path)，\(byteCount) 字节），内容无法写入 OpenAPI，已只保留类型占位")
+            }
+            let schema = OpenAPIValue.object([
+                OpenAPIObjectMember(key: "type", value: .string("string")),
+                OpenAPIObjectMember(key: "format", value: .string("binary"))
+            ])
+            return contentObject(media: mediaObject(schema: schema, example: nil), contentType: "application/octet-stream")
         }
     }
 

@@ -187,7 +187,7 @@ public enum CredentialReferenceScanner {
             texts.append(item.value)
         }
         switch request.body {
-        case .none, .binary:
+        case .none, .binary, .binaryFile:
             break
         case .raw(let text, _):
             texts.append(text)

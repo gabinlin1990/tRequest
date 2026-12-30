@@ -19,6 +19,8 @@ public enum ProjectTemplates {
         public static let local = ".trequest"
         public static let cache = "cache"
         public static let history = "history"
+        /// 大二进制请求体文件（`<sha256>.bin`；见 `BinaryBodyStorage`）。
+        public static let files = "files"
     }
 
     /// 凭证引用文件名（只有引用元数据，无明文）。
@@ -50,7 +52,8 @@ public enum ProjectTemplates {
             Directory.credentials,
             Directory.suites,
             "\(Directory.local)/\(Directory.cache)",
-            "\(Directory.local)/\(Directory.history)"
+            "\(Directory.local)/\(Directory.history)",
+            "\(Directory.local)/\(Directory.files)"
         ]
     }
 
