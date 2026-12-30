@@ -125,11 +125,55 @@ enum BodyEditorSupport {
         }
     }
 
-    /// base64 解出来的字节数（解不开算 0；与 `BodyEncoder` 的 `.ignoreUnknownCharacters` 一致）。
+    /// base64 解码后的字节数（**不真的解码**：只数有效字符，单遍扫描、零分配）。
+    ///
+    /// 语义与 `Data(base64Encoded:options: [.ignoreUnknownCharacters])?.count ?? 0` 一致：
+    /// 非 base64 字符（空白等）忽略；`=` 是补位、到补位处就算完；有效字符数不是 4 的倍数算不出来 → 0。
+    /// 旧的实现每次都 `trim` + `Data(base64Encoded:)` 把整份数据解出来只为取 `.count`
+    /// （20 MB base64 → 15 MB `Data`），而且被 `BinaryBodyEditor` 在 SwiftUI body 里每次重绘都调一遍（审计 Q4）。
     static func base64DecodedByteCount(_ base64: String) -> Int {
-        let cleaned = base64.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return 0 }
-        return Data(base64Encoded: cleaned, options: [.ignoreUnknownCharacters])?.count ?? 0
+        var sextets = 0
+        var paddingRun = 0
+        for byte in base64.utf8 {
+            switch byte {
+            case 0x41...0x5A, 0x61...0x7A, 0x30...0x39, 0x2B, 0x2F: // A-Z a-z 0-9 + /
+                if paddingRun > 0 {
+                    // 补位后面又出现数据：`Data` 在补位处就停了（多余部分忽略）
+                    return (sextets % 4 == 0 ? (sextets / 4) * 3 : decodedCount(sextets: sextets, padding: paddingRun))
+                }
+                sextets += 1
+            case 0x3D: // =
+                paddingRun += 1
+                let remainder = sextets % 4
+                if remainder == 0 || remainder == 1 {
+                    return 0 // 没有数据就补位 / 补位位置不对：解不出来
+                }
+                let needed = 4 - remainder
+                if paddingRun >= needed {
+                    return (sextets / 4) * 3 + (remainder == 2 ? 1 : 2)
+                }
+            default:
+                continue // 空白 / 其它字符忽略
+            }
+        }
+        if paddingRun > 0 {
+            return decodedCount(sextets: sextets, padding: paddingRun)
+        }
+        guard sextets > 0, sextets % 4 == 0 else { return 0 }
+        return (sextets / 4) * 3
+    }
+
+    /// 结尾有 `=` 但补位个数不够（`YQ=` 这种）：按已收到的位算字节数，补不齐的组不算完整字节。
+    private static func decodedCount(sextets: Int, padding: Int) -> Int {
+        let remainder = sextets % 4
+        let needed = remainder == 0 ? 0 : 4 - remainder
+        guard padding >= needed else { return 0 }
+        switch remainder {
+        case 0: return (sextets / 4) * 3
+        case 2: return (sextets / 4) * 3 + 1
+        case 3: return (sextets / 4) * 3 + 2
+        default: return 0
+        }
     }
 
     /// 读文件 → base64（同步执行；界面放到后台线程调）。先看文件大小快速拒绝超大文件。

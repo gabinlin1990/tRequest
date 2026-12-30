@@ -42,9 +42,13 @@ public struct HTTPResponse: Sendable {
         try body.read(range: range)
     }
 
-    /// 整份按 UTF-8 解码成文本（自检 / 测试用小响应；界面展示不要用——会整块读进内存）。
-    public var bodyText: String {
-        guard let data = try? body.readAll() else { return "" }
+    /// 响应体**前缀**文本（按 UTF-8 解码，最多读 `maxBytes` 字节，默认 64 KB）。
+    ///
+    /// 给自检 / 测试 / 诊断用的小工具；不会再整份 `readAll()` 把几十 MB 的响应拽进内存
+    /// （`docs/MEMORY.md` §3.1 R1/R2：响应体流式落盘，只按需读片段）。界面展示请走
+    /// `ResponseTextSlice`（按显示上限读前缀）；要整份内容一律用「另存为…」搬文件。
+    public func bodyText(maxBytes: Int = 64 * 1024) -> String {
+        guard let data = try? body.readPrefix(maxBytes: max(0, maxBytes)) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
     }
 }

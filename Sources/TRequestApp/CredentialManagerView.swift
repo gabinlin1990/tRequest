@@ -12,10 +12,10 @@ import TRequestCore
 enum CredentialManagerWindow {
     /// 窗口标识：`AppModel` 用它判断前台是不是凭证管理窗（⌘Z 不要误撤主窗口的集合操作）。
     static let windowIdentifier = "tRequest.credentialManager"
-    private static var window: NSWindow?
+    private static var host: AuxiliaryWindowHost?
 
     static func show(model: AppModel) {
-        if let window {
+        if let window = host?.window {
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -28,8 +28,14 @@ enum CredentialManagerWindow {
         candidate.minSize = NSSize(width: 620, height: 360)
         candidate.isReleasedWhenClosed = false
         candidate.center()
-        window = candidate
+        // 关窗即释放（W1 / Q5）：窗口连同 SwiftUI 状态（含凭证明文草稿）一起释放。
+        host = AuxiliaryWindowHost(window: candidate, onClose: { host = nil })
         candidate.makeKeyAndOrderFront(nil)
+    }
+
+    /// 关掉凭证窗口（关窗即释放；把解出的明文草稿一起丢掉）。
+    static func close() {
+        host?.window.close()
     }
 }
 
@@ -68,6 +74,13 @@ struct CredentialManagerView: View {
         .onAppear {
             model.refreshCredentialState()
             syncInitialSelection()
+        }
+        // 关窗（窗口随之释放）时把解出来的明文草稿清掉：不留明文留在 @State 里（W1 / Q5，N3）。
+        .onDisappear {
+            draft = CredentialDraft.newDraft()
+            revealSecret = false
+            statusText = nil
+            errorText = nil
         }
         .onChange(of: model.credentialSummaries) { _, _ in
             syncSelectionAfterListChange()

@@ -403,7 +403,7 @@ final class UploadStreamingTests: XCTestCase {
 
         // 响应
         XCTAssertEqual(response.statusCode, 200)
-        XCTAssertEqual(response.bodyText, "{\"ok\":true}")
+        XCTAssertEqual(response.bodyText(), "{\"ok\":true}")
 
         // 请求体：本地 socket 服务收到的字节应与旧编码器（同 boundary）逐字节一致
         let received = try XCTUnwrap(server.requests.first)
@@ -449,7 +449,7 @@ final class UploadStreamingTests: XCTestCase {
             uploadProgress: { sent, total in uploads.append((sent, total)) }
         )
         XCTAssertEqual(response.statusCode, 200)
-        XCTAssertEqual(response.bodyText, "ok")
+        XCTAssertEqual(response.bodyText(), "ok")
         let received = try XCTUnwrap(server.requests.first)
         XCTAssertEqual(received.body, Data("{\"a\":1}".utf8))
         XCTAssertEqual(uploads.snapshot().last?.0, 7, "小请求体（dataTask）也会回调 didSendBodyData")

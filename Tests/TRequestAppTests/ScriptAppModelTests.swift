@@ -218,7 +218,7 @@ final class ScriptAppModelTests: XCTestCase {
         XCTAssertNil(model.responseError, "断言失败不改写响应 / 错误状态")
     }
 
-    func testPreScriptErrorAbortsSendAndSurfacesScriptError() throws {
+    func testPreScriptErrorAbortsSendAndSurfacesScriptError() async throws {
         let root = makeTemporaryDirectory()
         let model = makeModel(root)
         model.newRequest()
@@ -227,8 +227,11 @@ final class ScriptAppModelTests: XCTestCase {
 
         HistoryStubURLProtocol.reset()
         model.send()
+        // 前置脚本在后台线程跑（Q10）：等中止结果回来
+        let aborted = await waitUntil { !model.isSending && model.responseError != nil }
+        XCTAssertTrue(aborted, "前置脚本出错应结束发送状态")
 
-        XCTAssertFalse(model.isSending, "前置脚本出错同步中止，不进入发送中状态")
+        XCTAssertFalse(model.isSending, "前置脚本出错中止发送，不进入发送中状态")
         XCTAssertNil(model.response)
         XCTAssertTrue(model.responseError?.contains("前置脚本出错") ?? false, model.responseError ?? "nil")
         let result = try XCTUnwrap(model.executionResult)
@@ -262,6 +265,7 @@ final class ScriptAppModelTests: XCTestCase {
         model.draftHeaders = [KeyValueItem(key: "Authorization", value: "Bearer {{token}}")]
         model.draftPreRequestScript = "request.setHeader('X-Seen', context.get('token'));"
         model.saveDraft()
+        model.refreshVariableHintNow()
         XCTAssertNotNil(model.draftVariableHint, "还没登录取 token：未定义变量提示")
 
         HistoryStubURLProtocol.reset(.init(statusCode: 200, headers: ["Content-Type": "application/json"], body: Data("{\"token\":\"t-123\"}".utf8)))
@@ -272,6 +276,7 @@ final class ScriptAppModelTests: XCTestCase {
         XCTAssertEqual(model.contextVariables, ["token": "t-123"])
 
         model.selectOnly(idB)
+        model.refreshVariableHintNow()
         XCTAssertNil(model.draftVariableHint, "上下文里有 token 了，草稿提示不再报未定义")
         model.send()
         finished = await waitUntil { !model.isSending && model.response != nil }

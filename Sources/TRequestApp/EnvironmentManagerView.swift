@@ -11,10 +11,10 @@ import TRequestCore
 enum EnvironmentManagerWindow {
     /// 窗口标识：`AppModel` 用它判断前台是不是环境编辑窗（⌘Z 不要误撤主窗口的集合操作）。
     static let windowIdentifier = "tRequest.environmentManager"
-    private static var window: NSWindow?
+    private static var host: AuxiliaryWindowHost?
 
     static func show(model: AppModel) {
-        if let window {
+        if let window = host?.window {
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -27,8 +27,13 @@ enum EnvironmentManagerWindow {
         candidate.minSize = NSSize(width: 600, height: 320)
         candidate.isReleasedWhenClosed = false
         candidate.center()
-        window = candidate
+        host = AuxiliaryWindowHost(window: candidate, onClose: { host = nil })
         candidate.makeKeyAndOrderFront(nil)
+    }
+
+    /// 关掉环境窗口（关窗即释放）。
+    static func close() {
+        host?.window.close()
     }
 }
 

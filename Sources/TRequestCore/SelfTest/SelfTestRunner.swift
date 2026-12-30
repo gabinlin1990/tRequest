@@ -190,7 +190,7 @@ public enum SelfTestRunner {
         // 4) GET /hello → 200
         do {
             let response = try await client.send(request, timeout: 15)
-            let text = response.bodyText
+            let text = response.bodyText()
             let bodyOK = text == "{\"message\":\"hello\",\"ok\":true}"
             let durationOK = response.durationMs.isFinite && response.durationMs > 0
             recorder.check("GET /hello 状态码", response.statusCode == 200, detail: "status=\(response.statusCode)")
@@ -221,9 +221,9 @@ public enum SelfTestRunner {
                 body: .raw(text: payload, contentType: "application/json")
             )
             let response = try await client.send(postRequest, timeout: 15)
-            let echoed = response.bodyText == payload
+            let echoed = response.bodyText() == payload
             recorder.check("POST /echo 回显", response.statusCode == 200 && echoed,
-                          detail: "status=\(response.statusCode) body=\(response.bodyText)")
+                          detail: "status=\(response.statusCode) body=\(response.bodyText())")
         } catch {
             recorder.check("POST /echo 请求", false, detail: "\(error)")
         }

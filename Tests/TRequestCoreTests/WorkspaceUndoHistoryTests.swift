@@ -157,4 +157,26 @@ final class WorkspaceUndoHistoryTests: XCTestCase {
         history.redo()
         XCTAssertEqual(box.state, after)
     }
+
+    // MARK: - 撤销栈上限（W5 / Q6）
+
+    func testUndoStackIsCappedAtFiftyLevels() {
+        XCTAssertEqual(WorkspaceUndoHistory.maxUndoLevels, 50)
+        let box = Box(snapshot(["S0"]))
+        let history = makeHistory(box)
+        XCTAssertEqual(history.undoManager.levelsOfUndo, 50, "初始化就设了上限")
+        // 记 70 步（快照 i 表示「第 i 步之后」的状态）
+        for step in 0..<70 {
+            history.record(snapshot(["S\(step)"]), actionName: "步骤 \(step)")
+        }
+        var undone = 0
+        while history.canUndo {
+            history.undo()
+            undone += 1
+            XCTAssertLessThanOrEqual(undone, 70, "撤销次数不能无限（防死循环）")
+        }
+        XCTAssertEqual(undone, 50, "最多只能撤 50 步，最旧的被丢掉")
+        // 撤到底的状态是第 20 步（70 - 50）的快照
+        XCTAssertEqual(box.state, snapshot(["S20"]), "最旧的 20 步不要了，撤到底停在 S20")
+    }
 }

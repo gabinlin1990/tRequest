@@ -25,6 +25,53 @@ public struct RequestHistoryFile: Codable, Equatable, Sendable {
     }
 }
 
+/// 文件读写计数（诊断 / 单测用）：`load()` 记一次读、`save()` 记一次写。
+///
+/// 用途：断言「用内存列表追加（`append(_:to:)`）不再重读整份历史文件」（`docs/MEMORY.md` §3.2 N4 / §6.2 H4）。
+public final class IOStats: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads = 0
+    private var writes = 0
+
+    public init() {}
+
+    /// 读盘次数（`load()` 每调用一次 +1）。
+    public var fileReads: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return reads
+    }
+
+    /// 写盘次数（`save()` 每调用一次 +1）。
+    public var fileWrites: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return writes
+    }
+
+    /// 本次写了多少字节（累计）。
+    public var bytesWritten: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return writtenBytes
+    }
+
+    private var writtenBytes = 0
+
+    func recordRead() {
+        lock.lock()
+        reads += 1
+        lock.unlock()
+    }
+
+    func recordWrite(_ byteCount: Int) {
+        lock.lock()
+        writes += 1
+        writtenBytes += byteCount
+        lock.unlock()
+    }
+}
+
 /// 请求历史存储：`.trequest/history/history.json`（`.trequest/` 已在 `.gitignore` 里，**不进 Git**）。
 ///
 /// - **格式**：单个 JSON 文件 `{ schemaVersion, entries }`，`entries` 按时间倒序（新 → 旧），
@@ -49,17 +96,20 @@ public struct RequestHistoryStore: Sendable {
     public let directoryURL: URL
     /// 最多保留条数（≥ 1）。
     public let limit: Int
+    /// 文件读写计数（单测用：断言「追加不重读文件」；正常使用不传）。
+    public let stats: IOStats?
 
-    public init(directoryURL: URL, limit: Int = RequestHistoryStore.defaultLimit) {
+    public init(directoryURL: URL, limit: Int = RequestHistoryStore.defaultLimit, stats: IOStats? = nil) {
         self.directoryURL = directoryURL
         self.limit = max(limit, 1)
+        self.stats = stats
     }
 
     /// 按项目根目录定位：`<root>/.trequest/history/`。
-    public init(projectRootURL: URL, limit: Int = RequestHistoryStore.defaultLimit) {
+    public init(projectRootURL: URL, limit: Int = RequestHistoryStore.defaultLimit, stats: IOStats? = nil) {
         let local = projectRootURL.appendingPathComponent(ProjectTemplates.Directory.local, isDirectory: true)
         let directory = local.appendingPathComponent(ProjectTemplates.Directory.history, isDirectory: true)
-        self.init(directoryURL: directory, limit: limit)
+        self.init(directoryURL: directory, limit: limit, stats: stats)
     }
 
     /// 历史文件 URL：`.trequest/history/history.json`。
@@ -72,7 +122,8 @@ public struct RequestHistoryStore: Sendable {
     /// 返回的是**脱敏后**的条目（旧版本明文历史也在这一步去掉敏感值）；顺手把旧权限收紧到 0700 / 0600。
     public func load() -> [RequestHistoryEntry] {
         hardenStoragePermissions()
-        guard let data = try? Data(contentsOf: fileURL) else { return [] }
+        stats?.recordRead()
+        guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else { return [] }
         return Self.decodeEntries(from: data).map(HistoryRedaction.sanitize)
     }
 
@@ -86,9 +137,23 @@ public struct RequestHistoryStore: Sendable {
     // MARK: - 写
 
     /// 追加一条：插到最前、裁剪到上限、原子写盘；返回写入后的完整列表（新 → 旧）。同 id 的旧记录会被替换。
+    ///
+    /// 这个重载会先 `load()` 整份重读（每次请求都要读盘 + 解码）。手里已经有当前列表时请用
+    /// `append(_:to:)`——App 的 `AppModel.appendHistory` 走的是那条（N4：追加不得每次重读）。
     @discardableResult
     public func append(_ entry: RequestHistoryEntry) throws -> [RequestHistoryEntry] {
-        var entries = load()
+        try append(entry, to: load())
+    }
+
+    /// 用调用方手里的现有列表追加一条（**不重读文件**）：去重同 id、置顶、裁剪到上限后原子写一次。
+    ///
+    /// - Parameters:
+    ///   - existing: 当前内存里的列表（新 → 旧；`AppModel.historyEntries` 就是它）。
+    ///     传空数组等于「追加到空历史」；要旧盘内容请先 `load()`。
+    /// - Returns: 写入后的完整列表（新 → 旧，已脱敏）。
+    @discardableResult
+    public func append(_ entry: RequestHistoryEntry, to existing: [RequestHistoryEntry]) throws -> [RequestHistoryEntry] {
+        var entries = existing
         entries.removeAll { $0.id == entry.id }
         entries.insert(entry, at: 0)
         if entries.count > limit {
@@ -133,6 +198,7 @@ public struct RequestHistoryStore: Sendable {
             throw RequestHistoryStoreError.writeFailed(fileURL, "编码失败：\(error.localizedDescription)")
         }
         try writeAtomically(data, to: fileURL)
+        stats?.recordWrite(data.count)
     }
 
     // MARK: - 解码（容错）

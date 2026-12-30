@@ -167,7 +167,9 @@ public enum RequestPreparer {
     /// - Parameters:
     ///   - credentialProvider: `{{cred:<id>}}` 占位符解析器（显式给了就用它，优先于 `credentials`）。
     ///   - credentials: 凭证来源（`CredentialVault` / `CredentialTable`）；同时用于占位符和认证注入。
-    ///   - bodyStorageDirectory: 请求体落盘时的临时目录（nil = 系统临时目录 `tRequest-request-body-cache/`）。
+    ///     一次 `prepare` 内部会用 `CredentialCache` 包一层：同一个 id 只向来源取一次（N3）。
+    ///   - bodyStorageDirectory: 请求体落盘时用的目录（nil = 系统临时目录 `tRequest-request-body-cache/`）。
+    ///   - projectDirectory: 项目根目录；给了时 `externalFilePaths` 只列项目目录外的 multipart 文件（M3）。
     public static func prepare(
         _ request: APIRequest,
         environment: APIEnvironment?,
@@ -177,12 +179,13 @@ public enum RequestPreparer {
         bodyStorageDirectory: URL? = nil,
         projectDirectory: URL? = nil
     ) throws -> RequestPreparation {
-        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        let effectiveCredentials = CredentialCache.wrapping(credentials)
+        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: effectiveCredentials)
         return try prepare(
             request,
             resolver: VariableResolver(context: mergedContext(environment: environment, overrides: overrides),
                                        extraProvider: placeholderProvider),
-            credentials: credentials,
+            credentials: effectiveCredentials,
             bodyStorageDirectory: bodyStorageDirectory,
             projectDirectory: projectDirectory
         )
@@ -197,11 +200,12 @@ public enum RequestPreparer {
         bodyStorageDirectory: URL? = nil,
         projectDirectory: URL? = nil
     ) throws -> RequestPreparation {
-        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        let effectiveCredentials = CredentialCache.wrapping(credentials)
+        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: effectiveCredentials)
         return try prepare(
             request,
             resolver: VariableResolver(context: variables, extraProvider: placeholderProvider),
-            credentials: credentials,
+            credentials: effectiveCredentials,
             bodyStorageDirectory: bodyStorageDirectory,
             projectDirectory: projectDirectory
         )
@@ -368,23 +372,32 @@ public enum RequestPreparer {
         )
     }
 
-    /// 只做占位符诊断：不编码请求体字节、不读 multipart 文件、不发请求、不解密凭证以外的任何东西。
+    /// 只做占位符诊断：不编码请求体字节、不读 multipart 文件、不发请求、**不解密凭证**。
     ///
     /// 给界面实时提示「未定义变量 / 未解析凭证」用（例如当前草稿 + 当前环境）。扫描的字段与
     /// `prepare` 一致：URL、启用的 query 的 key/value、启用的请求头 key/value、请求体里会被替换的文本，
     /// 以及 `request.auth` 引用的凭证在不在。
+    ///
+    /// 凭证只看「在不在 / 类型能不能注入」：
+    /// - 推荐传 `presence:`（`CredentialPresenceTable(summaries: model.credentialSummaries)`，纯内存、不解密）；
+    /// - `credentials:` 是兼容旧调用的重载，它会调 `credential(id:)` → 读 vault 文件 + AES-GCM 解密，
+    ///   界面热路径**不要**用它（每次重绘解密一次，见 `docs/MEMORY.md` §3.2 N3）。
     public static func diagnose(
         _ request: APIRequest,
         environment: APIEnvironment? = nil,
         overrides: [String: String] = [:],
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
+        presence: CredentialPresenceProviding? = nil,
         credentials: CredentialProviding? = nil
     ) -> UnresolvedPlaceholders {
-        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        let placeholderProvider = credentialProvider
+            ?? CredentialPlaceholder.makePresenceProvider(presence: presence)
+            ?? CredentialPlaceholder.makeProvider(credentials: credentials)
         return diagnose(
             request,
             resolver: VariableResolver(context: mergedContext(environment: environment, overrides: overrides),
                                        extraProvider: placeholderProvider),
+            presence: presence,
             credentials: credentials
         )
     }
@@ -394,12 +407,16 @@ public enum RequestPreparer {
         _ request: APIRequest,
         variables: [String: String],
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
+        presence: CredentialPresenceProviding? = nil,
         credentials: CredentialProviding? = nil
     ) -> UnresolvedPlaceholders {
-        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        let placeholderProvider = credentialProvider
+            ?? CredentialPlaceholder.makePresenceProvider(presence: presence)
+            ?? CredentialPlaceholder.makeProvider(credentials: credentials)
         return diagnose(
             request,
             resolver: VariableResolver(context: variables, extraProvider: placeholderProvider),
+            presence: presence,
             credentials: credentials
         )
     }
@@ -408,6 +425,7 @@ public enum RequestPreparer {
     public static func diagnose(
         _ request: APIRequest,
         resolver: VariableResolver,
+        presence: CredentialPresenceProviding? = nil,
         credentials: CredentialProviding? = nil
     ) -> UnresolvedPlaceholders {
         let diagnostics = VariableDiagnostics()
@@ -425,10 +443,15 @@ public enum RequestPreparer {
         }
         scanBody(request.body, resolver: resolver)
 
-        // 认证引用：只看凭证在不在（不解密，不碰主密钥以外的东西）。
-        let auth = AuthInjector.inject(auth: request.auth, credentials: credentials)
+        // 认证引用：只看凭证在不在（不解密，不碰主密钥）。`presence` 优先；没给才退回会解密的旧路径。
+        let unresolvedAuth: [String]
+        if let presence {
+            unresolvedAuth = AuthInjector.unresolvedCredentialIDs(auth: request.auth, presence: presence)
+        } else {
+            unresolvedAuth = AuthInjector.inject(auth: request.auth, credentials: credentials).unresolvedCredentials
+        }
         var unresolvedCredentials = diagnostics.unresolvedCredentials
-        for id in auth.unresolvedCredentials where !unresolvedCredentials.contains(id) {
+        for id in unresolvedAuth where !unresolvedCredentials.contains(id) {
             unresolvedCredentials.append(id)
         }
 

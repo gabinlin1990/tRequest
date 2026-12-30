@@ -472,4 +472,114 @@ final class RequestHistoryStoreTests: XCTestCase {
         XCTAssertEqual(RequestHistoryEditing.uniqueRequestName("  ", existing: []), "历史请求")
         XCTAssertEqual(RequestHistoryEditing.uniqueRequestName("  列用户 ", existing: []), "列用户", "去掉首尾空白")
     }
+
+    // MARK: - 增量追加（Q3 / N4）：不重读整份文件
+
+    func testAppendUsingExistingListDoesNotReadFile() throws {
+        let root = makeTemporaryDirectory()
+        let stats = IOStats()
+        let store = RequestHistoryStore(projectRootURL: root, stats: stats)
+
+        // 先写两条进去
+        var entries = try store.append(makeEntry(timestamp: date("2026-12-30T01:00:00Z")), to: [])
+        entries = try store.append(makeEntry(timestamp: date("2026-12-30T01:01:00Z")), to: entries)
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(stats.fileReads, 0, "用内存列表追加不该重读文件")
+        XCTAssertEqual(stats.fileWrites, 2)
+
+        // 第三条：仍然 0 次读盘、只写 1 次
+        entries = try store.append(makeEntry(timestamp: date("2026-12-30T01:02:00Z")), to: entries)
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(stats.fileReads, 0)
+        XCTAssertEqual(stats.fileWrites, 3)
+        XCTAssertEqual(entries.map(\.timestamp), [
+            date("2026-12-30T01:02:00Z"), date("2026-12-30T01:01:00Z"), date("2026-12-30T01:00:00Z")
+        ], "新 → 旧倒序")
+
+        // 对照：旧的 `append(_:)` 重载每次都要 load() 一次
+        let legacyStats = IOStats()
+        let legacy = RequestHistoryStore(projectRootURL: root, stats: legacyStats)
+        _ = try legacy.append(makeEntry(timestamp: date("2026-12-30T01:03:00Z")))
+        XCTAssertEqual(legacyStats.fileReads, 1, "旧重载会整份重读（这条路径 App 已不再用）")
+        XCTAssertEqual(legacyStats.fileWrites, 1)
+    }
+
+    func testAppendUsingExistingListReplacesSameIDAndKeepsOrder() throws {
+        let root = makeTemporaryDirectory()
+        let store = RequestHistoryStore(projectRootURL: root)
+        let sharedID = UUID()
+        let first = makeEntry(id: sharedID, timestamp: date("2026-12-30T01:00:00Z"))
+        let other = makeEntry(timestamp: date("2026-12-30T01:01:00Z"))
+        var entries = try store.append(first, to: [])
+        entries = try store.append(other, to: entries)
+        XCTAssertEqual(entries.map(\.id), [other.id, sharedID])
+
+        // 同 id 再来一条：替换并置顶（不重复）
+        let replacement = makeEntry(id: sharedID, timestamp: date("2026-12-30T01:02:00Z"))
+        entries = try store.append(replacement, to: entries)
+        XCTAssertEqual(entries.map(\.id), [sharedID, other.id])
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(RequestHistoryStore(projectRootURL: root).load().map(\.id), [sharedID, other.id])
+    }
+
+    func testManyAppendsUsingExistingListKeepLimitAndReloadAcrossStores() throws {
+        let root = makeTemporaryDirectory()
+        let stats = IOStats()
+        let store = RequestHistoryStore(projectRootURL: root, limit: 200, stats: stats)
+        let base = date("2026-12-30T00:00:00Z")
+        var entries: [RequestHistoryEntry] = []
+        // 250 次连续追加（超过 200 上限）：每次只用内存列表，不重读文件
+        for index in 0..<250 {
+            let entry = makeEntry(timestamp: base.addingTimeInterval(Double(index)))
+            entries = try store.append(entry, to: entries)
+        }
+        XCTAssertEqual(stats.fileReads, 0, "250 次追加一次都没重读历史文件")
+        XCTAssertEqual(stats.fileWrites, 250)
+        XCTAssertEqual(entries.count, 200, "超过上限丢最旧")
+        XCTAssertEqual(entries.first?.timestamp, base.addingTimeInterval(249))
+        XCTAssertEqual(entries.last?.timestamp, base.addingTimeInterval(50))
+
+        // 跨进程 / 重开：新 store 实例从盘上读回同样的 200 条（格式没变，仍是 history.json）
+        let reopened = RequestHistoryStore(projectRootURL: root)
+        let loaded = reopened.load()
+        XCTAssertEqual(loaded.count, 200)
+        XCTAssertEqual(loaded.map(\.id), entries.map(\.id), "倒序与内容一致")
+        XCTAssertEqual(loaded.first?.timestamp, base.addingTimeInterval(249))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(".trequest/history/history.json").path))
+
+        // 写放大：写盘字节数 = 每份文件大小 × 次数（不是「读 + 解码 + 重编码」的放大）；
+        // 单次写盘的字节数随条目数增长但有上限（200 条封顶）。
+        XCTAssertGreaterThan(stats.bytesWritten, 0)
+        let fileSize = try Data(contentsOf: reopened.fileURL).count
+        let lastWriteSize = try JSONCoding.encode(RequestHistoryFile(entries: entries.map(HistoryRedaction.sanitize))).count
+        XCTAssertGreaterThanOrEqual(lastWriteSize, fileSize - 1, "最后一次写的字节数与盘上文件一致")
+    }
+
+    // MARK: - 历史脱敏后的重放（安全 App 侧接线）
+
+    func testReplayRequestDropsRedactedPlaceholdersButKeepsOtherHeaders() {
+        let request = APIRequest(
+            name: "重放",
+            method: .get,
+            url: "https://api.test/me",
+            queryItems: [
+                KeyValueItem(key: "api_key", value: "k-123"),
+                KeyValueItem(key: "page", value: "2")
+            ],
+            headers: [
+                KeyValueItem(key: "Authorization", value: "Bearer secret-token"),
+                KeyValueItem(key: "X-Trace", value: "trace-1")
+            ]
+        )
+        let entry = RequestHistoryEntry(request: request, statusCode: 200)
+        let sanitized = HistoryRedaction.sanitize(entry)
+        // 盘上的（脱敏）快照里敏感值是占位符
+        XCTAssertEqual(sanitized.request.headers.first(where: { $0.key == "Authorization" })?.value, HistoryRedaction.redactedValue)
+        // replayRequest 去掉占位符、保留其它
+        let replay = entry.replayRequest
+        XCTAssertNil(replay.headers.first { $0.key == "Authorization" }, "脱敏占位符不带去重放")
+        XCTAssertEqual(replay.headers.first(where: { $0.key == "X-Trace" })?.value, "trace-1")
+        XCTAssertNil(replay.queryItems.first { $0.key == "api_key" })
+        XCTAssertEqual(replay.queryItems.first(where: { $0.key == "page" })?.value, "2")
+    }
 }

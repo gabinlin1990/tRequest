@@ -3,14 +3,14 @@ import AppKit
 import TRequestCore
 
 /// 「导入 cURL」窗口（文件菜单打开）：粘贴一条 curl 命令 → 解析成请求 → 加进当前集合并选中。
-/// 窗口写法参考 `EnvironmentManagerWindow`（独立 NSWindow，单例、关闭不释放）。
+/// 窗口写法参考 `EnvironmentManagerWindow`（独立 NSWindow；关窗即释放，重开重建，见 `AuxiliaryWindowHost`）。
 @MainActor
 enum CurlImportWindow {
     private static let windowIdentifier = "tRequest.curlImport"
-    private static var window: NSWindow?
+    private static var host: AuxiliaryWindowHost?
 
     static func show(model: AppModel) {
-        if let window {
+        if let window = host?.window {
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -23,12 +23,13 @@ enum CurlImportWindow {
         candidate.minSize = NSSize(width: 520, height: 320)
         candidate.isReleasedWhenClosed = false
         candidate.center()
-        window = candidate
+        host = AuxiliaryWindowHost(window: candidate, onClose: { host = nil })
         candidate.makeKeyAndOrderFront(nil)
     }
 
+    /// 关掉导入窗口（关窗即释放：`commandText` 里的整条 cURL 一起丢）。
     static func close() {
-        window?.close()
+        host?.window.close()
     }
 }
 

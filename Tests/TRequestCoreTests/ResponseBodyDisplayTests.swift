@@ -349,7 +349,7 @@ final class ResponseBodyDisplayTests: XCTestCase {
         XCTAssertEqual(response.headerValue("x-test"), "1")
         XCTAssertEqual(response.headerValue("X-TEST"), "1")
         XCTAssertNil(response.headerValue("Missing"))
-        XCTAssertEqual(response.bodyText, "{}")
+        XCTAssertEqual(response.bodyText(), "{}")
         XCTAssertEqual(try response.readBody(maxBytes: 1), Data("{".utf8))
         XCTAssertEqual(response.bodyFileURL, response.body.fileURL)
 
