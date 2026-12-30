@@ -165,11 +165,14 @@ public enum CurlGenerator {
 
         var bodyArgs: [String] = []
         if let body = preparation.body {
-            if let text = String(data: body, encoding: .utf8) {
-                bodyArgs.append(dataArgument(text))
+            bodyArgs.append(contentsOf: dataArguments(for: body, warnings: &warnings))
+        } else if let bodyFile = preparation.bodyFile {
+            // 请求体已落盘（大请求体 / 含文件的 multipart / 大 base64）：小文件读回来按原逻辑处理，大文件只给占位。
+            if bodyFile.byteCount <= preparationBodyReadLimit, let body = try? bodyFile.readAll() {
+                bodyArgs.append(contentsOf: dataArguments(for: body, warnings: &warnings))
             } else {
-                bodyArgs.append("--data-binary \(shellQuote("<二进制请求体 \(body.count) 字节（未包含）>"))")
-                warnings.append("请求体不是 UTF-8 文本（\(body.count) 字节）：已用占位文本代替，这条命令不能直接发原请求")
+                bodyArgs.append("--data-binary \(shellQuote("<请求体 \(bodyFile.byteCount) 字节已落盘，未包含>"))")
+                warnings.append("请求体较大（\(bodyFile.byteCount) 字节，已落盘）：cURL 命令里用占位文本代替，这条命令不能直接发原请求")
             }
         }
 
@@ -192,6 +195,18 @@ public enum CurlGenerator {
     private static func isAuthorizationHeader(_ name: String) -> Bool {
         name.caseInsensitiveCompare("Authorization") == .orderedSame
             || name.caseInsensitiveCompare("Proxy-Authorization") == .orderedSame
+    }
+
+    /// 用 `RequestPreparation` 生成 cURL 时最多读回多少字节的落盘请求体（超过只给占位，避免为一条命令把大文件读进内存）。
+    static let preparationBodyReadLimit = 1024 * 1024
+
+    /// 请求体字节 → `-d` / `--data-binary` 占位参数。
+    private static func dataArguments(for body: Data, warnings: inout [String]) -> [String] {
+        if let text = String(data: body, encoding: .utf8) {
+            return [dataArgument(text)]
+        }
+        warnings.append("请求体不是 UTF-8 文本（\(body.count) 字节）：已用占位文本代替，这条命令不能直接发原请求")
+        return ["--data-binary \(shellQuote("<二进制请求体 \(body.count) 字节（未包含）>"))"]
     }
 
     /// `-d '…'`；值以 `@` 开头时用 `--data-raw`（否则 curl 会当成读文件）。

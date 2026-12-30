@@ -340,6 +340,49 @@ final class RequestPreparerTests: XCTestCase {
         XCTAssertTrue(diagnosed.isEmpty, "未启用的条目不会发送，也不该报未定义：\(diagnosed)")
     }
 
+    // MARK: - 解析后 key 为空的条目
+
+    func testResolvedEmptyHeaderKeyIsSkipped() throws {
+        let environment = APIEnvironment(name: "E", variables: [
+            KeyValueItem(key: "empty", value: ""),
+            KeyValueItem(key: "ok", value: "1")
+        ])
+        let request = APIRequest(
+            method: .get,
+            url: "https://api.test/x",
+            headers: [
+                // 原始 key 非空（isUsable 为 true），但解析后变成空串 → 不发空名请求头
+                KeyValueItem(key: "{{empty}}", value: "ghost"),
+                KeyValueItem(key: "  {{empty}}  ", value: "ghost2"),
+                KeyValueItem(key: "X-Ok", value: "{{ok}}")
+            ]
+        )
+        let preparation = try RequestPreparer.prepare(request, environment: environment)
+        XCTAssertEqual(preparation.headers, [HeaderField(name: "X-Ok", value: "1")], "解析后 key 为空的请求头应跳过，不报错")
+        XCTAssertTrue(preparation.unresolved.isEmpty)
+        XCTAssertNil(preparation.headerValue(for: ""))
+        // KeyValueItem.isUsable 只看原始 key（语义不变，解析后为空由 RequestPreparer 丢掉）
+        XCTAssertTrue(request.headers[0].isUsable)
+        XCTAssertTrue(request.headers[1].isUsable)
+    }
+
+    func testResolvedEmptyQueryKeyIsSkipped() throws {
+        let environment = APIEnvironment(name: "E", variables: [KeyValueItem(key: "empty", value: "")])
+        let request = APIRequest(
+            method: .get,
+            url: "https://api.test/x",
+            queryItems: [
+                KeyValueItem(key: "{{empty}}", value: "ghost"),
+                KeyValueItem(key: "q", value: "1")
+            ]
+        )
+        let preparation = try RequestPreparer.prepare(request, environment: environment)
+        let components = try XCTUnwrap(URLComponents(url: preparation.url, resolvingAgainstBaseURL: false))
+        let query = components.queryItems ?? []
+        XCTAssertEqual(query.map(\.name), ["q"], "解析后 key 为空的 query 参数应跳过")
+        XCTAssertEqual(query.first?.value, "1")
+    }
+
     // MARK: - 提示文案
 
     func testHintTextVariants() {

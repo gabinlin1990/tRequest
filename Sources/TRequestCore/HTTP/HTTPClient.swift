@@ -82,6 +82,10 @@ public struct HTTPDownloadProgress: Equatable, Sendable {
 /// 进度回调：已下载字节数 + 预期总字节数（未知为 nil）。
 public typealias HTTPProgressHandler = @Sendable (_ bytesReceived: Int64, _ expectedBytes: Int64?) -> Void
 
+/// 上传进度回调：已发送请求体字节数 + 预期总字节数（未知为 nil）。
+/// 由 `URLSession` 的 `didSendBodyData` 驱动（`dataTask` 与 `uploadTask(fromFile:)` 都会回调），按 `progressInterval` 节流。
+public typealias HTTPUploadProgressHandler = @Sendable (_ bytesSent: Int64, _ totalBytes: Int64?) -> Void
+
 /// 重定向策略。
 public enum HTTPRedirectPolicy: Sendable, Equatable {
     /// 跟随重定向（URLSession 默认）。
@@ -153,6 +157,7 @@ public struct HTTPClient: @unchecked Sendable {
     ///   - timeout: 单请求超时秒数。
     ///   - redirectPolicy: 覆盖实例默认重定向策略。
     ///   - credentials: 凭证来源（`{{cred:<id>}}` 占位符 + `request.auth` 认证注入）。
+    ///   - uploadProgress: 上传进度回调（已发送请求体字节数 / 预期总字节数；按 `progressInterval` 节流）。
     ///   - progress: 下载进度回调（已收到字节数 / 预期总字节数；按 `progressInterval` 节流）。
     public func send(
         _ request: APIRequest,
@@ -160,21 +165,40 @@ public struct HTTPClient: @unchecked Sendable {
         timeout: TimeInterval = 60,
         redirectPolicy: HTTPRedirectPolicy? = nil,
         credentials: CredentialProviding? = nil,
+        uploadProgress: HTTPUploadProgressHandler? = nil,
         progress: HTTPProgressHandler? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
-        let preparation = try RequestPreparer.prepare(request, variables: variables, credentials: credentials)
-        return try await send(preparation, timeout: timeout, redirectPolicy: redirectPolicy, progress: progress)
+        let preparation = try RequestPreparer.prepare(
+            request,
+            variables: variables,
+            credentials: credentials,
+            bodyStorageDirectory: storageDirectory
+        )
+        return try await send(
+            preparation,
+            timeout: timeout,
+            redirectPolicy: redirectPolicy,
+            uploadProgress: uploadProgress,
+            progress: progress
+        )
     }
 
     /// 直接发送已经准备好的请求（变量已解析，见 `RequestPreparer.prepare`）。
+    ///
+    /// 请求体落盘（`preparation.bodyFile != nil`）时用 `uploadTask(with:fromFile:)` 从文件上传，不经过内存；
+    /// 上传结束（成功 / 失败 / 取消）后删掉请求体临时文件。`bodyFile` 是单次消费的：别拿同一份 preparation 发第二次。
     public func send(
         _ preparation: RequestPreparation,
         timeout: TimeInterval = 60,
         redirectPolicy: HTTPRedirectPolicy? = nil,
+        uploadProgress: HTTPUploadProgressHandler? = nil,
         progress: HTTPProgressHandler? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
+        // 上传完 / 失败 / 取消都删掉请求体临时文件（幂等；最后一个引用释放时 RequestBodyFile.deinit 也会删）。
+        let requestBodyFile = preparation.bodyFile
+        defer { requestBodyFile?.deleteFile() }
 
         let urlRequest = preparation.makeURLRequest(timeout: timeout)
         let policy = redirectPolicy ?? self.redirectPolicy
@@ -184,12 +208,23 @@ public struct HTTPClient: @unchecked Sendable {
         let destination = ResponseBody.makeTemporaryFileURL(in: directory)
 
         let gate = ProgressGate(interval: progressInterval, handler: progress)
-        let delegate = StreamingResponseDelegate(policy: policy, destinationURL: destination, progressGate: gate)
+        let uploadGate = ProgressGate(interval: progressInterval, handler: uploadProgress)
+        let delegate = StreamingResponseDelegate(
+            policy: policy,
+            destinationURL: destination,
+            progressGate: gate,
+            uploadProgressGate: uploadGate
+        )
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         let startedAt = DispatchTime.now().uptimeNanoseconds
-        let outcome = try await performStreaming(session: session, request: urlRequest, delegate: delegate)
+        let outcome = try await performStreaming(
+            session: session,
+            request: urlRequest,
+            requestBodyFile: requestBodyFile,
+            delegate: delegate
+        )
         let finishedAt = DispatchTime.now().uptimeNanoseconds
         let durationMs = Double(finishedAt - startedAt) / 1_000_000.0
 
@@ -226,18 +261,25 @@ public struct HTTPClient: @unchecked Sendable {
         try RequestPreparer.prepare(request, resolver: resolver).makeURLRequest(timeout: timeout)
     }
 
-    // MARK: - 发送（流式落盘 + 可取消）
+    // MARK: - 发送（流式落盘 + 可取消 + 文件上传）
 
     private func performStreaming(
         session: URLSession,
         request: URLRequest,
+        requestBodyFile: RequestBodyFile?,
         delegate: StreamingResponseDelegate
     ) async throws -> StreamedResponse {
         let box = TaskBox()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<StreamedResponse, Error>) in
                 delegate.attach(continuation: continuation)
-                let task = session.dataTask(with: request)
+                let task: URLSessionTask
+                if let requestBodyFile {
+                    // 大请求体 / 来自文件：URLSession 直接从磁盘读文件上传，不把请求体塞进内存。
+                    task = session.uploadTask(with: request, fromFile: requestBodyFile.fileURL)
+                } else {
+                    task = session.dataTask(with: request)
+                }
                 box.set(task)
                 task.resume()
             }
@@ -312,6 +354,7 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
     private let policy: HTTPRedirectPolicy
     private let destinationURL: URL
     private let progressGate: ProgressGate
+    private let uploadProgressGate: ProgressGate
 
     private let lock = NSLock()
     private var continuation: CheckedContinuation<StreamedResponse, Error>?
@@ -322,10 +365,30 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
     private var writeError: Error?
     private var finished = false
 
-    init(policy: HTTPRedirectPolicy, destinationURL: URL, progressGate: ProgressGate) {
+    init(
+        policy: HTTPRedirectPolicy,
+        destinationURL: URL,
+        progressGate: ProgressGate,
+        uploadProgressGate: ProgressGate
+    ) {
         self.policy = policy
         self.destinationURL = destinationURL
         self.progressGate = progressGate
+        self.uploadProgressGate = uploadProgressGate
+    }
+
+    /// 上传进度（`didSendBodyData`）：`dataTask` 带 `httpBody` 与 `uploadTask(fromFile:)` 都会回调。
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        uploadProgressGate.emit(
+            received: totalBytesSent,
+            expected: totalBytesExpectedToSend > 0 ? totalBytesExpectedToSend : nil
+        )
     }
 
     func attach(continuation: CheckedContinuation<StreamedResponse, Error>) {

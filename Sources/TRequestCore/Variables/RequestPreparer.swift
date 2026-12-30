@@ -50,8 +50,11 @@ public struct RequestPreparation: Equatable, Sendable {
     public var url: URL
     /// 最终请求头（按解析顺序；同名头不区分大小写，后者覆盖前者；含编码器补的 Content-Type）。
     public var headers: [HeaderField]
-    /// 最终的请求体字节；没有请求体时为 nil。
+    /// 最终的请求体字节；没有请求体、或请求体落盘（见 `bodyFile`）时为 nil。
     public var body: Data?
+    /// 落盘的请求体文件（大请求体 / 含文件的 multipart / 大 base64；`HTTPClient` 用 `uploadTask(with:fromFile:)` 发）。
+    /// 与 `body` 二选一：两者不会同时非 nil。文件在最后一个引用释放或上传结束时删除。
+    public var bodyFile: RequestBodyFile?
     /// 没解析出来的占位符。
     public var unresolved: UnresolvedPlaceholders
     /// 准备过程的提示（例如：请求里手写了同名请求头，认证注入被跳过）。
@@ -62,6 +65,7 @@ public struct RequestPreparation: Equatable, Sendable {
         url: URL,
         headers: [HeaderField] = [],
         body: Data? = nil,
+        bodyFile: RequestBodyFile? = nil,
         unresolved: UnresolvedPlaceholders = UnresolvedPlaceholders(),
         notes: [String] = []
     ) {
@@ -69,9 +73,18 @@ public struct RequestPreparation: Equatable, Sendable {
         self.url = url
         self.headers = headers
         self.body = body
+        self.bodyFile = bodyFile
         self.unresolved = unresolved
         self.notes = notes
     }
+
+    /// 请求体字节数（内存 `body` 或落盘文件，没有请求体时为 0）。
+    public var bodyByteCount: Int {
+        body?.count ?? bodyFile?.byteCount ?? 0
+    }
+
+    /// 请求体是否落盘（`bodyFile != nil`）。
+    public var isBodyFileBacked: Bool { bodyFile != nil }
 
     public var unresolvedVariables: [String] { unresolved.variables }
     public var unresolvedCredentials: [String] { unresolved.credentials }
@@ -85,6 +98,9 @@ public struct RequestPreparation: Equatable, Sendable {
     }
 
     /// 组装可直接交给 `URLSession` 的 `URLRequest`。
+    ///
+    /// 请求体落盘（`bodyFile != nil`）时这里不设 `httpBody`——`HTTPClient` 会用
+    /// `uploadTask(with:fromFile:)` 直接从文件发；调用方自己发的话请按 `bodyFile?.fileURL` 走 uploadTask。
     public func makeURLRequest(timeout: TimeInterval = 60) -> URLRequest {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = method.rawValue
@@ -120,19 +136,22 @@ public enum RequestPreparer {
     /// - Parameters:
     ///   - credentialProvider: `{{cred:<id>}}` 占位符解析器（显式给了就用它，优先于 `credentials`）。
     ///   - credentials: 凭证来源（`CredentialVault` / `CredentialTable`）；同时用于占位符和认证注入。
+    ///   - bodyStorageDirectory: 请求体落盘时的临时目录（nil = 系统临时目录 `tRequest-request-body-cache/`）。
     public static func prepare(
         _ request: APIRequest,
         environment: APIEnvironment?,
         overrides: [String: String] = [:],
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
-        credentials: CredentialProviding? = nil
+        credentials: CredentialProviding? = nil,
+        bodyStorageDirectory: URL? = nil
     ) throws -> RequestPreparation {
         let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
         return try prepare(
             request,
             resolver: VariableResolver(context: mergedContext(environment: environment, overrides: overrides),
                                        extraProvider: placeholderProvider),
-            credentials: credentials
+            credentials: credentials,
+            bodyStorageDirectory: bodyStorageDirectory
         )
     }
 
@@ -141,13 +160,15 @@ public enum RequestPreparer {
         _ request: APIRequest,
         variables: [String: String],
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
-        credentials: CredentialProviding? = nil
+        credentials: CredentialProviding? = nil,
+        bodyStorageDirectory: URL? = nil
     ) throws -> RequestPreparation {
         let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
         return try prepare(
             request,
             resolver: VariableResolver(context: variables, extraProvider: placeholderProvider),
-            credentials: credentials
+            credentials: credentials,
+            bodyStorageDirectory: bodyStorageDirectory
         )
     }
 
@@ -155,10 +176,15 @@ public enum RequestPreparer {
     ///
     /// `credentials` 用来做认证注入（`request.auth` 引用的凭证按 id 取）；nil 时不注入，
     /// 引用了凭证的请求会记进 `unresolved.credentials`。
+    ///
+    /// 请求体走 `BodyEncoder.encodeForUpload`：小请求体进 `body: Data`，大请求体 / 含文件的 multipart /
+    /// 大 base64 落盘到 `bodyStorageDirectory`（nil = 系统临时目录）下的 `bodyFile`，由 `HTTPClient` 用
+    /// `uploadTask(with:fromFile:)` 发。
     public static func prepare(
         _ request: APIRequest,
         resolver base: VariableResolver,
-        credentials: CredentialProviding? = nil
+        credentials: CredentialProviding? = nil,
+        bodyStorageDirectory: URL? = nil
     ) throws -> RequestPreparation {
         let diagnostics = VariableDiagnostics()
         var resolver = base
@@ -170,18 +196,22 @@ public enum RequestPreparer {
         }
 
         // 追加 query 参数（保留 URL 里已经写死的参数）。
+        // 解析后 key 变成空串的条目跳过（`key` 全是 `{{var}}` 且变量为空时不发 `?=value`）。
         let extraQueryItems = request.queryItems.compactMap { item -> URLQueryItem? in
             guard item.isUsable else { return nil }
             let key = resolver.resolve(item.key)
+            guard !key.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
             let value = resolver.resolve(item.value)
             return URLQueryItem(name: key, value: value)
         }
 
         // 请求头（后写的覆盖先写的，不区分大小写）。
+        // 解析后 key 变成空串的条目跳过：不发空名请求头，也不报错（`isUsable` 只看原始 key，见 KeyValueItem）。
         var headers: [HeaderField] = []
         var hasExplicitContentType = false
         for item in request.headers where item.isUsable {
             let key = resolver.resolve(item.key).trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { continue }
             let value = resolver.resolve(item.value)
             if key.caseInsensitiveCompare("Content-Type") == .orderedSame {
                 hasExplicitContentType = true
@@ -208,9 +238,17 @@ public enum RequestPreparer {
         }
 
         // 请求体（编码器内部也会走同一个 resolver，所以其中的未定义变量同样会被收集）。
+        // 小请求体留在内存；大请求体 / 含文件的 multipart / 大 base64 流式写到临时文件。
         var bodyData: Data?
-        if let encoded = try BodyEncoder.encode(request.body, resolver: resolver) {
-            bodyData = encoded.data
+        var bodyFile: RequestBodyFile?
+        let bodyDirectory = bodyStorageDirectory ?? RequestBodyFile.defaultDirectory()
+        if let encoded = try BodyEncoder.encodeForUpload(request.body, resolver: resolver, directory: bodyDirectory) {
+            switch encoded.storage {
+            case .memory(let data):
+                bodyData = data
+            case .file(let file):
+                bodyFile = file
+            }
             if !hasExplicitContentType, let contentType = encoded.contentType {
                 setHeader(HeaderField(name: "Content-Type", value: contentType), in: &headers)
             }
@@ -226,6 +264,7 @@ public enum RequestPreparer {
             url: url,
             headers: headers,
             body: bodyData,
+            bodyFile: bodyFile,
             unresolved: UnresolvedPlaceholders(
                 variables: diagnostics.unresolvedVariables,
                 credentials: unresolvedCredentials
