@@ -41,16 +41,16 @@ struct RequestEditorView: View {
         .onChange(of: model.draftName) { _, _ in draftDidChange() }
         .onChange(of: model.draftMethod) { _, _ in draftDidChange() }
         .onChange(of: model.draftRequestMode) { _, newValue in
-            // SSE 不发送请求体：切到 SSE 时把停在「请求体」tab 的视图挪到「参数」。
-            if newValue == .sse, tab == .body { tab = .params }
+            // SSE / WebSocket 不发送请求体：切到它们时把停在「请求体」tab 的视图挪到「参数」。
+            if newValue != .http, tab == .body { tab = .params }
             draftDidChange()
         }
         .onChange(of: model.draftGraphQLEnabled) { _, enabled in
-            // GraphQL 用专用编辑页替代「请求体」：切进 GraphQL 从请求体挪过去，切走时从 GraphQL 挪回请求体（SSE 去参数）。
+            // GraphQL 用专用编辑页替代「请求体」：切进 GraphQL 从请求体挪过去，切走时从 GraphQL 挪回请求体（SSE / WS 去参数）。
             if enabled, tab == .body {
                 tab = .graphql
             } else if !enabled, tab == .graphql {
-                tab = model.draftRequestMode == .sse ? .params : .body
+                tab = model.draftRequestMode == .http ? .body : .params
             }
             draftDidChange()
         }
@@ -102,8 +102,8 @@ struct RequestEditorView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 180)
-            .help("HTTP：普通请求；SSE：Server-Sent Events 事件流（响应逐条显示、可随时停止；不发送请求体，一般用 GET）；GraphQL：query / mutation + variables + operationName，以 JSON 请求体发送、响应按 data / errors 分区展示")
+            .frame(width: 270)
+            .help("HTTP：普通请求；SSE：Server-Sent Events 事件流（响应逐条显示、可随时停止；不发送请求体，一般用 GET）；GraphQL：query / mutation + variables + operationName，以 JSON 请求体发送、响应按 data / errors 分区展示；WebSocket：ws:// / wss:// 长连接，响应区显示收发消息时间线 + 发送框（不发送请求体）")
             Spacer()
             Menu {
                 ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
@@ -128,9 +128,9 @@ struct RequestEditorView: View {
         .padding(.bottom, 8)
     }
 
-    // MARK: - 请求模式（HTTP / SSE / GraphQL）
+    // MARK: - 请求模式（HTTP / SSE / GraphQL / WebSocket）
 
-    /// 分段选择器绑定：把三选模式映射到 `draftRequestMode` + `draftGraphQLEnabled`（互斥，切换不动各自的草稿缓冲）。
+    /// 分段选择器绑定：把四选模式映射到 `draftRequestMode` + `draftGraphQLEnabled`（互斥，切换不动各自的草稿缓冲）。
     private var editorModeBinding: Binding<RequestEditorMode> {
         Binding(
             get: {
@@ -149,12 +149,12 @@ struct RequestEditorView: View {
 
     // MARK: - 分段 tab
 
-    /// 当前模式可用的 tab：SSE 请求不发送请求体，隐藏「请求体」；GraphQL 模式用「GraphQL」页替代「请求体」。
+    /// 当前模式可用的 tab：SSE / WebSocket 请求不发送请求体，隐藏「请求体」；GraphQL 模式用「GraphQL」页替代「请求体」。
     private var visibleTabs: [RequestTab] {
         RequestTab.allCases.filter { item in
             switch item {
             case .body:
-                return model.draftRequestMode != .sse && !model.draftGraphQLEnabled
+                return model.draftRequestMode == .http && !model.draftGraphQLEnabled
             case .graphql:
                 return model.draftGraphQLEnabled
             default:
@@ -208,7 +208,7 @@ struct RequestEditorView: View {
         }
     }
 
-    // MARK: - 模式提示（一条小字：SSE / GraphQL）
+    // MARK: - 模式提示（一条小字：SSE / GraphQL / WebSocket）
 
     @ViewBuilder
     private var sseModeHintBar: some View {
@@ -217,6 +217,12 @@ struct RequestEditorView: View {
                 icon: "point.3.connected.trianglepath.dotted",
                 text: "GraphQL 请求：Query / Variables / Operation Name 打成 JSON 请求体发送，Content-Type 为 application/json（手写了同名头就不覆盖）；方法 / URL 照旧（一般用 POST，URL 填 GraphQL endpoint）。切回 HTTP / SSE 后原来的草稿还在。",
                 help: "GraphQL over HTTP：请求体 {\"query\":…,\"variables\":{…},\"operationName\":…}；三个字段都支持 {{变量}}，发送前解析。响应按 data / errors 在响应体上方显示结果条。"
+            )
+        } else if model.draftRequestMode == .websocket {
+            modeHintRow(
+                icon: "bolt.horizontal.circle",
+                text: "WebSocket 请求：URL 填 ws:// 或 wss://（http/https 会按 ws/wss 处理）；连接后在响应区发送文本消息、查看收发时间线。握手会带上参数 / 请求头 / 认证 / Cookie；不发送请求体，不执行后置脚本 / 断言，消息不落盘。",
+                help: "WebSocket：连接固定 GET 握手（无请求体）；地址只能是 ws / wss（http / https 自动映射）。发送文本上限 256 KB，入站单条上限 1 MB；时间线只留最近 500 条 / 2 MB 文本。"
             )
         } else if model.draftRequestMode == .sse {
             modeHintRow(

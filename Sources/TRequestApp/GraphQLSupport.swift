@@ -1,17 +1,19 @@
 import Foundation
 import TRequestCore
 
-/// 请求编辑区的三种模式（分段选择器用）：HTTP / SSE / GraphQL。
+/// 请求编辑区的四种模式（分段选择器用）：HTTP / SSE / GraphQL / WebSocket。
 ///
-/// 模型上只有 `requestMode`（`.http` / `.sse`）与 `graphQL`（非 nil 即 GraphQL 优先，见 `docs/ARCHITECTURE.md` §4）；
-/// 编辑器把两者合成一个三选分段、互斥：
+/// 模型上只有 `requestMode`（`.http` / `.sse` / `.websocket`）与 `graphQL`（非 nil 即 GraphQL 优先，见
+/// `docs/ARCHITECTURE.md` §4）；编辑器把两者合成一个四选分段、互斥：
 /// - HTTP：`requestMode = .http`、`graphQL = nil`；
 /// - SSE：`requestMode = .sse`、`graphQL = nil`；
-/// - GraphQL：`requestMode = .http`（不写 `requestMode` 键）、`graphQL != nil`。
+/// - GraphQL：`requestMode = .http`（不写 `requestMode` 键）、`graphQL != nil`；
+/// - WebSocket：`requestMode = .websocket`、`graphQL = nil`。
 enum RequestEditorMode: String, CaseIterable, Identifiable {
     case http
     case sse
     case graphql
+    case websocket
 
     var id: String { rawValue }
 
@@ -20,21 +22,27 @@ enum RequestEditorMode: String, CaseIterable, Identifiable {
         case .http: return "HTTP"
         case .sse: return "SSE"
         case .graphql: return "GraphQL"
+        case .websocket: return "WebSocket"
         }
     }
 
-    /// 由草稿字段推出当前模式（graphQL 优先，与 Core 的 `graphQL != nil > requestMode` 一致）。
+    /// 由草稿字段推出当前模式（graphQL 优先，与 Core 的 `graphQL != nil > requestMode` 一致；其余按 `requestMode`）。
     static func resolve(graphQLEnabled: Bool, requestMode: RequestMode) -> RequestEditorMode {
         if graphQLEnabled { return .graphql }
-        return requestMode == .sse ? .sse : .http
+        switch requestMode {
+        case .sse: return .sse
+        case .websocket: return .websocket
+        case .http: return .http
+        }
     }
 
-    /// 切到某模式时草稿两个字段应写成什么（互斥：GraphQL 时 `requestMode` 归 `.http`）。
+    /// 切到某模式时草稿两个字段应写成什么（互斥：GraphQL 时 `requestMode` 归 `.http`；WebSocket 时 `graphQL = nil`）。
     static func fields(for mode: RequestEditorMode) -> (requestMode: RequestMode, graphQLEnabled: Bool) {
         switch mode {
         case .http: return (.http, false)
         case .sse: return (.sse, false)
         case .graphql: return (.http, true)
+        case .websocket: return (.websocket, false)
         }
     }
 }

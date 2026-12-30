@@ -233,8 +233,8 @@ final class AppModel: ObservableObject {
 
     /// 响应体分类缓存对应的响应体文件（换响应即失效）。
     private var responseDisplayForFile: URL?
-    /// 发送代次：每次开始 / 取消 / 结束 +1，迟到的进度回调据此丢弃。
-    private var sendGeneration = 0
+    /// 发送代次：每次开始 / 取消 / 结束 +1，迟到的进度回调据此丢弃（WebSocket 状态机在 AppModel+WebSocket.swift 也要读写）。
+    var sendGeneration = 0
 
     // MARK: - SSE 事件流（`requestMode == .sse` 的请求）
 
@@ -248,6 +248,22 @@ final class AppModel: ObservableObject {
         maxEvents: SSEModelLimits.maxRetainedEvents,
         maxDataBytes: SSEModelLimits.maxRetainedDataBytes
     )
+
+    // MARK: - WebSocket（`requestMode == .websocket` 的请求；状态机 / 发送 / 历史在 AppModel+WebSocket.swift）
+
+    /// 当前 WebSocket 连接的状态 + 消息时间线（nil = 当前不是 WebSocket）。非 nil 时响应区显示 WS 视图
+    ///（替代 SSE / 常规响应 tab）。完整消息流不落盘、不进历史；只保留最近若干条（`WebSocketMessageBuffer`）。
+    @Published var wsStream: WebSocketStreamState?
+    /// WebSocket 消费任务（停止 / 切走 / 换项目 / 新发送时取消）。
+    var wsTask: Task<Void, Never>?
+    /// 当前 WebSocket 会话（Core `WebSocketSession` 或单测注入的 fake）。
+    var wsSession: WebSocketSessionProtocol?
+    /// 时间线缓冲（最近 500 条 / 文本 2 MB；超了丢最旧并计 `droppedCount`）。单测可预先换成小上限。
+    var wsMessageBuffer = WebSocketMessageBuffer()
+    /// WebSocket 客户端上限（发送 256 KB 等；默认 `WebSocketLimits.default`，单测可调）。
+    var webSocketLimits = WebSocketLimits.default
+    /// 单测注入：建 WebSocket 会话（默认 nil → 走 Core `WebSocketClient.connect`，用当前网络设置 / 会话配置 / Cookie Jar）。
+    var webSocketConnector: ((RequestPreparation, TimeInterval, CookieJar?) throws -> WebSocketSessionProtocol)?
 
     // MARK: - 请求历史（`.trequest/history/history.json`，不进 Git）
 
@@ -602,7 +618,7 @@ final class AppModel: ObservableObject {
 
     /// 把草稿写回集合树并落盘；成功返回 true。`announce` 控制是否更新提示文案。
     @discardableResult
-    private func persistDraft(announce: Bool) -> Bool {
+    func persistDraft(announce: Bool) -> Bool {
         guard let store else {
             message = "请先新建或打开一个项目"
             return false
@@ -686,9 +702,8 @@ final class AppModel: ObservableObject {
         case .sse:
             startSSE(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
         case .websocket:
-            // WebSocket Core 已落地（TRequestCore/WebSocket/），App 接线在下一轮；先走普通发送路径
-            //（HTTPClient 会以不支持的协议报错，不崩、不卡）。
-            startSend(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
+            // WebSocket：走 `WebSocketClient.connect` 长连接（状态机在 AppModel+WebSocket.swift），不走 HTTPClient。
+            startWebSocket(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
         }
     }
 
@@ -708,11 +723,12 @@ final class AppModel: ObservableObject {
     private func startSend(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
         // 兜底：调用方（send / replayHistoryEntry）都保证当前没有在途发送；万一有，旧任务直接作废。
         sendTask?.cancel()
-        // 普通 HTTP 响应要显示在响应区：清掉当前 SSE 流状态（如果上一发是 SSE）。
+        // 普通 HTTP 响应要显示在响应区：清掉当前 SSE 流 / WebSocket 状态（如果上一发是它们）。
         sseTask?.cancel()
         sseTask = nil
         sseStream = nil
         sseBuffer.clear()
+        clearWebSocketState()
 
         sendGeneration &+= 1
         let generation = sendGeneration
@@ -919,6 +935,8 @@ final class AppModel: ObservableObject {
         preparationWarnings = []
         isSending = true
         sseBuffer.clear()
+        // 上一发是 WebSocket：清掉它的状态 / 时间线（新 SSE 流接管响应区）。
+        clearWebSocketState()
 
         let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
         let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
@@ -1186,7 +1204,7 @@ final class AppModel: ObservableObject {
     /// SSE 流也一样：取消任务并清掉 `sseStream`（旧事件不落到新选中的请求上）。
     /// 不写「请求已取消」之类的错误——调用方紧接着要展示的是新选中的请求（Q9）。
     func abortInFlightSend() {
-        guard sendTask != nil || sseTask != nil || isSending || sseStream != nil else { return }
+        guard sendTask != nil || sseTask != nil || wsSession != nil || isSending || sseStream != nil || wsStream != nil else { return }
         sendTask?.cancel()
         sseTask?.cancel()
         sendTask = nil
@@ -1197,6 +1215,7 @@ final class AppModel: ObservableObject {
         preparationWarnings = []
         sseStream = nil
         sseBuffer.clear()
+        clearWebSocketState()
     }
 
     /// 状态行摘要：响应状态码 + 耗时；有断言 / 脚本错误时补一句。
@@ -1212,7 +1231,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 把执行结果里的 context 写回运行时上下文并落盘（只在有变化时写盘）。
-    private func applyContext(_ updated: [String: String]) {
+    func applyContext(_ updated: [String: String]) {
         guard updated != contextVariables else { return }
         contextVariables = updated
         persistLocalState()
@@ -1233,6 +1252,10 @@ final class AppModel: ObservableObject {
     /// 取消进行中的请求。立即生效：`isSending` 置 false、任务取消、代次 +1（旧任务的一切迟到回调作废）。
     /// SSE 流进行中时等价于「停止 SSE」（`stopSSE`）：相位变「已停止」，已收到的事件保留。
     func cancel() {
+        if wsStream?.isActive == true {
+            stopWebSocket()
+            return
+        }
         if sseStream?.isActive == true {
             stopSSE()
             return
@@ -1380,7 +1403,7 @@ final class AppModel: ObservableObject {
 
     /// 把一条记录追加进历史并落盘（`.trequest/history/history.json`）。写失败只更新 `message`，不打断调用方。
     @discardableResult
-    private func appendHistory(_ entry: RequestHistoryEntry) -> Bool {
+    func appendHistory(_ entry: RequestHistoryEntry) -> Bool {
         guard let historyStore else { return true }
         do {
             // Q3 / N4：用内存里的列表追加，不再每次 `load()` 整份重读历史文件（写一次盘，读 0 次）。
@@ -3080,10 +3103,93 @@ final class AppModel: ObservableObject {
 
     // MARK: - 便利
 
-    private func describe(_ error: Error) -> String {
+    func describe(_ error: Error) -> String {
         if let localized = error as? LocalizedError, let description = localized.errorDescription {
             return description
         }
         return error.localizedDescription
+    }
+}
+
+// MARK: - WebSocket 发送前的簿记（状态机在 AppModel+WebSocket.swift；这里只为读 AppModel 的私有成员）
+
+/// `beginWebSocketSend` 给 `AppModel+WebSocket.swift` 的一次 WebSocket 发送快照
+///（凭证缓存 / 后台准备目录 / 网络设置 / 继承 / Cookie Jar 都在主线程取一次，不跨 await 读 AppModel）。
+struct WebSocketSendEnvironment {
+    let generation: Int
+    let startedAt: Date
+    /// 生效的超时（请求级 `timeoutOverride` > 全局设置 > 60 秒；作为握手超时）。
+    let timeout: TimeInterval
+    let credentials: CredentialCache
+    let scriptCredentialProvider: @Sendable (String) -> String?
+    let context: [String: String]
+    let cacheDirectory: URL?
+    let projectDirectory: URL?
+    let configuration: URLSessionConfiguration
+    let networkSettings: NetworkSettings
+    let inheritance: RequestInheritance?
+    let cookieJar: CookieJar?
+}
+
+extension AppModel {
+    /// 开始一次 WebSocket 连接前的簿记：作废在途 HTTP / SSE / 旧 WS，递增发送代次，清上次响应与旧时间线，
+    /// 状态置「连接中」，返回这一次发送的环境快照。逻辑本体在 `AppModel+WebSocket.swift`。
+    func beginWebSocketSend(request: APIRequest) -> WebSocketSendEnvironment {
+        // 兜底：调用方（send / replayHistoryEntry）都保证当前没有在途发送；万一有，旧任务直接作废。
+        sendTask?.cancel()
+        sendTask = nil
+        sseTask?.cancel()
+        sseTask = nil
+        wsTask?.cancel()
+        wsTask = nil
+        wsSession?.cancel()
+        wsSession = nil
+        sendGeneration &+= 1
+        let generation = sendGeneration
+        responseError = nil
+        response = nil
+        executionResult = nil
+        downloadProgress = nil
+        preparationWarnings = []
+        sseStream = nil
+        sseBuffer.clear()
+        wsMessageBuffer.clear()
+        let startedAt = Date()
+        wsStream = WebSocketStreamState(phase: .connecting, url: request.url, startedAt: startedAt)
+        isSending = true
+
+        // 超时秒数在「设置」里改（@AppStorage 键 requestTimeoutSeconds）；WS 用它当握手超时。
+        let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
+        let defaultTimeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
+        // 一次发送的凭证解密缓存（Q11 / N3）：同 id 只解一次，发送结束随这次调用释放。
+        let tokenService = makeCredentialTokenService()
+        let credentials = CredentialCache(credentialVault, tokenService: tokenService)
+        let scriptCredentialProvider: @Sendable (String) -> String? = { id in
+            credentials.credential(id: id)?.secretValue
+        }
+        return WebSocketSendEnvironment(
+            generation: generation,
+            startedAt: startedAt,
+            timeout: request.effectiveTimeout(default: defaultTimeout),
+            credentials: credentials,
+            scriptCredentialProvider: scriptCredentialProvider,
+            context: contextVariables,
+            cacheDirectory: responseCacheDirectory(),
+            projectDirectory: projectURL,
+            configuration: urlSessionConfiguration,
+            networkSettings: networkSettingsProvider(),
+            inheritance: inheritance(forRequestID: request.id),
+            cookieJar: cookieJarForSending()
+        )
+    }
+
+    /// WebSocket 事件循环里发布准备阶段告警（`preparationWarnings` 的 setter 是 private）。
+    func setWebSocketPreparationWarnings(_ warnings: [String]) {
+        preparationWarnings = warnings
+    }
+
+    /// WebSocket 前置脚本中止时发布执行结果（`executionResult` 的 setter 是 private）。
+    func setWebSocketExecutionResult(_ result: ExecutionResult?) {
+        executionResult = result
     }
 }

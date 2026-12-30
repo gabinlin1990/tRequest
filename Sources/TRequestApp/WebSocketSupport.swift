@@ -1,0 +1,367 @@
+import Foundation
+import TRequestCore
+
+// MARK: - 会话抽象（Core 真实实现 + 单测 fake）
+
+/// App 侧的 WebSocket 会话抽象：真实实现是 Core 的 `WebSocketSession`，单测注入 fake（不连网、确定性）。
+///
+/// 只暴露 App 接线用到的部分：事件流 / 发送文本 / ping / 关闭 / 取消 / 握手状态码 / 协商子协议。
+/// `ws://` 握手 / 重定向 / TLS / 代理 / Cookie 全在 Core 里做。
+protocol WebSocketSessionProtocol: AnyObject {
+    var events: AsyncStream<WebSocketEvent> { get }
+    var handshakeStatusCode: Int? { get }
+    var negotiatedProtocolName: String? { get }
+    func send(text: String) async throws
+    func ping(timeout: TimeInterval?) async throws
+    func close(code: URLSessionWebSocketTask.CloseCode, reason: String?)
+    func cancel()
+}
+
+extension WebSocketSession: WebSocketSessionProtocol {}
+
+// MARK: - 界面状态
+
+/// WebSocket 连接在界面上的相位。
+enum WSConnectionPhase: Equatable {
+    /// 连接中（准备请求 / 等握手 101）。
+    case connecting
+    /// 在线（握手成功，可收发）。
+    case open
+    /// 已断开（收到 / 发出 close 帧，或连接正常结束）。
+    case closed
+    /// 失败（握手非 101 / 超时 / 网络错误 / 打开后意外断开）。
+    case failed
+    /// 用户点了「停止」（立即取消，不等 close 帧）。
+    case stopped
+
+    var title: String {
+        switch self {
+        case .connecting: return "连接中…"
+        case .open: return "在线"
+        case .closed: return "已断开"
+        case .failed: return "失败"
+        case .stopped: return "已停止"
+        }
+    }
+
+    /// 是否还在进行中（连接中或在线）。
+    var isActive: Bool { self == .connecting || self == .open }
+}
+
+/// 消息方向：发送 / 接收。
+enum WSDirection: String, Equatable {
+    case sent
+    case received
+
+    /// 时间线里的方向箭头。
+    var arrow: String {
+        switch self {
+        case .sent: return "↑"
+        case .received: return "↓"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .sent: return "发送"
+        case .received: return "接收"
+        }
+    }
+}
+
+/// 消息类型：文本 / 二进制。
+enum WSKind: Equatable {
+    case text
+    case binary
+
+    var displayName: String {
+        switch self {
+        case .text: return "文本"
+        case .binary: return "二进制"
+        }
+    }
+}
+
+/// 时间线上的一条消息（**不落盘、不进历史**）。
+///
+/// 文本存原文（界面保留上限由 `WebSocketMessageBuffer` 按总字节裁剪）；
+/// 二进制只留 Core 给的前 64 字节预览 + 总字节数，不整块留存（内存约定，见 `docs/MEMORY.md`）。
+struct WSMessageItem: Identifiable, Equatable {
+    /// 单调递增序号（在当前时间线内唯一；「清空」后从 1 重新开始）。
+    let id: Int
+    let direction: WSDirection
+    let kind: WSKind
+    let time: Date
+    /// 文本消息原文（二进制为 nil）。
+    let text: String?
+    /// 二进制消息预览（前 `WebSocketLimits.binaryPreviewBytes` 字节；文本为空）。
+    let preview: Data
+    /// 字节数：文本按 UTF-8，二进制为总字节数。
+    let byteCount: Int
+}
+
+/// WebSocket 连接在界面上的状态快照（`AppModel.wsStream`）。
+struct WebSocketStreamState: Equatable {
+    var phase: WSConnectionPhase
+    /// 连接地址（准备后是解析过变量的最终 URL）。
+    var url: String
+    var startedAt: Date
+    var endedAt: Date?
+    /// 保留的消息（最旧 → 最新，最多 `WSModelLimits.maxRetainedMessages` 条 / 文本总量上限内）。
+    var messages: [WSMessageItem] = []
+    /// 本次连接累计发送的文本消息数（含已被挤掉的）。
+    var sentCount: Int = 0
+    /// 本次连接累计接收的消息数（含已被挤掉的）。
+    var receivedCount: Int = 0
+    /// 因为超出保留上限被挤掉的最旧消息数。
+    var droppedCount: Int = 0
+    /// 握手响应状态码（101 = 成功；失败时如 401）。
+    var handshakeStatusCode: Int?
+    /// 服务端协商的子协议（`Sec-WebSocket-Protocol`）。
+    var protocolName: String?
+    /// 连接失败文案（握手非 101 / 超时 / 网络错误 / 前置脚本中止 / 准备失败）。
+    var errorMessage: String?
+    /// 关闭码（`URLSessionWebSocketTask.CloseCode.rawValue`，如 1000）。
+    var closeCode: Int?
+    /// 关闭原因（close 帧里的文本）。
+    var closeReason: String?
+    /// 是否干净关闭。
+    var closeWasClean: Bool?
+    /// 上一次 ping 的往返延迟（毫秒）。
+    var lastPingMs: Double?
+    /// 正在等 ping 的 pong。
+    var isPinging: Bool = false
+    /// Ping 失败文案（超时 / 连接已关）。
+    var pingError: String?
+    /// 最近一次发送失败的内联文案（连接未打开 / 消息过大 / 底层错误）；发送成功后清空。
+    var sendError: String?
+
+    var isActive: Bool { phase.isActive }
+
+    /// 已结束时的总耗时（毫秒）；还在进行中时为 nil。
+    var durationMs: Double? {
+        guard let endedAt else { return nil }
+        return max(0, endedAt.timeIntervalSince(startedAt) * 1000)
+    }
+}
+
+/// WebSocket 界面侧的保留上限（内存约定：时间线只留最近 N 条 / 文本总量 2 MB，二进制只留预览）。
+enum WSModelLimits {
+    /// 时间线最多保留多少条消息（再多就挤掉最旧的）。
+    static let maxRetainedMessages = 500
+    /// 保留的**文本**消息总字节上限（2 MB；二进制只算预览大小、几乎不占）。
+    static let maxRetainedTextBytes = 2 * 1024 * 1024
+    /// 时间线一行预览的最大字符数。
+    static let previewCharacterLimit = 120
+    /// 详情里文本最多显示多少个字符（超出截断并提示）。
+    static let detailCharacterLimit = 8192
+    /// 二进制预览在详情里最多显示多少个字节。
+    static let binaryPreviewDisplayBytes = 64
+}
+
+/// 时间线缓冲：按条数 + 文本总字节两个上限裁剪最旧的消息，并计丢弃数（纯逻辑，单测覆盖）。
+struct WebSocketMessageBuffer {
+    /// 当前保留的消息（最旧 → 最新）。
+    private(set) var items: [WSMessageItem] = []
+    /// 因为超出上限被挤掉的消息总数（含被挤掉的文本 / 二进制）。
+    private(set) var droppedCount: Int = 0
+    /// 累计追加过的消息数（含被挤掉的；也用作消息 id 序号）。
+    private(set) var totalAppended: Int = 0
+    /// 当前保留的文本消息总字节数。
+    private(set) var retainedTextBytes: Int = 0
+    let maxMessages: Int
+    let maxTextBytes: Int
+
+    init(
+        maxMessages: Int = WSModelLimits.maxRetainedMessages,
+        maxTextBytes: Int = WSModelLimits.maxRetainedTextBytes
+    ) {
+        self.maxMessages = max(1, maxMessages)
+        self.maxTextBytes = max(0, maxTextBytes)
+    }
+
+    /// 追加一条消息（自动分配 id = 累计序号）；超出条数或文本字节上限时丢最旧的并计 `droppedCount`。
+    @discardableResult
+    mutating func append(
+        direction: WSDirection,
+        kind: WSKind,
+        text: String? = nil,
+        preview: Data = Data(),
+        byteCount: Int,
+        time: Date = Date()
+    ) -> WSMessageItem {
+        totalAppended += 1
+        let item = WSMessageItem(
+            id: totalAppended,
+            direction: direction,
+            kind: kind,
+            time: time,
+            text: text,
+            preview: preview,
+            byteCount: max(0, byteCount)
+        )
+        items.append(item)
+        if kind == .text { retainedTextBytes += item.byteCount }
+        while (items.count > maxMessages || retainedTextBytes > maxTextBytes), !items.isEmpty {
+            let removed = items.removeFirst()
+            if removed.kind == .text { retainedTextBytes -= removed.byteCount }
+            droppedCount += 1
+        }
+        return item
+    }
+
+    /// 清空时间线并复位计数（「清空」按钮：连接不断，从 0 重新计）。
+    mutating func clear() {
+        items.removeAll()
+        droppedCount = 0
+        totalAppended = 0
+        retainedTextBytes = 0
+    }
+}
+
+/// WebSocket 视图的纯逻辑小工具（预览 / 格式化 / 关闭码 / 计数文案；单测覆盖）。
+enum WSDisplaySupport {
+    // MARK: 字节 / 文本
+
+    /// 字节数文案：`512 B` / `1.2 KB` / `2.50 MB`。
+    static func formatByteCount(_ count: Int) -> String {
+        let bytes = max(0, count)
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024) }
+        return String(format: "%.2f MB", Double(bytes) / (1024 * 1024))
+    }
+
+    /// 时间线一行里的文本预览：空白压成单个空格；空 / 纯空白给占位文案；超长截断加「…」。
+    static func textPreview(_ text: String, limit: Int = WSModelLimits.previewCharacterLimit) -> String {
+        let collapsed = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        if collapsed.isEmpty {
+            return text.isEmpty ? "（空文本）" : "（空白文本）"
+        }
+        guard limit > 0 else { return "" }
+        if collapsed.count <= limit { return collapsed }
+        return String(collapsed.prefix(limit)) + "…"
+    }
+
+    /// 十六进制小写、空格分隔；`limit` = 最多显示多少字节（默认 64）。
+    static func hexString(_ data: Data, limit: Int = WSModelLimits.binaryPreviewDisplayBytes) -> String {
+        guard limit > 0 else { return "" }
+        return data.prefix(limit).map { String(format: "%02x", $0) }.joined(separator: " ")
+    }
+
+    /// 二进制消息摘要：`[binary 1.2 KB] 61 62 …`（预览不足总长时末尾加 `…`）。
+    static func binarySummary(byteCount: Int, preview: Data) -> String {
+        let head = "[binary \(formatByteCount(byteCount))]"
+        let hex = hexString(preview)
+        if hex.isEmpty { return head }
+        return preview.count < byteCount ? "\(head) \(hex) …" : "\(head) \(hex)"
+    }
+
+    /// 时间线一行的内容：文本走 `textPreview`，二进制走 `binarySummary`。
+    static func linePreview(of item: WSMessageItem) -> String {
+        switch item.kind {
+        case .text: return textPreview(item.text ?? "")
+        case .binary: return binarySummary(byteCount: item.byteCount, preview: item.preview)
+        }
+    }
+
+    /// 详情面板的显示文本：文本截断到 `limit` 个字符；二进制显示预览十六进制 + 总大小说明。
+    static func detail(
+        of item: WSMessageItem,
+        limit: Int = WSModelLimits.detailCharacterLimit
+    ) -> (text: String, isTruncated: Bool, totalCharacters: Int) {
+        switch item.kind {
+        case .text:
+            let full = item.text ?? ""
+            let total = full.count
+            guard limit > 0, total > limit else { return (full, false, total) }
+            return (String(full.prefix(limit)), true, total)
+        case .binary:
+            let hex = hexString(item.preview)
+            let note = "（二进制消息：共 \(formatByteCount(item.byteCount))（\(item.byteCount) 字节），仅保留前 \(item.preview.count) 字节预览）"
+            return (hex.isEmpty ? "（空二进制消息）\n\n\(note)" : "\(hex)\n\n\(note)", false, item.byteCount)
+        }
+    }
+
+    // MARK: 时间 / 耗时
+
+    /// 「HH:mm:ss」时间文案。
+    static func timestampText(_ date: Date) -> String {
+        timestampFormatter.string(from: date)
+    }
+
+    /// 耗时文案：< 1 秒显示毫秒，否则显示秒（两位小数）。
+    static func durationText(_ milliseconds: Double) -> String {
+        let ms = max(0, milliseconds)
+        if ms < 1000 {
+            return String(format: "%.0f ms", ms)
+        }
+        return String(format: "%.2f s", ms / 1000)
+    }
+
+    private static let timestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    // MARK: 状态 / 计数文案
+
+    /// 关闭码说明：`1000 正常关闭`；不认识的码只给数字。
+    static func closeCodeText(_ code: Int) -> String {
+        guard let name = closeCodeNames[code] else { return "\(code)" }
+        return "\(code) \(name)"
+    }
+
+    private static let closeCodeNames: [Int: String] = [
+        1000: "正常关闭",
+        1001: "离开",
+        1002: "协议错误",
+        1003: "不支持的数据类型",
+        1005: "未提供关闭码",
+        1006: "异常断开",
+        1007: "数据格式错误",
+        1008: "策略违规",
+        1009: "消息过大",
+        1010: "扩展协商失败",
+        1011: "内部错误",
+        1012: "服务重启",
+        1013: "稍后再试",
+        1015: "TLS 握手失败"
+    ]
+
+    /// 顶栏状态说明：已断开带关闭码 / 原因，失败带错误文案。
+    static func statusDetail(for state: WebSocketStreamState) -> String {
+        switch state.phase {
+        case .connecting:
+            return "正在连接…"
+        case .open:
+            if let proto = state.protocolName, !proto.isEmpty { return "在线 · 子协议 \(proto)" }
+            return "在线"
+        case .closed:
+            var parts: [String] = []
+            if let code = state.closeCode { parts.append(closeCodeText(code)) }
+            if let reason = state.closeReason, !reason.isEmpty { parts.append("原因：\(reason)") }
+            return parts.isEmpty ? "已断开" : "已断开 · " + parts.joined(separator: " · ")
+        case .failed:
+            return state.errorMessage ?? "连接失败"
+        case .stopped:
+            return "已停止"
+        }
+    }
+
+    /// 收发 / 丢弃计数文案：`发送 2 · 接收 3`（有丢弃时补 `· 丢弃 1`）。
+    static func countsText(sent: Int, received: Int, dropped: Int) -> String {
+        var text = "发送 \(sent) · 接收 \(received)"
+        if dropped > 0 { text += " · 丢弃 \(dropped)" }
+        return text
+    }
+
+    /// Ping 延迟文案：`12 ms` / `Ping…` / `失败` / `—`。
+    static func pingText(lastPingMs: Double?, isPinging: Bool, failed: Bool) -> String {
+        if isPinging { return "Ping…" }
+        if failed { return "失败" }
+        if let lastPingMs { return String(format: "%.0f ms", max(0, lastPingMs)) }
+        return "—"
+    }
+}
