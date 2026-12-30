@@ -200,6 +200,9 @@ final class NetworkSettingsTests: XCTestCase {
         let expected = "Basic " + Data("alice:pw".utf8).base64EncodedString()
         XCTAssertEqual(settings.preemptiveProxyAuthorizationHeader(for: httpURL), expected)
         XCTAssertNil(settings.preemptiveProxyAuthorizationHeader(for: httpsURL), "HTTPS 走 CONNECT 挑战，代理凭据不能写进内层请求")
+        // 明文 ws://（WebSocket 握手）与 http:// 同理预置；wss:// 走 CONNECT，不预置。
+        XCTAssertEqual(settings.preemptiveProxyAuthorizationHeader(for: URL(string: "ws://example.test/chat")!), expected)
+        XCTAssertNil(settings.preemptiveProxyAuthorizationHeader(for: URL(string: "wss://example.test/chat")!), "wss 走 CONNECT 挑战")
         settings.proxy = .manual(ManualProxySettings(kind: .socks, host: "p", port: 1080, username: "alice", password: "pw"))
         XCTAssertNil(settings.preemptiveProxyAuthorizationHeader(for: httpURL), "SOCKS 不走 Proxy-Authorization 头")
         settings.proxy = .manual(ManualProxySettings(kind: .http, host: "p", port: 8080, username: ""))

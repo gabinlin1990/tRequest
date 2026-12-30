@@ -5,7 +5,7 @@ tRequest 是本机运行、本地优先的 API 调试工具：请求、凭证、
 ## 会拒绝（不发送）
 
 - **非法请求头**：头名必须是 RFC 7230 token（不能有空名、空格、冒号、CR / LF、控制字符、非 ASCII）；头值不能含 CR / LF / NUL / 其它控制字符（HTAB 允许）。解析后的请求头（含环境变量、脚本 `env.set`、`{{cred:…}}`、认证注入、`Content-Type`）统一校验，非法的**跳过**并记进 `RequestPreparation.warnings`；脚本 `request.setHeader` / `setHeaders` 直接报错；cURL `-H` 记 warning 忽略。
-- **非 http / https 协议**：`file:` / `ftp:` / `gopher:` / `data:` 等在准备阶段与发送前直接报 `unsupportedScheme`；重定向到非 http(s) 目标不跟随（3xx 原样返回）；cURL 导入给 warning。
+- **非 http / https 协议**：`file:` / `ftp:` / `gopher:` / `data:` 等在准备阶段与发送前直接报 `unsupportedScheme`；重定向到非 http(s) 目标不跟随（3xx 原样返回）；cURL 导入给 warning。唯一例外：`RequestMode.websocket`（非 `.http` / `.sse`）额外允许 `ws` / `wss`（`http` / `https` 映射成 `ws` / `wss` 握手），其它协议仍拒；`HTTPClient.send` 仍只放行 http(s)（`ws://` URL 不会被 HTTP 层发出去）；WebSocket 模式忽略请求体、不列 multipart 外部文件。
 - **跨 origin 重定向的凭据**：目标 host / 端口 / 协议与初始请求不同（含 `https → http` 降级）时剥离 `Authorization` / `Proxy-Authorization` / `Cookie`；同源保留（URLSession 会清掉凭据头，由初始请求补回）。
 - **脚本超出保护能力**：`ScriptLimits.requireTimeoutEnforcement`（默认开）下，拿不到 / 设不上执行超时上限时**拒绝执行脚本**（不会静默无超时地跑）；脚本源码超过 `maxScriptCharacters`（默认 200 000 字符）拒绝执行；日志条数 200 / 单条 4000 / 总长 20 000 封顶。
 - **非法 multipart 文件路径**：为空、含 NUL、指向目录时报 `invalidFilePath`；multipart 的 `Content-Type` / 字段名 / 文件名去掉 CR / LF 与控制字符（引号、反斜杠转义），`Content-Type` 只保留第一个 CR/LF 之前的部分。

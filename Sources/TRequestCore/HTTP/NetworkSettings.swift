@@ -349,8 +349,9 @@ extension NetworkSettings {
     /// 所以 HTTP 目标在有用户名时预置这个头（已经手写了 `Proxy-Authorization` 的不覆盖）。
     /// - HTTPS 目标返回 nil（`Proxy-Authorization` 在隧道请求上，不能写进内层请求——那会发给目标站点）。
     /// - 非手动代理 / 没填用户名 / SOCKS → nil。
+    /// - 明文 `ws://`（WebSocket 握手，`WebSocketClient` 用）与 `http://` 同理：走手动 HTTP 代理时同样预置。
     public func preemptiveProxyAuthorizationHeader(for url: URL) -> String? {
-        guard url.scheme?.lowercased() == "http" else { return nil }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "ws" else { return nil }
         guard case .manual(let proxy) = proxy, proxy.isValid, proxy.kind == .http else { return nil }
         let username = proxy.username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !username.isEmpty else { return nil }
