@@ -91,6 +91,12 @@ struct TRequestApp: App {
             .keyboardShortcut("p", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil)
 
+            // 没有快捷键：⇧⌘I 已给「导入 cURL…」、⇧⌘O / ⇧⌘P / ⇧⌘E 也都占用。
+            Button(L10n.t("导入 Insomnia…", "Import Insomnia…")) {
+                model.chooseInsomniaImportFile()
+            }
+            .disabled(model.projectURL == nil)
+
             Button(L10n.t("导出 OpenAPI…", "Export OpenAPI…")) {
                 model.beginOpenAPIExport()
             }

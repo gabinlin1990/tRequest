@@ -196,6 +196,7 @@ struct HelpView: View {
         (L10n.t("导入 cURL…", "Import cURL…"), "⇧⌘I"),
         (L10n.t("导入 OpenAPI…", "Import OpenAPI…"), "⇧⌘O"),
         (L10n.t("导入 Postman…", "Import Postman…"), "⇧⌘P"),
+        (L10n.t("导入 Insomnia…", "Import Insomnia…"), L10n.t("仅菜单", "Menu only")),
         (L10n.t("导出 OpenAPI…", "Export OpenAPI…"), "⇧⌘E"),
         (L10n.t("Git 面板…", "Git Panel…"), "⇧⌘G"),
         (L10n.t("复制为 cURL", "Copy as cURL"), "⇧⌘C"),
@@ -233,6 +234,6 @@ struct HelpView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
-        .frame(width: 440, height: 474, alignment: .topLeading)
+        .frame(width: 440, height: 498, alignment: .topLeading)
     }
 }

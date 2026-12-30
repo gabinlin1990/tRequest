@@ -62,6 +62,24 @@ extension AppModel {
         Task { await stagePostmanImport(from: url) }
     }
 
+    /// 文件菜单「导入 Insomnia…」：选 Insomnia 导出的 JSON（格式 v3 / v4 / v5）。
+    func chooseInsomniaImportFile() {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = L10n.t("导入 Insomnia", "Import Insomnia")
+        panel.message = L10n.t("选择 Insomnia 导出的 JSON 文件（格式 v3 / v4 / v5，最大 10 MB）", "Choose an Insomnia export JSON file (format v3 / v4 / v5, up to 10 MB)")
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.prompt = L10n.t("导入", "Import")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await stageInsomniaImport(from: url) }
+    }
+
     /// 后台读文件 + 解析 OpenAPI（≤10 MB，超限 / 读不了 / 解析失败都变成带错误的计划），回主线程设 `importPlan`。
     func stageOpenAPIImport(from url: URL) async {
         guard store != nil else {
@@ -122,6 +140,37 @@ extension AppModel {
         importPlan = plan
     }
 
+    /// 后台读文件 + 解析 Insomnia 导出（≤10 MB，超限 / 读不了 / 解析失败都变成带错误的计划），回主线程设 `importPlan`。
+    func stageInsomniaImport(from url: URL) async {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return
+        }
+        let existingCollectionNames = collections.map(\.name)
+        let existingEnvironmentNames = environments.map(\.name)
+        let sourceName = url.lastPathComponent
+        let plan: ImportPlan
+        do {
+            plan = try await Task.detached(priority: .userInitiated) {
+                let text = try ImportExportSupport.readImportText(at: url)
+                return ImportExportSupport.makeInsomniaPlan(
+                    text: text,
+                    sourceName: sourceName,
+                    existingCollectionNames: existingCollectionNames,
+                    existingEnvironmentNames: existingEnvironmentNames
+                )
+            }.value
+        } catch {
+            plan = ImportPlan(
+                kind: .insomnia,
+                sourceName: sourceName,
+                title: sourceName,
+                errors: [ImportExportSupport.describe(error)]
+            )
+        }
+        importPlan = plan
+    }
+
     /// 关掉导入预览 sheet（取消）。
     func dismissImportPreview() {
         importPlan = nil
@@ -142,9 +191,15 @@ extension AppModel {
         var importedCollections: [CollectionGroup] = []
         if !plan.collections.isEmpty {
             flushDraftQuietly()
-            let actionName = plan.kind == .openAPI
-                ? L10n.t("导入 OpenAPI", "Import OpenAPI")
-                : L10n.t("导入 Postman", "Import Postman")
+            let actionName: String
+            switch plan.kind {
+            case .openAPI:
+                actionName = L10n.t("导入 OpenAPI", "Import OpenAPI")
+            case .postmanCollection, .postmanEnvironment:
+                actionName = L10n.t("导入 Postman", "Import Postman")
+            case .insomnia:
+                actionName = L10n.t("导入 Insomnia", "Import Insomnia")
+            }
             let ok = applyCollectionChange(named: actionName) { collections in
                 let names = ImportExportSupport.uniqueNames(
                     plan.collections.map(\.name),
