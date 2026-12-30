@@ -34,8 +34,9 @@ Xcode 里开发：双击 `Package.swift` 打开 → scheme 选 `TRequestApp` ⌘
 ```
 Sources/TRequestCore/    纯逻辑库（无 AppKit/SwiftUI 依赖）：模型、项目存储、HTTP、变量、
                          凭证、脚本沙箱、批量执行、OpenAPI、Git、报告
-Sources/TRequestApp/     SwiftUI 壳 / 窗口 / 菜单
-Tests/TRequestCoreTests/ XCTest
+Sources/TRequestApp/     SwiftUI 壳 / 窗口 / 菜单；UpdateSupport.swift = AppUpdater 更新器配置 / 入口
+Tests/TRequestCoreTests/ XCTest（核心逻辑）
+Tests/TRequestAppTests/  XCTest（更新器配置与发版脚本一致性校验）
 scripts/                 test.sh / build-app.sh / make-release.sh / release.sh / release.conf / appcast-sign.swift
 Config/Info.plist        版本号（CFBundleShortVersionString / CFBundleVersion）唯一出处；发布构建由 release.sh 改
 Config/AppIcon.icns      可选：存在则打进 app 的 Resources
@@ -51,6 +52,7 @@ docs/                    PRD.md / ARCHITECTURE.md / …
 - 注释和文档中文为主。
 - 项目默认文件模板在 `TRequestCore/Store/ProjectTemplates.swift`，改 `.gitignore` 规则只改那一处。
 - 任何新增能力都问一句：这会不会让明文凭证或大响应体进 Git？
+- **更新器是独立仓库 `~/Projects/mac/AppUpdater`**：`Package.swift` 用 `.package(path: "../AppUpdater")`，本地开发时它和 tRequest 必须同级（worktree 里在 worktree 上一级放 `AppUpdater` 软链接）。更新器配置集中在 `Sources/TRequestApp/UpdateSupport.swift`（签名域标签 `tRequest-appcast-v1` / 公钥 / GitHub 源 / Team `47P7D42GZW`，必须与 `scripts/make-release.sh`、`scripts/appcast-public-key.txt`、`scripts/release.conf` 一致，`Tests/TRequestAppTests` 会校验）。更新面板 / 设置区用 AppUpdaterUI 自带的，不要在 tRequest 里另画更新窗口。正式发布前把 path 依赖换成 GitHub URL 依赖或 submodule（见 `docs/ARCHITECTURE.md`「AppUpdater 集成」）。
 
 ## 提交前
 

@@ -7,6 +7,12 @@
 - `Package.swift` 的 `TRequestApp` target 用 `-sectcreate __TEXT __info_plist`（`unsafeFlags`，路径取 `Context.packageDirectory` 的绝对路径）把 `Config/Info.plist` 嵌进可执行文件：Xcode 里选 scheme `TRequestApp` 按 ⌘R 跑出来的就是正常 app 窗口（菜单栏叫 tRequest、bundle id 生效），不必先打包 `.app`。`Config/Info.plist` 是唯一一份，`scripts/build-app.sh` 打包时也复制它。因为用了 `unsafeFlags`，`TRequestApp` 这个 target 不能被别的包当依赖引用（本项目不需要）。
 - 语言模式：Swift 6 工具链、`swiftLanguageModes: [.v5]`（先不啃严格并发），最低 **macOS 14**。
 - 零第三方运行时依赖（和 tShot 一致的做法）。JS 用系统 `JavaScriptCore`，加密用 `CryptoKit`，网络 `URLSession`，Git 走 `/usr/bin/git`。更新机制用自研 appcast 更新器（`appcast.json` + CryptoKit Ed25519 验签 + zip SHA-256），不引入 Sparkle，零第三方依赖仍然成立。
+- **AppUpdater 集成**：更新逻辑与弹窗抽成独立仓库 `~/Projects/mac/AppUpdater`（SwiftPM 包，产品 `AppUpdaterCore` 纯逻辑 + `AppUpdaterUI` AppKit 面板，Apache-2.0，零第三方依赖）。`Package.swift` 的 `TRequestApp` target 用本地路径依赖 `.package(path: "../AppUpdater")`：
+  - 本地开发要求 `AppUpdater` 与 `tRequest` 同级目录；在 `tRequest-worktrees/<分支>` 里构建时在 worktree 上一级放一个指向 AppUpdater 的软链接。
+  - 正式发布前把 `AppUpdater` 推到 GitHub，`Package.swift` 改成 URL 依赖（`.package(url: "https://github.com/gabinlin1990/AppUpdater.git", ...)`）或 git submodule，否则别人 clone 下来无法编译。
+  - tRequest 侧只动 `Sources/TRequestApp`：`UpdateSupport.swift` 放配置（appName `tRequest`、bundle id、签名域标签 `tRequest-appcast-v1`、Ed25519 公钥（`scripts/appcast-public-key.txt`）、GitHub 源 `gabinlin1990/tRequest`（Gitee 暂不启用）、Team `47P7D42GZW`）、懒加载的 `UpdaterController` 单例、启动后延迟 1.5s 的 `autoCheckIfDue()`；应用菜单加「检查更新…」（`AppUpdaterSupport.shared.checkForUpdates()`）；设置窗「更新」区用 `UpdaterSettingsModel`（自动检查开关 / 版本 / 检查按钮，偏好写 `tRequest.update.preferences.v1`、上次检查 `tRequest.update.lastCheckedAt`）；`AppDelegate` 启动后延迟自动检查。DEBUG 构建额外允许 ad-hoc 安装与回环 appcast 覆盖（`-TREQUESTAppcastURL` / `-TREQUESTReleasesPageURL`），Release 保持 fail-closed。
+  - 更新器产物静态链接进可执行文件（`build-app.sh` / `make-release.sh` 的 app bundle 里没有额外 dylib，`otool -L` 只有系统框架）。
+  - 配置与发版脚本一致性由 `Tests/TRequestAppTests/UpdaterConfigTests.swift` 校验（公钥、签名域标签、GitHub 仓库名、`isAutoCheckDue` 间隔）。
 - **许可证**：Apache License 2.0（根目录 `LICENSE`，与 tShot 一致）。核心功能开源免费；增值功能（批量并发 / Runner 数据驱动 / 报告导出 / 凭证审计 / 高级 OAuth 辅助 / 批量凭证管理）的商业化边界见 PRD 第四节。现阶段不写 license 校验 / paywall，发版前再切。
 - **应用配置**：`Config/Info.plist` 固定包名 `tRequest`、bundle id `io.github.gabinlin1990.trequest`（不变）。App Sandbox 开启（`tRequest.entitlements`，发布构建生效），entitlements 只给：`com.apple.security.network.client`（发任意 HTTP(S) 请求 / 更新检查）、`com.apple.security.files.user-selected.read-write`（用户选择文件/导出）、`com.apple.security.files.bookmarks.app-scope`（记住用户授权过的项目文件夹）、Keychain（凭证 vault 主密钥）。网络服务端、下载目录、麦克风/摄像头等不需要的权限不开。本地开发构建 `scripts/build-app.sh` 是 ad-hoc、不开沙盒（方便用 `TREQUEST_PROJECT_PATH` 指任意目录调试）。
 - **界面语言**：现阶段界面只做简体中文（文案集中放在一个 Catalog 里，方便以后抽取），**不做 9 语翻译**；界面稳定后再抽 L10n 机制，再扩英文 / 多语。`CFBundleDevelopmentRegion` 为 `zh_CN`。
@@ -27,7 +33,8 @@ Sources/
     Report/              表格报告模型（阈值配色）
   TRequestApp/           SwiftUI 壳（macOS 14+），必要时 NSViewRepresentable 包 AppKit
 Tests/
-  TRequestCoreTests/     XCTest
+  TRequestCoreTests/     XCTest（核心逻辑）
+  TRequestAppTests/      XCTest（更新器配置与发版脚本一致性）
 scripts/                 test.sh / build-app.sh / release.sh
 Config/Info.plist
 docs/
@@ -106,7 +113,7 @@ my-project/
 - **M3 脚本 + 断言**：JSC 沙箱、前置/后置、断言套件、上下文链式传递。
 - **M4 OpenAPI + 迁移导入**：3.0/3.1 导入（tags 分组、容错警告）、导出子集；Postman / Insomnia 导入（迁移入口，免费）。
 - **M5 批量运行 + 报告**：并发执行器、统计、表格报告（阈值配色）；Runner 数据驱动（CSV/JSON 数据集）+ JUnit 报告导出（增值功能，商业边界见 PRD 第四节）。
-- **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、发版管线与 appcast 更新器（签名 / 不公证说明见 `docs/RELEASE.md`；已有打包 / appcast / 发布脚本，更新器本身待接入）；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
+- **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、发版管线与 appcast 更新器（签名 / 不公证说明见 `docs/RELEASE.md`；打包 / appcast / 发布脚本与 AppUpdater 更新器接入已完成：菜单「检查更新…」、启动自动检查、设置开关；发布前把更新器的本地 path 依赖换成 GitHub URL 依赖）；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
 - **M7 后期里程碑（M6 之后）**：WebSocket（连接管理、收发帧、消息时间线）、gRPC（proto 定义 / 反射、一元调用与状态码/metadata）。这两个协议已在范围内，只是排在主线之后。
 
 ## 8. 明确不做的

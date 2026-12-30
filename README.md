@@ -44,6 +44,20 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
 
 `scripts/test.sh` 会自动把 `DEVELOPER_DIR` 指到 `/Applications/Xcode.app/Contents/Developer`，所以上面的 `xcode-select` 不切也能跑；`swift build` 只要 CommandLineTools 就够。
 
+## 更新器（AppUpdater）
+
+应用内更新走自研更新器包 [AppUpdater](../../AppUpdater)（独立仓库，`AppUpdaterCore` 纯逻辑 + `AppUpdaterUI` AppKit 面板），不引入 Sparkle。
+
+- **依赖方式**：`Package.swift` 用本地路径依赖 `.package(path: "../AppUpdater")`。本地开发时 `AppUpdater` 仓库必须和 `tRequest` 同级（如 `~/Projects/mac/AppUpdater` 与 `~/Projects/mac/tRequest`）。在 `~/Projects/mac/tRequest-worktrees/<分支>` 这类 worktree 里构建时，也要在 worktree 上一级放一个指向 AppUpdater 的软链接（`ln -s ~/Projects/mac/AppUpdater ../AppUpdater`）。
+- **正式发布前**：把 AppUpdater 推到 GitHub 后，把 `Package.swift` 的路径依赖换成 URL 依赖（`.package(url: "https://github.com/gabinlin1990/AppUpdater.git", ...)`）或 git submodule，否则别人 clone 下来无法编译。
+- **配置位置**：`Sources/TRequestApp/UpdateSupport.swift`。值必须和发版脚本一致：签名域标签 `tRequest-appcast-v1`（`scripts/make-release.sh` 的 `APPCAST_SIGNING_TAG`）、Ed25519 公钥（`scripts/appcast-public-key.txt`）、GitHub 源 `gabinlin1990/tRequest`（`scripts/release.conf` 的 `REPO`；Gitee 暂时留空不启用）、签名 Team `47P7D42GZW`。`Tests/TRequestAppTests/UpdaterConfigTests.swift` 会对照这些脚本文件校验。
+- **入口**：
+  - 菜单「tRequest → 检查更新…」（应用菜单里「关于 tRequest」下面）：调 `AppUpdaterSupport.shared.checkForUpdates()`；检查中 HUD、发现新版本 / 更新说明面板、下载进度面板、安装与重启都由 AppUpdaterUI 提供，tRequest 自己不画更新窗口。
+  - 启动后延迟 1.5 秒调 `autoCheckIfDue()`：24 小时内最多自动检查一次；没新版 / 失败静默。
+  - 设置（⌘,）→「更新」：「自动检查更新」开关（默认开；关掉后不再自动检查、手动检查仍可用）、当前版本、检查更新按钮。偏好存在 `UserDefaults` 的 `tRequest.update.preferences.v1`，上次检查时间 `tRequest.update.lastCheckedAt`（都由 AppUpdater 的 `UpdatePreferencesStore` / 配置前缀 `tRequest.update` 管理）。
+- **依赖调试（仅 DEBUG 构建）**：`-TREQUESTAppcastURL http://127.0.0.1:.../appcast.json` 指到本机假更新源（只认回环地址）；本地 ad-hoc 构建（`build-app.sh`）在 DEBUG 下允许安装同样 ad-hoc 的新包。Release 构建保持 fail-closed。
+- `Config/Info.plist` 不需要 `SUFeedURL`（更新参数都在代码里）。发版签名 / appcast / 上传见 `docs/RELEASE.md`。
+
 ## 开源与许可证
 
 tRequest 以 [Apache License 2.0](LICENSE) 开源，核心功能全部开源免费；后续增值功能（批量并发测试、Runner 数据驱动、报告导出、凭证审计等）的商业化边界见 `docs/PRD.md` 第四节。

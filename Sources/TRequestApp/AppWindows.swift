@@ -1,11 +1,20 @@
 import SwiftUI
 import AppKit
+import AppUpdaterUI
 
 /// 设置窗口（⌘,）。只放界面层偏好，不动项目数据。
+@MainActor
 struct SettingsView: View {
     @AppStorage("requestTimeoutSeconds") private var timeoutSeconds: Double = 60
     @AppStorage("editorFontSize") private var editorFontSize: Double = 12
     @AppStorage("showLineNumbers") private var showLineNumbers: Bool = true
+    /// 更新区状态：自动检查开关读写 AppUpdater 的偏好（`tRequest.update.preferences.v1` 的
+    /// `autoRemindersDisabled` 反向）、版本号、手动检查入口。
+    @StateObject private var updater: UpdaterSettingsModel
+
+    init() {
+        _updater = StateObject(wrappedValue: UpdaterSettingsModel(controller: AppUpdaterSupport.shared))
+    }
 
     var body: some View {
         Form {
@@ -24,19 +33,26 @@ struct SettingsView: View {
                 Stepper("正文字号：\(Int(editorFontSize)) pt", value: $editorFontSize, in: 10...20, step: 1)
                 Toggle("响应体默认显示行号", isOn: $showLineNumbers)
             }
+            Section("更新") {
+                Toggle(updater.autoCheckLabel, isOn: $updater.automaticallyChecksForUpdates)
+                Text(updater.hintText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Text(updater.versionText)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(updater.checkNowTitle) {
+                        updater.checkForUpdates()
+                    }
+                }
+            }
             Section("关于") {
-                LabeledContent("版本", value: Self.versionText)
                 LabeledContent("Bundle ID", value: Bundle.main.bundleIdentifier ?? "—")
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 380)
-    }
-
-    static var versionText: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-        return "\(short) (\(build))"
+        .frame(width: 460, height: 440)
     }
 }
 

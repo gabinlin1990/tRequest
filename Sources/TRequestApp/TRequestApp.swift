@@ -40,6 +40,13 @@ struct TRequestApp: App {
             }
         }
 
+        // 应用菜单 → 关于下面：检查更新（AppUpdater 的检查 / 进度 / 说明面板都由它接管）
+        CommandGroup(after: .appInfo) {
+            Button("检查更新…") {
+                AppUpdaterSupport.shared.checkForUpdates()
+            }
+        }
+
         CommandGroup(replacing: .newItem) {
             Button("新建项目…") {
                 model.createProject()
@@ -131,10 +138,13 @@ struct TRequestApp: App {
 }
 
 /// 让 SwiftPM 构建出来的可执行文件也能正常成为前台 App（有 .app 包时同样适用）。
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        // 启动后延迟 1.5 秒自动检查更新（24h 内最多一次；设置里可关；失败静默）——见 UpdateSupport.swift
+        AppUpdaterSupport.scheduleAutoCheckAfterLaunch()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
