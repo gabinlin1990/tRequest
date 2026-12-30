@@ -369,19 +369,32 @@ struct ResponsePanelView: View {
     }
 
     private func isImageCopyable(_ display: ResponseBodyDisplay, data: Data?) -> Bool {
-        guard let data else { return false }
-        return ResponseImageView.decodedImage(from: data, display: display) != nil
+        guard let data, !data.isEmpty else { return false }
+        return display.isImagePreviewable && data.count <= ResponseImageView.previewByteLimit
     }
 
-    /// 图片响应的「复制」：把解码后的 NSImage 写进剪贴板（可贴进预览 / 文档）。
+    /// 图片响应的「复制」：优先把原始图片字节按对应 UTI 写进剪贴板（不重编码、不掉分辨率）；
+    /// 系统认不出该 MIME 时退回写下采样后的缩略图 NSImage。
     private func copyImage() {
         guard let response = model.response,
               let display = model.responseDisplay,
-              let image = ResponseImageView.decodedImage(from: response.body, display: display) else { return }
+              display.isImagePreviewable,
+              !response.body.isEmpty else { return }
+        let data = response.body
         let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.writeObjects([image])
-        model.message = "已复制图片到剪贴板"
+        if let mime = display.imageFormat?.mimeType ?? display.imageMIMEType,
+           let utType = UTType(mimeType: mime) {
+            pasteboard.clearContents()
+            if pasteboard.setData(data, forType: NSPasteboard.PasteboardType(utType.identifier)) {
+                model.message = "已复制图片到剪贴板"
+                return
+            }
+        }
+        if let preview = ResponseImageView.makePreview(from: data, display: display) {
+            pasteboard.clearContents()
+            pasteboard.writeObjects([preview.image])
+            model.message = "已复制图片到剪贴板"
+        }
     }
 
     /// 另存为：写响应原始字节（完整 body，不是截断后的显示文本）。
