@@ -32,6 +32,8 @@ Sources/
     Scripting/           JavaScriptCore 沙箱 + 宿主桥（request/env/cred/assert）
     Runner/              批量并发执行器 + 统计（avg/p70/p95）+ 状态码分布
     OpenAPI/             OpenAPI 3.0/3.1 导入（容错 + 警告）、导出子集
+    Postman/             Postman Collection v2.1 导入（文件夹→分组、请求、集合变量→环境、脚本仅注释保留）
+    CodeGen/             代码生成（cURL / Swift / Python / JavaScript 片段，纯逻辑）
     Git/                 GitClient：调用 /usr/bin/git，冲突只报告
     Report/              表格报告模型（阈值配色）
   TRequestApp/           SwiftUI 壳（macOS 14+），必要时 NSViewRepresentable 包 AppKit
@@ -46,6 +48,8 @@ docs/
 UI 选 SwiftUI 的理由：表单/列表/导航这类界面用 SwiftUI 代码量最小、原生控件天然合规；性能敏感的编辑器（JSON 正文、响应体）用 `NSViewRepresentable` 包 `NSTextView`。tShot 用 AppKit 是因为满是自绘窗口，这里不是同类问题。
 
 代码编辑器 / 只读代码查看器统一走组件 `TRequestApp/CodeTextEditor.swift`（`NSTextView` 包在 `NSScrollView` 里：等宽字体、行号尺、关智能替换、Tab 插空格、系统查找条 `usesFindBar`、系统语义色 JSON 高亮、自带撤销栈；`Components.swift` 的 `CodeEditor` 是它的 SwiftUI 便利包装，请求体与响应体共用）。JSON 的容错词法扫描、校验（行列）、保序 2 空格格式化 / 压缩在 `TRequestCore/JSON/`（自写扫描 + 递归下降，不走 `JSONSerialization`，键序 / 数字原文 / 转义逐字保留）；响应体分类（JSON / HTML / XML / 文本 / 图片 / 二进制）在 `ResponseBodyDisplay.swift`（只看 Content-Type + 前 4 KB，不解码整段、不解析 JSON）；文本显示片段在 `ResponseTextSlice.swift`（按 `limit × 4` 字节前缀解码、按 Character 截断）；Pretty 格式化只在用户切到 Pretty 时按需对该片段跑 `JSONTools.prettyJSON`（默认 Raw 不解析），显示文本同一时间只留一份（`AppModel.responseTextView`）。
+
+迁移与代码生成的 App 侧接线：文件菜单「导入 cURL…（⇧⌘I）/ 导入 OpenAPI…（⇧⌘O）/ 导入 Postman…（⇧⌘P）/ 导出 OpenAPI…（⇧⌘E）」。纯规则在 `TRequestApp/ImportExportSupport.swift`（读文件 10 MB 上限、集合 / 环境重名去重、Postman 环境自动识别与 secret 留空、导出写盘、复制文案）；流程在 `TRequestApp/AppModel+ImportExport.swift`（NSOpenPanel / NSSavePanel、`Task.detached` 后台解析或导出、回主线程更新 `importPlan` / `exportSheet`）；`ContentView` 用 sheet 展示 `ImportPreviewSheet` / `OpenAPIExportSheet`。导入的集合走 `applyCollectionChange`（写盘 + 集合级撤销；`restore` 会删掉快照里没有的集合文件），Postman 环境 / 集合变量环境走 `store.save(environment:)`（不进撤销栈）。「复制为代码」在请求编辑区按钮菜单、侧栏右键子菜单、编辑菜单，按当前环境用 `CodeGenerator.generateDetailed(language:request:environment:)`。
 
 ## 1. 项目目录模型（Git 为单元）
 

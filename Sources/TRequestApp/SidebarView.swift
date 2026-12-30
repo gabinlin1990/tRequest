@@ -339,6 +339,9 @@ struct SidebarView: View {
             Button("在 Finder 中显示集合文件") {
                 model.revealInFinder(collectionID: section.id)
             }
+            Button("导出为 OpenAPI…") {
+                model.beginOpenAPIExport(scopeCollectionID: section.id)
+            }
             Button(model.collapsedCollectionIDs.contains(section.id) ? "展开" : "折叠") {
                 let expanded = expansion(for: section.id)
                 expanded.wrappedValue.toggle()
@@ -512,6 +515,13 @@ struct SidebarView: View {
             }
             Button("复制为 cURL") {
                 model.copyRequestAsCurl(id: request.id)
+            }
+            Menu("复制为代码") {
+                ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
+                    Button(language.displayName) {
+                        model.copyRequestAsCode(id: request.id, language: language)
+                    }
+                }
             }
         }
 

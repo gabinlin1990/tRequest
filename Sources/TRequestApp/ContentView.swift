@@ -23,6 +23,14 @@ struct ContentView: View {
                 .padding(.bottom, 12)
             }
         }
+        .sheet(item: $model.importPlan) { plan in
+            ImportPreviewSheet(plan: plan)
+                .environmentObject(model)
+        }
+        .sheet(item: $model.exportSheet) { state in
+            OpenAPIExportSheet(state: state)
+                .environmentObject(model)
+        }
     }
 
     // MARK: - 工具栏（unified toolbar）
