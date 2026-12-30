@@ -41,6 +41,15 @@ struct SidebarSection: Identifiable, Hashable {
     let nodes: [SidebarNode]
 }
 
+/// 请求继承到的认证摘要（请求自身 `auth` 为 `.none` 时显示在认证 tab 的小字）。
+struct InheritedAuthSummary: Equatable {
+    /// 来源层名字（集合名或分组名）。
+    let sourceName: String
+    /// true = 来自分组；false = 来自集合。
+    let isGroup: Bool
+    let auth: APIAuthRef
+}
+
 /// 「导入 cURL」的结果（导入窗口据此显示状态）。
 enum CurlImportOutcome: Equatable {
     case imported(requestID: UUID, requestName: String, collectionName: String, warnings: [String])
@@ -136,6 +145,8 @@ final class AppModel: ObservableObject {
     @Published var draftURL: String = "https://httpbin.org/get"
     @Published var draftQueryItems: [KeyValueItem] = []
     @Published var draftHeaders: [KeyValueItem] = []
+    /// 请求级变量（多级变量作用域的最高层；条目可标 `isSecret`，真值只落本机 `.trequest/secrets.json`）。
+    @Published var draftVariables: [KeyValueItem] = []
     @Published var draftBodyKind: DraftBodyKind = .none
     /// raw 请求体文本：JSON 与文本类型共用这一个编辑缓冲（两者互切不丢文字）。
     @Published var draftBodyText: String = ""
@@ -619,6 +630,8 @@ final class AppModel: ObservableObject {
         let projectDirectory = projectURL
         let uploadStorage = urlSessionConfiguration
         let networkSettings = networkSettingsProvider()
+        // 集合 / 分组继承信息（变量 / 默认请求头 / 默认认证）：按请求 id 在当前集合树里解析（重放历史同理；找不到就不传）。
+        let inheritance = inheritance(forRequestID: request.id)
 
         sendTask = Task { [weak self] in
             // OAuth2 / 自定义 HTTP 凭证：先把用到的令牌刷新好（single-flight），同步的准备阶段再用新 token。
@@ -631,6 +644,7 @@ final class AppModel: ObservableObject {
                         request,
                         environment: environment,
                         context: context,
+                        inheritance: inheritance,
                         credentials: credentials,
                         scriptCredentialProvider: scriptCredentialProvider,
                         limits: .default,
@@ -800,6 +814,8 @@ final class AppModel: ObservableObject {
         let projectDirectory = projectURL
         let configuration = urlSessionConfiguration
         let networkSettings = networkSettingsProvider()
+        // 集合 / 分组继承信息（变量 / 默认请求头 / 默认认证）：按请求 id 在当前集合树里解析（找不到就不传）。
+        let inheritance = inheritance(forRequestID: request.id)
         // SSE 第一版不带请求体（原请求体留在模型里，切回 HTTP 不丢）。
         var requestForSend = request
         requestForSend.body = .none
@@ -820,6 +836,7 @@ final class AppModel: ObservableObject {
                         requestForSend,
                         environment: environment,
                         context: context,
+                        inheritance: inheritance,
                         credentials: credentials,
                         scriptCredentialProvider: scriptCredentialProvider,
                         limits: .default,
@@ -1334,6 +1351,7 @@ final class AppModel: ObservableObject {
         draftURL = "https://httpbin.org/get"
         draftQueryItems = []
         draftHeaders = []
+        draftVariables = []
         draftBodyKind = .none
         resetDraftBodyBuffers()
         draftAuth = .none
@@ -1478,7 +1496,8 @@ final class AppModel: ObservableObject {
             assertions: draftAssertions,
             requestMode: draftRequestMode,
             timeoutOverride: draftTimeoutOverride,
-            redirectPolicyOverride: draftRedirectPolicyOverride
+            redirectPolicyOverride: draftRedirectPolicyOverride,
+            variables: draftVariables
         )
     }
 
@@ -1504,6 +1523,7 @@ final class AppModel: ObservableObject {
         draftURL = request.url
         draftQueryItems = request.queryItems
         draftHeaders = request.headers
+        draftVariables = request.variables ?? []
         draftAuth = request.auth
         draftPreRequestScript = request.preRequestScript
         draftPostResponseScript = request.postResponseScript
@@ -1538,6 +1558,34 @@ final class AppModel: ObservableObject {
             if let match = collection.request(withID: id) {
                 return match
             }
+        }
+        return nil
+    }
+
+    /// 某条请求在当前集合树里的继承信息（集合 / 分组默认值：变量 / 请求头 / 认证）。
+    /// 请求不在树里（比如历史里的旧快照）返回 nil → 不传 `inheritance:`，按旧行为发送。
+    func inheritance(forRequestID requestID: UUID) -> RequestInheritance? {
+        for collection in collections {
+            if let inheritance = collection.inheritance(forRequestID: requestID) {
+                return inheritance
+            }
+        }
+        return nil
+    }
+
+    /// 请求自身 `auth` 为 `.none` 时继承到的认证来自哪一层（集合 / 分组名字）；自身有 auth 或都没配置返回 nil。
+    func inheritedAuthSummary(for requestID: UUID) -> InheritedAuthSummary? {
+        guard let collection = collections.first(where: { $0.request(withID: requestID) != nil }),
+              let request = collection.request(withID: requestID),
+              request.auth.isNone,
+              let inheritance = collection.inheritance(forRequestID: requestID) else { return nil }
+        for group in inheritance.ancestorGroups {
+            if let auth = group.auth, !auth.isNone {
+                return InheritedAuthSummary(sourceName: group.name, isGroup: true, auth: auth)
+            }
+        }
+        if let auth = inheritance.collection.auth, !auth.isNone {
+            return InheritedAuthSummary(sourceName: inheritance.collection.name, isGroup: false, auth: auth)
         }
         return nil
     }
@@ -2070,11 +2118,13 @@ final class AppModel: ObservableObject {
         redo()
     }
 
-    /// 当前 key window 是不是辅助编辑窗口（环境 / 凭证管理）。
+    /// 当前 key window 是不是辅助编辑窗口（环境 / 凭证管理 / 集合与分组设置）。
     private var isAuxiliaryEditorKeyWindow: Bool {
         guard let identifier = NSApp.keyWindow?.identifier?.rawValue else { return false }
         return identifier == EnvironmentManagerWindow.windowIdentifier
             || identifier == CredentialManagerWindow.windowIdentifier
+            || identifier == ScopeSettingsWindow.collectionWindowIdentifier
+            || identifier == ScopeSettingsWindow.groupWindowIdentifier
     }
 
     private func performTextUndo(redoing: Bool) -> Bool {
@@ -2186,7 +2236,54 @@ final class AppModel: ObservableObject {
         }
         // 撤销后同样触发自动保存（草稿与集合状态对齐）
         scheduleAutosave()
+        // 集合 / 分组默认值（变量 / 请求头 / 认证）可能被撤销改了：变量提示重算。
+        scheduleVariableHintRefresh()
         refreshUndoState()
+    }
+
+    // MARK: - 集合 / 分组设置（变量 / 默认请求头 / 默认认证）
+
+    /// 保存集合级默认值（变量 / 默认请求头 / 默认认证）：走 `applyCollectionChange`（可撤销 + 落盘），
+    /// secret 变量由 `ProjectStore.save(collection:)` 自动拆分到本机 `.trequest/secrets.json`。
+    /// nil / 空数组 / `.none` 归一成 nil（编码不写键）。没有实际改动时返回 false。
+    @discardableResult
+    func saveCollectionSettings(
+        collectionID: UUID,
+        variables: [KeyValueItem],
+        headers: [KeyValueItem],
+        auth: APIAuthRef
+    ) -> Bool {
+        let ok = applyCollectionChange(named: "修改集合设置") { collections in
+            guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
+            collections[index].variables = variables.isEmpty ? nil : variables
+            collections[index].headers = headers.isEmpty ? nil : headers
+            collections[index].auth = auth.isNone ? nil : auth
+            return true
+        }
+        if ok { scheduleVariableHintRefresh() }
+        return ok
+    }
+
+    /// 保存分组级默认值（变量 / 默认请求头 / 默认认证）：写进递归分组载荷，走 `applyCollectionChange` 可撤销。
+    @discardableResult
+    func saveGroupSettings(
+        collectionID: UUID,
+        groupID: UUID,
+        variables: [KeyValueItem],
+        headers: [KeyValueItem],
+        auth: APIAuthRef
+    ) -> Bool {
+        let ok = applyCollectionChange(named: "修改分组设置") { collections in
+            guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
+            return collections[index].updateGroupSettings(
+                id: groupID,
+                variables: variables,
+                headers: headers,
+                auth: auth
+            )
+        }
+        if ok { scheduleVariableHintRefresh() }
+        return ok
     }
 
     // MARK: - 集合树内部工具
@@ -2236,6 +2333,7 @@ final class AppModel: ObservableObject {
             draftRequest(),
             environment: selectedEnvironment,
             overrides: contextVariables,
+            inheritance: draftIsPersisted ? inheritance(forRequestID: draftID) : nil,
             presence: credentialPresence
         ).hint
         if draftVariableHint != hint { draftVariableHint = hint }
@@ -2531,6 +2629,7 @@ final class AppModel: ObservableObject {
             draftRequest(),
             environment: selectedEnvironment,
             overrides: contextVariables,
+            inheritance: draftIsPersisted ? inheritance(forRequestID: draftID) : nil,
             credentials: CredentialCache(credentialVault),
             bodyStorageDirectory: responseCacheDirectory(),
             projectDirectory: projectURL

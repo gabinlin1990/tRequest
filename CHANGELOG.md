@@ -5,6 +5,31 @@
 
 ## [Unreleased]
 
+### 新增（0.2 接线：变量 / secret / 集合·分组继承的 App 编辑与发送接线 + 请求级覆盖 UI，`feat/vars-ui`）
+
+**Core（小改）**
+- `Runner.execute` 新增 `inheritances: [UUID: RequestInheritance] = [:]`（每请求的集合 / 分组继承信息，按 `request.id` 取）：`runWorker` → `executeItem` 传给 `RequestExecution.prepare(..., inheritance:)`；不传 / 字典里没有的请求保持旧行为。`CollectionGroupEditing.updateGroupSettings(id:variables:headers:auth:)`：递归改写分组三个默认值字段（nil / 空数组 / `.none` 归一成 nil）。
+- 测试 +2（`RunnerExecutionTests`：`inheritances` 逐项生效——集合头 / 分组头 / 请求自身覆盖 / 集合变量 / 集合 auth 注入；没传继承的请求不带头保持旧行为）。
+
+**App 发送路径接继承（`AppModel.swift` / `AppModel+Runner.swift`）**
+- `startSend` / `startSSE`：发送前按请求 id 在当前集合树取 `inheritance(forRequestID:)`（`collection.inheritance(forRequestID:)`），传 `RequestExecution.prepare(..., inheritance:)`；`replayHistoryEntry` 走同一条路（历史快照的请求 id 还在树里就继承，找不到 / 已删除就不传）。前置脚本仍看到合并后的有效请求，变量五层按 Core 规则合并。
+- `draftVariableHint` 的 `RequestPreparer.diagnose` 与 `preparedDraft()` 传 `inheritance:`（继承变量不再误报未定义；凭证存在性判断仍走内存 `presence:` 不解密）。
+- `startRunner`：从选中集合树为每个运行项构建 `[UUID: RequestInheritance]` 传给 `Runner.execute(inheritances:)`。
+- `Restore`（⌘Z 撤销重做）与集合 / 分组设置保存后重算变量提示。
+
+**App 编辑 UI（`TRequestApp/`）**
+- `Components.swift` `KeyValueEditor` 新增可选 `supportsSecret`（默认 false = 旧行为）：为 true 时多「私密」勾选列，勾选的条目值用 `SecureField` 遮罩；`AuthCredentialOption` + `AppModel.authCredentialOptions(including:)` 抽成共享（请求认证 tab / 集合 / 分组设置共用）。
+- `EnvironmentManagerView.swift`：环境变量表开启 `supportsSecret`，底部说明补「私密值只存本机 `.trequest/secrets.json`，environments 文件里 value 为空」；保存仍走 `setEnvironmentVariables` → `flushEnvironmentSaves` → `ProjectStore.save(environment:)` 自动拆分；重开由 `listEnvironments()` 按条目 id 回填。
+- `RequestEditorView.swift`：新增「变量」分段（参数 / 请求头 / 请求体 / 认证 之后、脚本之前，带启用数量 badge）；`draftVariables` 走 0.6s 自动保存；tab 顶部「请求级覆盖」——超时覆盖 `TextField`（>0 有效、留空 = 全局；非法输入不写模型并内联橙色提示，`parseTimeoutText` / `timeoutText(for:)` 纯逻辑）与重定向策略 Picker（跟随全局 / 跟随 / 不跟随）↔ `draftTimeoutOverride` / `draftRedirectPolicyOverride`；请求「认证」tab 当请求自身 `auth` 为 `.none` 时显示继承来源小字（`AppModel.inheritedAuthSummary(for:)`：继承自分组 / 集合「名字」：Bearer 凭证「xx」/ 无）。
+- 新 `ScopeSettingsView.swift`：`ScopeSettingsWindow`（独立窗口 `tRequest.collectionSettings` / `tRequest.groupSettings`，走 `AuxiliaryWindowHost` 关窗即释放）+ `ScopeSettingsView`（变量 / 默认请求头 / 默认认证 三分段；变量支持私密、认证复用凭证下拉；窗口内本地草稿，保存走 `AppModel.saveCollectionSettings` / `saveGroupSettings` → `applyCollectionChange` 可撤销 + 落盘 + `ProjectStore` 自动搬 secret；取消 / 没改动直接关窗）。`SidebarView.swift` 集合标题右键加「集合设置…」、分组标题右键加「分组设置…」；`AppModel.isAuxiliaryEditorKeyWindow` 认这两个窗口标识（⌘Z 不误撤集合操作）。
+- `AppModel`：`draftVariables`（reset / 载入 / `draftRequest()` 往返）；`inheritance(forRequestID:)` / `inheritedAuthSummary(for:)`；`saveCollectionSettings` / `saveGroupSettings`。
+
+**测试**（基于 main `c39b6a2`：Core 1083 + App 227 = 1310）：1310 → **1333**（Core 1083 → 1085 = +2；App 227 → 248 = +21）。
+- 新 `Tests/TRequestAppTests/InheritanceVarsAppModelTests.swift` 21 项：startSend 继承集合 + 分组头、集合变量 / 分组变量 / 请求级变量优先级（请求 > 集合 > 分组 > 环境）、集合默认认证 Bearer 注入、分组认证覆盖集合且请求自身 auth 优先、`draftVariableHint` 带继承（不误报已定义、仍报未定义）、请求级变量保存往返、请求级 secret（集合 JSON value 空 + 无明文、secrets.json 存值、重开回填、发送时 `{{apiToken}}` 解析到明文）、环境 secret 存储 / 回填 / 改值 / 取消私密后回写（env JSON 无明文）、集合设置保存（变量含 secret + 请求头 + auth 落盘 / 回填）、清空设置不写键、集合设置撤销 / 重做、嵌套分组设置保存 + secret 归集合作用域 + 撤销、请求级超时 / 重定向覆盖随请求持久化并随发送生效 + 清空后不写键、`redirectPolicyOverride = none` 不跟随 302、超时文本解析纯逻辑、继承来源摘要、历史重放按请求 id 取继承且请求不在树时不带、startRunner 传 `inheritances`（集合变量 / 集合头 / 分组头生效）、startSSE 也带集合变量 + 集合头、切换请求载入 `draftVariables`。
+- 未测（只编译推断）：`ScopeSettingsWindow` / `ScopeSettingsView` 窗口创建与布局、`KeyValueEditor` 私密列与 `SecureField` 的实际观感 / 输入体验、集合 / 分组右键菜单触发、认证 tab 继承小字排版。
+
+**验证**：`bash scripts/test.sh` **1333/1333** 绿（Core 1085 + App 248）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-varsui-dd build` BUILD SUCCEEDED（**0 warning**）。未启动任何 GUI。
+
 ### 新增（Collection Runner App 界面：批量运行窗口 / 结果表格 / 报告导出，`feat/runner-ui`）
 
 **App（`Sources/TRequestApp/`；未改 `HTTPClient.swift` 与 `SettingsView`）**

@@ -186,10 +186,11 @@ struct EnvironmentManagerView: View {
                     items: variablesBinding(id: id),
                     keyTitle: "变量",
                     keyPlaceholder: "变量名",
-                    valuePlaceholder: "值"
+                    valuePlaceholder: "值",
+                    supportsSecret: true
                 )
 
-                Text("请求（URL / 参数 / 请求头 / 请求体）里写 {{变量名}} 引用这里启用的变量。值为空也算已定义（替换成空串）；取消勾选就等于没定义。{{cred:id}} 由凭证仓库解析（环境 → 凭证管理…）。")
+                Text("请求（URL / 参数 / 请求头 / 请求体）里写 {{变量名}} 引用这里启用的变量。值为空也算已定义（替换成空串）；取消勾选就等于没定义。勾选「私密」的变量值只存本机 .trequest/secrets.json（不进 Git），界面用密码框遮罩；保存后 environments 文件里该条目 value 为空。{{cred:id}} 由凭证仓库解析（环境 → 凭证管理…）。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

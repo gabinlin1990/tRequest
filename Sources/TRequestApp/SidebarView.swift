@@ -336,6 +336,9 @@ struct SidebarView: View {
             Button("重命名") {
                 beginRename(id: section.id, currentName: section.title)
             }
+            Button("集合设置…") {
+                ScopeSettingsWindow.showCollection(model: model, collectionID: section.id)
+            }
             Button("运行集合…") {
                 RunnerWindow.show(model: model, collectionID: section.id)
             }
@@ -383,6 +386,9 @@ struct SidebarView: View {
         .contextMenu {
             Button("重命名") {
                 beginRename(id: group.id, currentName: group.name)
+            }
+            Button("分组设置…") {
+                ScopeSettingsWindow.showGroup(model: model, collectionID: collectionID, groupID: group.id)
             }
         }
         .dropDestination(for: RequestDragPayload.self) { payloads, _ in

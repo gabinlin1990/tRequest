@@ -733,4 +733,69 @@ final class RunnerExecutionTests: XCTestCase {
         let remaining = (try? FileManager.default.contentsOfDirectory(atPath: cacheDirectory.path)) ?? []
         XCTAssertTrue(remaining.isEmpty)
     }
+
+    // MARK: - 集合 / 分组继承（inheritances）
+
+    func testRunnerAppliesPerRequestInheritanceHeadersAuthAndVariables() async throws {
+        let server = try startServer()
+        let table = CredentialTable([
+            StoredCredential(id: "c-coll", name: "Coll Bearer", kind: .bearer, secret: .bearer(token: "tok-coll"))
+        ])
+        let req = RunnerRequest(APIRequest(
+            name: "继承",
+            url: "\(server.baseURL)/{{pathSeg}}",
+            headers: [KeyValueItem(key: "X-Request", value: "req")]
+        ))
+        let group = CollectionGroup(
+            name: "内层",
+            items: [.request(req.request)],
+            variables: [KeyValueItem(key: "pathSeg", value: "from-group")]
+        )
+        let collection = CollectionGroup(
+            name: "集合",
+            items: [.group(group)],
+            variables: [KeyValueItem(key: "pathSeg", value: "from-collection")],
+            headers: [
+                KeyValueItem(key: "X-Col", value: "col"),
+                KeyValueItem(key: "X-Request", value: "col")
+            ],
+            auth: .credentialRef("c-coll")
+        )
+        let inheritance = try XCTUnwrap(collection.inheritance(forRequestID: req.id))
+        let report = await Runner.execute(
+            requests: [req],
+            inheritances: [req.id: inheritance],
+            credentials: table
+        )
+        XCTAssertEqual(report.items[0].status, .passed, report.items[0].errorMessage ?? "nil")
+        XCTAssertEqual(report.items[0].url.hasSuffix("/from-collection"), true, "集合级变量高于分组级")
+        let received = try XCTUnwrap(server.requests.first)
+        XCTAssertEqual(received.headers["x-col"], "col")
+        XCTAssertEqual(received.headers["x-request"], "req", "请求自身头覆盖集合同名头")
+        XCTAssertEqual(received.headers["authorization"], "Bearer tok-coll", "集合 auth 由 Runner 逐项注入")
+    }
+
+    func testRunnerWithoutInheritanceForRequestKeepsLegacyBehavior() async throws {
+        let server = try startServer()
+        let withInheritance = RunnerRequest(APIRequest(name: "继承", url: "\(server.baseURL)/ok"))
+        let withoutInheritance = RunnerRequest(APIRequest(name: "不继承", url: "\(server.baseURL)/ok"))
+        let group = CollectionGroup(
+            name: "内层",
+            items: [.request(withInheritance.request), .request(withoutInheritance.request)],
+            headers: [KeyValueItem(key: "X-Group", value: "yes")]
+        )
+        let collection = CollectionGroup(name: "集合", items: [.group(group)])
+        let inheritance = try XCTUnwrap(collection.inheritance(forRequestID: withInheritance.id))
+        let report = await Runner.execute(
+            requests: [withInheritance, withoutInheritance],
+            configuration: RunnerConfiguration(concurrency: 1),
+            inheritances: [withInheritance.id: inheritance]
+        )
+        XCTAssertEqual(report.items.map(\.status), [.passed, .passed])
+        let inherited = server.requests.first { $0.path == "/ok" }
+        XCTAssertEqual(inherited?.headers["x-group"], "yes")
+        let allGroupHeaders = server.requests.map { $0.headers["x-group"] ?? "" }
+        XCTAssertEqual(allGroupHeaders.filter { $0 == "yes" }.count, 1, "只给字典里有的请求套继承")
+        XCTAssertEqual(allGroupHeaders.filter { $0.isEmpty }.count, 1, "没传继承的请求保持旧行为")
+    }
 }

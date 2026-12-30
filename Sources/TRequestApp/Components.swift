@@ -25,12 +25,16 @@ extension HTTPMethod {
     }
 }
 
-/// 键值对表格（参数 / 请求头共用）。mac 的表格观感：表头小字 + hairline 行 + 无边框输入格。
+/// 键值对表格（参数 / 请求头 / 变量共用）。mac 的表格观感：表头小字 + hairline 行 + 无边框输入格。
+/// `supportsSecret == true` 时额外显示「私密」列：勾选的条目值用 SecureField 遮罩显示
+///（真值只落本机 `.trequest/secrets.json`，保存走 `ProjectStore` 的自动拆分）。
 struct KeyValueEditor: View {
     @Binding var items: [KeyValueItem]
     var keyTitle: String
     var keyPlaceholder: String
     var valuePlaceholder: String = "值"
+    /// 是否显示「私密」勾选列（默认 false = 旧行为，参数 / 请求头等表格不变）。
+    var supportsSecret: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -71,6 +75,10 @@ struct KeyValueEditor: View {
             Text("启用").frame(width: 34)
             Text(keyPlaceholder).frame(width: 200, alignment: .leading)
             Text(valuePlaceholder).frame(maxWidth: .infinity, alignment: .leading)
+            if supportsSecret {
+                Text("私密").frame(width: 36)
+                    .help("勾选后值只存本机 .trequest/secrets.json，不进 Git")
+            }
             Text("").frame(width: 20)
         }
         .font(.caption)
@@ -89,10 +97,23 @@ struct KeyValueEditor: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
                 .frame(width: 200)
-            TextField(valuePlaceholder, text: item.value)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12, design: .monospaced))
-                .frame(maxWidth: .infinity)
+            Group {
+                if supportsSecret && item.wrappedValue.isSecret {
+                    SecureField(valuePlaceholder, text: item.value)
+                } else {
+                    TextField(valuePlaceholder, text: item.value)
+                }
+            }
+            .textFieldStyle(.plain)
+            .font(.system(size: 12, design: .monospaced))
+            .frame(maxWidth: .infinity)
+            if supportsSecret {
+                Toggle("私密", isOn: item.isSecret)
+                    .labelsHidden()
+                    .toggleStyle(.checkbox)
+                    .frame(width: 36)
+                    .help("私密变量：值只存本机 .trequest/secrets.json（不进 Git）；保存后项目文件里该条目的 value 为空")
+            }
             Button {
                 let id = item.wrappedValue.id
                 items.removeAll { $0.id == id }
@@ -106,6 +127,36 @@ struct KeyValueEditor: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 5)
+    }
+}
+
+/// 认证 tab / 集合 · 分组设置下拉里的一项（引用 id + 显示标题）。
+struct AuthCredentialOption: Identifiable, Hashable {
+    let id: String
+    let title: String
+}
+
+extension AppModel {
+    /// 认证下拉选项：本项目 `credentials/refs.json` 里的凭证 + 选中但已不在列表里的 id（显示「凭证已删除」）。
+    func authCredentialOptions(including selectedID: String?) -> [AuthCredentialOption] {
+        var options: [AuthCredentialOption] = []
+        for ref in credentialRefs {
+            let summary = credentialSummary(id: ref.id)
+            let available = summary != nil
+            let name = summary?.name ?? ref.name
+            let displayName = name.isEmpty ? ref.id : name
+            let kindName = (summary?.kind ?? ref.kind).displayName
+            options.append(AuthCredentialOption(
+                id: ref.id,
+                title: available ? "\(displayName) · \(kindName)" : "\(displayName)（凭证已删除）"
+            ))
+        }
+        if let id = selectedID, !id.isEmpty,
+           !options.contains(where: { $0.id == id }) {
+            let name = credentialSummary(id: id)?.name ?? id
+            options.append(AuthCredentialOption(id: id, title: "\(name)（凭证已删除）"))
+        }
+        return options
     }
 }
 
