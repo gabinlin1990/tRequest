@@ -92,11 +92,14 @@ public struct SSEClient: @unchecked Sendable {
     public let configuration: URLSessionConfiguration
     public let redirectPolicy: HTTPRedirectPolicy
     public let limits: SSEParser.Limits
+    /// 网络设置（代理 / 客户端证书 / TLS 选项），与 `HTTPClient` 用同一套；默认行为不变。
+    public let networkSettings: NetworkSettings
 
     public init(
         configuration: URLSessionConfiguration = .ephemeral,
         redirectPolicy: HTTPRedirectPolicy = .follow,
-        limits: SSEParser.Limits = .default
+        limits: SSEParser.Limits = .default,
+        networkSettings: NetworkSettings = NetworkSettings()
     ) {
         // 规则 N1：不使用 URL 缓存。
         configuration.urlCache = nil
@@ -104,6 +107,7 @@ public struct SSEClient: @unchecked Sendable {
         self.configuration = configuration
         self.redirectPolicy = redirectPolicy
         self.limits = limits
+        self.networkSettings = networkSettings
     }
 
     /// 给 SSE 请求补默认 `Accept: text/event-stream`（用户显式写了非空 `Accept` 就原样保留）。
@@ -130,10 +134,17 @@ public struct SSEClient: @unchecked Sendable {
             }
         }
         let prepared = Self.addingDefaultAccept(to: preparation)
-        let urlRequest = prepared.makeURLRequest(timeout: timeout)
+        var urlRequest = prepared.makeURLRequest(timeout: timeout)
         let policy = redirectPolicy ?? self.redirectPolicy
         let limits = self.limits
         let configuration = self.configuration
+        let networkSettings = self.networkSettings
+        // 明文 HTTP 经手动 HTTP 代理：URLSession 不把 407 当认证挑战，预置 Proxy-Authorization（已手写的不覆盖）。
+        if urlRequest.value(forHTTPHeaderField: "Proxy-Authorization") == nil,
+           let requestURL = urlRequest.url,
+           let proxyAuth = networkSettings.preemptiveProxyAuthorizationHeader(for: requestURL) {
+            urlRequest.setValue(proxyAuth, forHTTPHeaderField: "Proxy-Authorization")
+        }
 
         return AsyncThrowingStream { continuation in
             let delegate = SSEDelegate(
@@ -141,9 +152,11 @@ public struct SSEClient: @unchecked Sendable {
                 initialOrigin: HTTPRedirectSecurity.Origin(url: urlRequest.url),
                 initialCredentialHeaders: HTTPRedirectSecurity.credentialHeaders(of: urlRequest),
                 limits: limits,
-                continuation: continuation
+                continuation: continuation,
+                networkSettings: networkSettings
             )
-            let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+            let sessionConfiguration = networkSettings.makeSessionConfiguration(from: configuration)
+            let session = URLSession(configuration: sessionConfiguration, delegate: delegate, delegateQueue: nil)
             let task = session.dataTask(with: urlRequest)
             continuation.onTermination = { @Sendable _ in
                 delegate.cancel()
@@ -161,6 +174,7 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
     private let initialOrigin: HTTPRedirectSecurity.Origin?
     private let initialCredentialHeaders: [String: String]
     private let continuation: AsyncThrowingStream<SSEStreamEvent, Error>.Continuation
+    private let networkSettings: NetworkSettings
 
     private let lock = NSLock()
     private var parser: SSEParser
@@ -179,13 +193,34 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         initialOrigin: HTTPRedirectSecurity.Origin?,
         initialCredentialHeaders: [String: String],
         limits: SSEParser.Limits,
-        continuation: AsyncThrowingStream<SSEStreamEvent, Error>.Continuation
+        continuation: AsyncThrowingStream<SSEStreamEvent, Error>.Continuation,
+        networkSettings: NetworkSettings
     ) {
         self.policy = policy
         self.initialOrigin = initialOrigin
         self.initialCredentialHeaders = initialCredentialHeaders
         self.parser = SSEParser(limits: limits)
         self.continuation = continuation
+        self.networkSettings = networkSettings
+    }
+
+    // MARK: - 认证挑战（TLS 服务端证书 / 客户端证书 / 代理认证）
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        NetworkChallengeHandler.handle(challenge, settings: networkSettings, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        NetworkChallengeHandler.handle(challenge, settings: networkSettings, completionHandler: completionHandler)
     }
 
     func attach(task: URLSessionTask, session: URLSession) {

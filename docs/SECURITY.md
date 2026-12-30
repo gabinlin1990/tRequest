@@ -25,6 +25,14 @@ tRequest 是本机运行、本地优先的 API 调试工具：请求、凭证、
 - **自定义 HTTP 凭证提供者（SSRF 限制）**：端点只允许 `http` / `https` 且 host 必须是回环（`127.0.0.1` / `localhost` / `[::1]`）——配置校验与构造请求双重检查；拒绝 `example.com`、`127.0.0.2`、`file:`、`ftp:`、公网 / 链路本地 IP 等。超时 5 秒、响应体上限 1 MB、只接受 2xx；错误文案不含响应体 / token / 模板变量值；配置（含模板变量里的密码）与缓存 token 加密存在 vault 密文里，密文文件不含明文。
 - **刷新与提示**：令牌过期前 60 秒提前刷新、并发刷新 single-flight（同一凭证只发一次请求）；刷新失败记未解析凭证（不拦发送、不加认证头）；界面「测试获取」/「刷新令牌」提示只显示过期时间与错误，绝不显示 token 明文。
 
+## 网络设置（代理 / 客户端证书 / TLS）
+
+- **只存本机，不进项目文件 / Git**：`NetworkSettings` 的非敏感字段（代理模式 / 类型 / 主机 / 端口 / 用户名、p12 路径、`allowInsecureTLS`、证书指纹白名单）以 JSON 存 `UserDefaults` 键 `networkSettings.v1`；**代理密码与 p12 密码不属于 `NetworkSettings` 的 Codable 编码**（`JSONEncoder` 永远不写、解码恒为 nil），单独存系统钥匙串（`KeychainNetworkSecretStore`，service `io.github.gabinlin1990.trequest.settings`，account `proxy-password` / `p12-password`，`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）。改回系统代理 / 清掉证书时对应密钥从钥匙串删除。设置界面里密码用 `SecureField`；错误文案不回显密码。
+- **TLS 默认安全**：`allowInsecureTLS` 默认 `false`，不配置时不改系统信任评估（`performDefaultHandling`）。打开后接受任意服务端证书（自签 / 过期 / 主机名不匹配）——设置界面有红色警示「仅用于调试自签证书：会跳过证书校验，明显降低安全性」。更安全的选择是「证书指纹白名单」（叶子证书 DER 的 SHA-256）：**白名单非空时严格按白名单**（指纹命中才接受、不命中直接拒绝，优先于 `allowInsecureTLS`，即使系统信任链有效但指纹不在白名单也会拒绝）。
+- **客户端证书**：`p12Path` 可指向项目目录外；只在真正收到 `NSURLAuthenticationMethodClientCertificate` 挑战时才用 `SecPKCS12Import` 读盘（不提前加载、不缓存身份）；`SecIdentity` / 证书链以 `.forSession` 凭据应答（不写钥匙串、不跨 session 复用）；读取失败 / 密码错取消本次挑战（错误文案只给 OSStatus 与通用原因，不含密码）。每次请求新建 ephemeral session、用完 `invalidateAndCancel()`，不做跨请求 session 复用 / 缓存。
+- **代理**：`system`（默认）不写 `connectionProxyDictionary`（跟随系统设置）；`direct` 显式关掉系统代理；`manual` 按类型写 HTTP+HTTPS 或 SOCKS 代理字典。代理认证：HTTPS `CONNECT` 的 407 走认证挑战（用配置的用户名 / 密码、`.forSession`）；**明文 HTTP 经手动 HTTP 代理**时 URLSession 不把 407 当认证挑战，`HTTPClient` / `SSEClient` 在“有用户名”时预置 `Proxy-Authorization: Basic …`（只对 `http://` 目标；`https://` 不预置，避免代理凭据进隧道内层请求发给目标站；已手写该头不覆盖）。服务端 401 的 HTTP Basic 挑战不会拿代理凭据应答。SOCKS 用户名 / 密码认证未实现（只写代理字典）。
+- **请求级覆盖**：`APIRequest.timeoutOverride`（>0 且有限才生效）与 `redirectPolicyOverride`（`follow` / `none`）跟请求一起存在项目 JSON 里（非敏感）；nil 时不写键。重定向的安全行为不变：跨 origin 剥离 `Authorization` / `Proxy-Authorization` / `Cookie`、非 http(s) 不跟随（`HTTPRedirectSecurity`）。
+
 ## 已知接受 / 待产品决策
 
 | 项 | 现状 | 说明 |

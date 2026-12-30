@@ -24,6 +24,11 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
     /// 请求模式：普通 HTTP（默认）或 SSE（Server-Sent Events 事件流）。
     /// 缺字段 / 未知值解码回退 `.http`；为 `.http` 时编码不写这个键（旧 JSON 字节不变）。
     public var requestMode: RequestMode
+    /// 请求级超时覆盖（秒）：>0 且有限时优先于全局超时；0 / 负数 / 非数忽略（用全局超时）。
+    /// 为 nil 时不写盘（旧 JSON 字节不变）。
+    public var timeoutOverride: Double?
+    /// 请求级重定向策略覆盖（`follow` / `none`）；nil = 用默认（跟随）。未知值忽略（nil）；nil 时不写盘。
+    public var redirectPolicyOverride: RedirectPolicyOverride?
     /// 请求级变量（多级变量作用域的最高层，覆盖 context / 集合 / 分组 / 环境变量）。
     /// nil 或空数组编码都不写这个键（旧项目 JSON 字节不变）；条目可以是 secret 变量（`KeyValueItem.isSecret`）。
     public var variables: [KeyValueItem]?
@@ -41,6 +46,8 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         postResponseScript: String = "",
         assertions: [AssertionRule] = [],
         requestMode: RequestMode = .http,
+        timeoutOverride: Double? = nil,
+        redirectPolicyOverride: RedirectPolicyOverride? = nil,
         variables: [KeyValueItem]? = nil
     ) {
         self.id = id
@@ -55,6 +62,8 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         self.postResponseScript = postResponseScript
         self.assertions = assertions
         self.requestMode = requestMode
+        self.timeoutOverride = timeoutOverride
+        self.redirectPolicyOverride = redirectPolicyOverride
         // nil 与空数组等价（都表示「没有请求级变量」）：编码都不写键，解码也是空 → nil。
         self.variables = (variables?.isEmpty ?? true) ? nil : variables
     }
@@ -63,6 +72,7 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         case id, name, method, url, queryItems, headers, body, auth
         case preRequestScript, postResponseScript, assertions
         case requestMode
+        case timeoutOverride, redirectPolicyOverride
         case variables
     }
 
@@ -90,9 +100,31 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         // 请求模式：缺字段 / 类型不对 / 未知值一律回退 `.http`（旧项目文件行为不变）。
         let rawMode = (try? container.decodeIfPresent(String.self, forKey: .requestMode)) ?? nil
         self.requestMode = RequestMode(looseValue: rawMode)
+        // 请求级覆盖：类型不对 / 0 / 负数 / 非有限值 / 未知值一律当没有（用全局默认），不崩。
+        let rawTimeout = (try? container.decodeIfPresent(Double.self, forKey: .timeoutOverride)) ?? nil
+        if let rawTimeout, rawTimeout.isFinite, rawTimeout > 0 {
+            self.timeoutOverride = rawTimeout
+        } else {
+            self.timeoutOverride = nil
+        }
+        let rawRedirect = (try? container.decodeIfPresent(String.self, forKey: .redirectPolicyOverride)) ?? nil
+        self.redirectPolicyOverride = rawRedirect.flatMap(RedirectPolicyOverride.init(rawValue:))
         // 请求级变量：缺字段 / 类型不对回退 nil；空数组也归 nil（与编码一致）。
         let decodedVariables = (try? container.decodeIfPresent([KeyValueItem].self, forKey: .variables)) ?? nil
         self.variables = (decodedVariables?.isEmpty ?? true) ? nil : decodedVariables
+    }
+
+    /// 生效的超时秒数：`timeoutOverride` 有效（>0 且有限）时优先，否则用传入的全局超时。
+    public func effectiveTimeout(default defaultTimeout: TimeInterval) -> TimeInterval {
+        guard let timeoutOverride, timeoutOverride.isFinite, timeoutOverride > 0 else {
+            return defaultTimeout
+        }
+        return timeoutOverride
+    }
+
+    /// 生效的请求级重定向策略（没设置时为 nil = 用客户端默认策略）。
+    public var effectiveRedirectPolicy: HTTPRedirectPolicy? {
+        redirectPolicyOverride?.policy
     }
 
     /// 字符串字段容忍解码：缺字段 / 类型不对（比如被手改成数字）回退空串，不崩。
@@ -125,9 +157,32 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         if requestMode != .http {
             try container.encode(requestMode.rawValue, forKey: .requestMode)
         }
+        if let timeoutOverride, timeoutOverride.isFinite, timeoutOverride > 0 {
+            try container.encode(timeoutOverride, forKey: .timeoutOverride)
+        }
+        if let redirectPolicyOverride {
+            try container.encode(redirectPolicyOverride.rawValue, forKey: .redirectPolicyOverride)
+        }
         // 只有非空请求级变量才写盘：旧项目 JSON 字节保持原样。
         if let variables, !variables.isEmpty {
             try container.encode(variables, forKey: .variables)
+        }
+    }
+}
+
+/// 请求级重定向策略覆盖（`APIRequest.redirectPolicyOverride`）。
+/// 缺省 / 未知值 → nil（跟随默认）；只认 `follow` / `none`。
+///
+/// 注意：`APIRequest(redirectPolicyOverride: .none)` 里的 `.none` 会被 Swift 解析成 `Optional.none`（= nil）！
+/// 要显式写 `RedirectPolicyOverride.none`。
+public enum RedirectPolicyOverride: String, Codable, Sendable, Equatable {
+    case follow
+    case none
+
+    public var policy: HTTPRedirectPolicy {
+        switch self {
+        case .follow: return .follow
+        case .none: return .none
         }
     }
 }

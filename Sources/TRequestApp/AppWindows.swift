@@ -1,13 +1,16 @@
 import SwiftUI
 import AppKit
+import TRequestCore
 import AppUpdaterUI
 
-/// 设置窗口（⌘,）。只放界面层偏好，不动项目数据。
+/// 设置窗口（⌘,）。只放界面层 / 本机偏好，不动项目数据。
 @MainActor
 struct SettingsView: View {
     @AppStorage("requestTimeoutSeconds") private var timeoutSeconds: Double = 60
     @AppStorage("editorFontSize") private var editorFontSize: Double = 12
     @AppStorage("showLineNumbers") private var showLineNumbers: Bool = true
+    /// 网络区状态（代理 / 客户端证书 / TLS 选项；密码存 Keychain）。
+    @StateObject private var networkModel = NetworkSettingsModel()
     /// 更新区状态：自动检查开关读写 AppUpdater 的偏好（`tRequest.update.preferences.v1` 的
     /// `autoRemindersDisabled` 反向）、版本号、手动检查入口。
     @StateObject private var updater: UpdaterSettingsModel
@@ -33,6 +36,7 @@ struct SettingsView: View {
                 Stepper("正文字号：\(Int(editorFontSize)) pt", value: $editorFontSize, in: 10...20, step: 1)
                 Toggle("响应体默认显示行号", isOn: $showLineNumbers)
             }
+            NetworkSettingsSection(model: networkModel)
             Section("更新") {
                 Toggle(updater.autoCheckLabel, isOn: $updater.automaticallyChecksForUpdates)
                 Text(updater.hintText)
@@ -52,7 +56,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 440)
+        .frame(width: 480, height: 640)
     }
 }
 
