@@ -47,23 +47,6 @@ enum CurlImportOutcome: Equatable {
     case failed([String])
 }
 
-/// 请求体编辑类型（M0 只支持 无 / JSON / 纯文本）。
-enum DraftBodyKind: String, CaseIterable, Identifiable {
-    case none
-    case json
-    case text
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .none: return "无"
-        case .json: return "JSON"
-        case .text: return "纯文本"
-        }
-    }
-}
-
 /// 界面状态（全部在 MainActor 上）。所有错误只提示，不崩。
 @MainActor
 final class AppModel: ObservableObject {
@@ -133,20 +116,26 @@ final class AppModel: ObservableObject {
     @Published var draftQueryItems: [KeyValueItem] = []
     @Published var draftHeaders: [KeyValueItem] = []
     @Published var draftBodyKind: DraftBodyKind = .none
+    /// raw 请求体文本：JSON 与文本类型共用这一个编辑缓冲（两者互切不丢文字）。
     @Published var draftBodyText: String = ""
+    /// 文本类型的 Content-Type（JSON 类型固定 application/json，不用这个字段）。
+    @Published var draftTextContentType: String = RequestBody.defaultTextContentType
+    /// form-urlencoded 的字段行（复用 KeyValueItem：启用 / 字段名 / 值）。
+    @Published var draftFormItems: [KeyValueItem] = []
+    /// multipart 的分片行（文本 / 文件）。
+    @Published var draftMultipartParts: [DraftMultipartPart] = []
+    /// binary 请求体的 base64 内容。
+    @Published var draftBinaryBase64: String = ""
+    /// 二进制文件当前的文件名（只在本次会话展示用，不进模型）。
+    @Published var draftBinaryFileName: String = ""
+    /// 读二进制文件时的内联错误（太大 / 读不了 / 空文件）。
+    @Published var draftBinaryError: String?
+    /// 是否正在后台读取二进制文件。
+    @Published var draftBinaryLoading: Bool = false
     @Published var draftAuth: APIAuthRef = .none
 
     /// 当前草稿是否对应项目里的某条已保存请求。
     @Published private(set) var draftIsPersisted: Bool = false
-
-    /// 草稿里原样保留的请求体：`formUrlEncoded` / `multipart` / `binary` 目前不能在编辑器里改，
-    /// 选中时原样保留、写回时也原样写回——否则自动保存会把请求体冲成占位文本。
-    @Published private(set) var draftPreservedBody: RequestBody?
-
-    /// 当前草稿的请求体是否不能在编辑器里编辑（nil = 可编辑；否则是类型名，如 "multipart"）。
-    var draftUneditableBodyKindName: String? {
-        draftPreservedBody?.kindName
-    }
 
     // MARK: - 响应
 
@@ -627,29 +616,115 @@ final class AppModel: ObservableObject {
         draftQueryItems = []
         draftHeaders = []
         draftBodyKind = .none
-        draftBodyText = ""
+        resetDraftBodyBuffers()
         draftAuth = .none
         draftIsPersisted = false
-        draftPreservedBody = nil
+    }
+
+    /// 清掉各请求体类型的编辑缓冲（重新载入草稿 / 重置草稿时调，避免上一条请求的内容串进来）。
+    private func resetDraftBodyBuffers() {
+        draftBodyText = ""
+        draftTextContentType = RequestBody.defaultTextContentType
+        draftFormItems = []
+        draftMultipartParts = []
+        draftBinaryBase64 = ""
+        draftBinaryFileName = ""
+        draftBinaryError = nil
+        draftBinaryLoading = false
+    }
+
+    /// 草稿当前类型对应的请求体（各类型空内容按 `.none` 处理，与旧的 raw 空文本规则一致）。
+    /// - JSON：去掉首尾空白后为空 → none，否则 `raw(text, application/json)`
+    /// - 文本：空串 → none，否则 `raw(text, Content-Type 输入框，留空回退 text/plain)`
+    /// - 表单：字段行列表为空 → none（全禁用 / 空字段名也照样存下来，发送时由编码器只取启用且字段名非空的）；
+    /// - multipart：分片行为空 → none（字段名 / 路径没填完的行也照常保留、随项目保存，发送时由编码器按实际内容处理）；
+    /// - 二进制：base64 为空 → none，否则 `binary(base64)`。
+    func draftBody() -> RequestBody {
+        switch draftBodyKind {
+        case .none:
+            return .none
+        case .json:
+            return draftBodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? .none
+                : .raw(text: draftBodyText, contentType: RequestBody.jsonContentType)
+        case .text:
+            guard !draftBodyText.isEmpty else { return .none }
+            let contentType = draftTextContentType.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .raw(
+                text: draftBodyText,
+                contentType: contentType.isEmpty ? RequestBody.defaultTextContentType : contentType
+            )
+        case .form:
+            return draftFormItems.isEmpty ? .none : .formUrlEncoded(draftFormItems)
+        case .multipart:
+            return draftMultipartParts.isEmpty ? .none : .multipart(draftMultipartParts.map(\.multipartPart))
+        case .binary:
+            let base64 = draftBinaryBase64.trimmingCharacters(in: .whitespacesAndNewlines)
+            return base64.isEmpty ? .none : .binary(base64: base64)
+        }
+    }
+
+    // MARK: - 请求体：二进制文件选择
+
+    /// 二进制请求体单文件上限（20 MB，与 `BodyEditorSupport.binaryFileSizeLimit` 一致）。
+    static let binaryFileSizeLimit = BodyEditorSupport.binaryFileSizeLimit
+
+    /// 当前二进制请求体的字节数（由 base64 解出来算）。
+    var draftBinaryByteCount: Int {
+        BodyEditorSupport.base64DecodedByteCount(draftBinaryBase64)
+    }
+
+    /// 选文件（NSOpenPanel）→ 后台读盘转 base64。
+    /// 非沙盒的开发构建直接可读；发布版用 `user-selected.read-only` 授权读用户选的文件。
+    func chooseBinaryFile() {
+        let panel = NSOpenPanel()
+        panel.title = "选择二进制请求体文件"
+        panel.message = "文件会读成 base64 存进请求 JSON（上限 20 MB）"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await loadBinaryFile(at: url) }
+    }
+
+    /// 读文件进草稿：读盘 + base64 在后台线程做，回主线程更新草稿。
+    /// 失败（太大 / 读不了 / 空文件）只设 `draftBinaryError` 内联提示，不动已有的二进制内容。
+    func loadBinaryFile(at url: URL) async {
+        draftBinaryLoading = true
+        draftBinaryError = nil
+        let maxBytes = AppModel.binaryFileSizeLimit
+        let outcome = await Task.detached(priority: .userInitiated) {
+            BodyEditorSupport.loadBinaryFile(at: url, maxBytes: maxBytes)
+        }.value
+        draftBinaryLoading = false
+        switch outcome {
+        case .loaded(let base64, let fileName, let byteCount):
+            draftBinaryBase64 = base64
+            draftBinaryFileName = fileName
+            draftBinaryError = nil
+            message = "已选择文件：\(fileName)（\(BodyEditorSupport.formatByteCount(byteCount))）"
+            scheduleAutosave()
+        case .tooLarge(let fileName, let byteCount, let limit):
+            draftBinaryError = "文件太大：\(fileName)（\(BodyEditorSupport.formatByteCount(byteCount))），上限 \(BodyEditorSupport.formatByteCount(limit))。可以改用 multipart 文件分片（发送时才读盘，文件不进项目 JSON）。"
+            message = "二进制请求体文件太大：\(fileName)"
+        case .unreadable(let fileName, let detail):
+            draftBinaryError = "读不了文件：\(fileName)（\(detail)）"
+            message = "读取文件失败：\(fileName)"
+        }
+    }
+
+    /// 清掉已选的二进制文件。
+    func clearBinaryFile() {
+        draftBinaryBase64 = ""
+        draftBinaryFileName = ""
+        draftBinaryError = nil
+        scheduleAutosave()
     }
 
     /// 用草稿构造一条 `APIRequest`。
     func draftRequest() -> APIRequest {
-        let body: RequestBody
-        if let preserved = draftPreservedBody {
-            body = preserved
-        } else {
-            switch draftBodyKind {
-            case .none:
-                body = .none
-            case .json:
-                body = draftBodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? .none
-                    : .rawJSON(draftBodyText)
-            case .text:
-                body = draftBodyText.isEmpty ? .none : .rawText(draftBodyText)
-            }
-        }
+        let body = draftBody()
         let headers = draftHeaders.filter { !($0.key.trimmingCharacters(in: .whitespaces).isEmpty && $0.value.isEmpty) }
         let queryItems = draftQueryItems.filter { !($0.key.trimmingCharacters(in: .whitespaces).isEmpty && $0.value.isEmpty) }
         return APIRequest(
@@ -681,25 +756,22 @@ final class AppModel: ObservableObject {
         draftQueryItems = request.queryItems
         draftHeaders = request.headers
         draftAuth = request.auth
+        resetDraftBodyBuffers()
+        draftBodyKind = BodyEditorSupport.kind(for: request.body)
         switch request.body {
         case .none:
-            draftBodyKind = .none
-            draftBodyText = ""
-            draftPreservedBody = nil
+            break
         case .raw(let text, let contentType):
-            let lowered = contentType.lowercased()
-            if lowered.contains("json") {
-                draftBodyKind = .json
-            } else {
-                draftBodyKind = .text
-            }
             draftBodyText = text
-            draftPreservedBody = nil
-        case .formUrlEncoded, .multipart, .binary:
-            // 编辑器只支持编辑 raw 正文；这类请求体原样保留（写回时也原样写回，避免自动保存冲掉）。
-            draftPreservedBody = request.body
-            draftBodyKind = .text
-            draftBodyText = ""
+            if draftBodyKind == .text {
+                draftTextContentType = contentType
+            }
+        case .formUrlEncoded(let items):
+            draftFormItems = items
+        case .multipart(let parts):
+            draftMultipartParts = parts.map(DraftMultipartPart.init)
+        case .binary(let base64):
+            draftBinaryBase64 = base64
         }
         draftIsPersisted = true
         response = nil

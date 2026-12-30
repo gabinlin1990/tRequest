@@ -34,6 +34,10 @@ struct RequestEditorView: View {
         .onChange(of: model.draftHeaders) { _, _ in model.scheduleAutosave() }
         .onChange(of: model.draftBodyKind) { _, _ in model.scheduleAutosave() }
         .onChange(of: model.draftBodyText) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftTextContentType) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftFormItems) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftMultipartParts) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftBinaryBase64) { _, _ in model.scheduleAutosave() }
         .onChange(of: model.draftAuth) { _, _ in model.scheduleAutosave() }
     }
 
@@ -147,59 +151,98 @@ struct RequestEditorView: View {
 
     @ViewBuilder
     private var bodyEditor: some View {
-        if let kindName = model.draftUneditableBodyKindName {
-            VStack(spacing: 8) {
-                Image(systemName: "shippingbox")
-                    .font(.title2)
-                    .foregroundStyle(.secondary)
-                Text("请求体类型：\(kindName)")
-                    .font(.callout.weight(.medium))
-                Text("这类请求体（表单 / multipart / 二进制，例如 cURL 导入的 -F）暂不支持在编辑器里修改，会原样保存和发送。想看等价的 shell 命令，点上方「复制为 cURL」。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 420)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(16)
-        } else {
-            editableBodyEditor
-        }
-    }
-
-    private var editableBodyEditor: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Picker("类型", selection: $model.draftBodyKind) {
-                    ForEach(DraftBodyKind.allCases) { kind in
-                        Text(kind.title).tag(kind)
-                    }
+            Picker("请求体类型", selection: $model.draftBodyKind) {
+                ForEach(DraftBodyKind.allCases) { kind in
+                    Text(kind.title).tag(kind)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 200)
-                Spacer()
             }
-            if model.draftBodyKind == .none {
-                Text("这个请求不带请求体。")
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 420)
+            .help("切换请求体类型。各类型已经填好的内容会各自保留，切回来还在；没有填内容的新类型按「无请求体」发送。")
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            switch model.draftBodyKind {
+            case .none:
+                Text(model.draftBodyKind.summary)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                if isJSONBody {
-                    jsonToolbar
-                }
-                CodeEditor(
-                    text: $model.draftBodyText,
-                    fontSize: editorFontSize,
-                    placeholder: model.draftBodyKind == .json ? "{\n  \"key\": \"value\"\n}" : "请求体文本",
-                    highlight: isJSONBody ? .json : .none,
-                    onFormat: isJSONBody ? { formatDraftBody() } : nil
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(16)
+            case .json, .text:
+                rawBodyEditor
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+            case .form:
+                formBodyEditor
+            case .multipart:
+                MultipartBodyEditor(parts: $model.draftMultipartParts, fontSize: editorFontSize)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .binary:
+                BinaryBodyEditor()
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(16)
+    }
+
+    /// JSON / 文本：共用一个等宽编辑器 + Content-Type 行（JSON 固定、文本可改）。
+    private var rawBodyEditor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Content-Type")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if isJSONBody {
+                    Text(RequestBody.jsonContentType)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text("固定")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    TextField(RequestBody.defaultTextContentType, text: $model.draftTextContentType)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(width: 260)
+                        .help("文本请求体的 Content-Type，留空按 text/plain 发送")
+                }
+                Spacer(minLength: 0)
+            }
+            if isJSONBody {
+                jsonToolbar
+            }
+            CodeEditor(
+                text: $model.draftBodyText,
+                fontSize: editorFontSize,
+                placeholder: isJSONBody ? "{\n  \"key\": \"value\"\n}" : "请求体文本",
+                highlight: isJSONBody ? .json : .none,
+                onFormat: isJSONBody ? { formatDraftBody() } : nil
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// 表单（application/x-www-form-urlencoded）：复用键值对行编辑。
+    private var formBodyEditor: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            KeyValueEditor(
+                items: $model.draftFormItems,
+                keyTitle: "字段",
+                keyPlaceholder: "字段名",
+                valuePlaceholder: "值"
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text("Content-Type 自动为 \(RequestBody.formContentType)；只发送启用且字段名非空的行，值会做 URL 百分号编码。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+        }
     }
 
     // MARK: - JSON 请求体的小工具条（格式化 / 压缩 / 校验状态）

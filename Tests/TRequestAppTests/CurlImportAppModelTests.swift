@@ -125,7 +125,7 @@ final class CurlImportAppModelTests: XCTestCase {
         XCTAssertEqual(model.draftMethod, .post)
         XCTAssertEqual(model.draftBodyKind, .json)
         XCTAssertEqual(model.draftBodyText, #"{"name":"alice"}"#)
-        XCTAssertNil(model.draftUneditableBodyKindName)
+        XCTAssertEqual(model.draftRequest().body, .raw(text: #"{"name":"alice"}"#, contentType: "application/json"))
         XCTAssertTrue(model.draftHeaders.contains { $0.key == "Content-Type" && $0.value == "application/json" })
     }
 
@@ -179,12 +179,15 @@ final class CurlImportAppModelTests: XCTestCase {
         }
         XCTAssertTrue(warnings.isEmpty)
 
-        XCTAssertEqual(model.draftUneditableBodyKindName, "multipart")
+        XCTAssertEqual(model.draftBodyKind, .multipart)
         let expectedBody: RequestBody = .multipart([
             .file(name: "file", path: "/tmp/a.png", contentType: "image/png"),
             .text(name: "note", value: "hi")
         ])
         XCTAssertEqual(model.draftRequest().body, expectedBody, "草稿原样保留 multipart 请求体")
+        XCTAssertEqual(model.draftMultipartParts.map(\.kind), [.file, .text])
+        XCTAssertEqual(model.draftMultipartParts.first?.path, "/tmp/a.png")
+        XCTAssertEqual(model.draftMultipartParts.first?.contentType, "image/png")
 
         // 改个名字再保存（等价于自动保存落盘）：请求体必须原样保留
         model.draftName = "上传文件"
