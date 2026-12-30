@@ -35,6 +35,7 @@ Sources/
     Postman/             Postman Collection v2.1 导入（文件夹→分组、请求、集合变量→环境、脚本仅注释保留）
     CodeGen/             代码生成（cURL / Swift / Python / JavaScript 片段，纯逻辑）
     Git/                 GitClient：调用 /usr/bin/git，冲突只报告
+    CLI/                 CLIArgumentParser / CLIRunner / CLIOutput（`trequest run` 参数解析、批量运行、汇总输出、退出码）
     Report/              表格报告模型（阈值配色）
   TRequestApp/           SwiftUI 壳（macOS 14+），必要时 NSViewRepresentable 包 AppKit
 Tests/
@@ -226,7 +227,8 @@ my-project/
     - 错误模型 `GitError`：`gitNotFound(path)` / `notARepository(path)` / `invalidArgument` / `timeout(command, seconds)` / `commandFailed(command, exitCode, stderrSummary)`（stderr 折叠空白后 ≤ 500 字符）/ `conflict(files)` / `noRemote` / `noUpstream(branch)` / `authFailed(stderrSummary)` / `identityMissing(stderrSummary)` / `nothingToCommit` / `fastForwardNotPossible` / `branchNotFound` / `detachedHEAD` / `noMergeInProgress`。
   - **凭据失败不交互**：`GIT_TERMINAL_PROMPT=0` + `GIT_ASKPASS=/usr/bin/true`，需要凭据时 git 直接失败；stderr / stdout 命中 `authentication failed`、`could not read Username` / `Password`、`terminal prompts disabled`、`Permission denied (publickey)`、`Invalid username or password`、`401` / `403` 等 → `GitError.authFailed`（界面应提示「需要 Git 凭据」，不弹终端）。
   - **参数注入防护**：分支名在调用 git 前校验（不能以 `-` 开头；不能含空白 / 控制字符 / `..` / `@{` / `~^:?*[\` / 空路径段 / `.` 开头段 / `.lock` 结尾段）；路径必须是仓库内相对路径（非绝对、无 `..` 组件、无控制字符；允许以 `-` 开头，但 git 调用带 `--` 与 `--literal-pathspecs`，`-x` / `:()` 魔法只会被当普通名字）；提交信息经 `-m` 传值（`--amend` 之类只当文本）。
-  - **App 待接线（后续线程）**：Git 面板（状态 / 分支 / diff / 暂存 / 提交 / 拉取推送 / 历史）、菜单入口、冲突提示与「中止合并」按钮、`authFailed` / `identityMissing` / `noUpstream` 引导文案；`Sources/TRequestApp/**` 目前未调用 `GitClient`。
+  - **App 接线（`feat/git-ui`）**：`Sources/TRequestApp/GitSupport.swift` 定义 `GitServicing` 协议（`GitClient: GitServicing` 直接满足，默认实现 = `GitClient(repositoryURL:)`；单测注入 fake）+ 纯逻辑（`GitState` / `GitDiffState` / `GitChangeList` 分区与徽标 U·S·M·? / `GitBranchSupport.checkoutName` 远端分支去前缀 / `GitErrorText` 15 个 case 中文文案 / `GitDiffSupport` 行分类 / `GitTimeFormat` 相对时间与 `↑2 ↓1`）。`AppModel.swift` 的 Git 状态节 + `AppModel+Git.swift`：`gitServiceFactory` 注入；`apply(store:)` → `resetGitForProjectChange()`（`gitGeneration` +1，迟到结果丢弃）→ 绑定服务 → `refreshGitStatus()`（`Task.detached` 读 status / branches(includeRemote: true) / recentCommits(8)；无轮询无定时器，项目打开 / 显式保存 ⌘S / 面板打开 / 操作完成后各刷一次）；`notARepository` → `gitEnabled = false` 且 `gitState = nil`，其它探测错误 → `.failed(中文提示)`。操作全 async 后台调用 + 完成后刷新：`gitStage(paths:)` / `gitStageAll()` / `gitUnstage(paths:)` / `gitUnstageAll()` / `gitCommit(message:)`（空信息前端拦下；成功清空输入）/ `gitFetch()` / `gitPush(setUpstream:)` / `gitPushFromPanel()`（无上游自动 `setUpstream: true`）/ `gitCheckoutBranch(name:)` / `gitCreateBranch(name:)` / `gitSwitch(to:)` / `gitPull(strategy:)`（默认 `.ffOnly`；`fastForwardNotPossible` → `gitPullMergeHint` 提示「合并并拉取」；`.merge` 冲突只刷新出 `status.conflicted` + 中文提示，不自动解决）/ `gitAbortMerge()`。选中行 `gitSelectedChange` → `scheduleGitDiffLoad()` → `diff(staged: row.staged, maxBytes: 512 KB, paths: [path])`（Core 新增可选 `paths` 参数，按路径过滤 + `--literal-pathspecs`）；未跟踪文件不调 git 只给占位提示。界面 `GitPanelView.swift`（`GitWindow` 独立 NSWindow，`AuxiliaryWindowHost` 关窗即释放）：入口「文件 → Git…」⇧⌘G 与侧栏底部 `SidebarGitBar`（分支 + 改动数 / 冲突数）；顶栏分支 + ↑/↓ + 刷新 / 拉取 ▾（仅快进、合并并拉取）/ 获取 / 推送（无上游「推送并设上游」）；橙色冲突条列文件 + 「中止合并」；左列变更（暂存 / 取消暂存 / 全部暂存）+ 提交区（多行 + 提交已暂存）+ 分支区（当前打勾、远端带标签、切换、新建分支 sheet）+ 最近提交；右列逐文件 diff（`GitDiffText` 语义着色）。提示条文案映射：`authFailed`「需要 Git 凭据 / 账号…」、`identityMissing`「未配置 git user.name / user.email…」、`noRemote` / `noUpstream` / `conflict(files)` / `notARepository` / `gitNotFound` / `fastForwardNotPossible` 等。
+  - **仍缺（App 侧）**：`merge --continue`（解决冲突后收尾需在终端）、冲突文件「标记为已解决（暂存）」按钮、hunk 级暂存、逐文件 A/M/D 细分（`GitStatus` 只有路径列表）、Git 面板真机 UI 实测。
 
 ## 7. 里程碑
 
@@ -392,3 +394,28 @@ my-project/
 - **历史**：流正常结束或失败各记一条 `RequestHistoryEntry`（请求快照带 `requestMode: .sse` + 状态码 / 耗时 / 错误 / `finalURL` / `responseContentType`；`byteCount` 与 `responsePreview` 留空——事件流全文不落历史）；用户停止 / 切走取消不记（与 HTTP「取消不记」一致）；重放 SSE 历史照样走 SSE。
 - **UI**：`RequestEditorView` 请求名旁 HTTP / SSE 分段；SSE 模式隐藏「请求体」tab 并显示模式说明（不发送请求体、不落盘、不跑后置脚本 / 断言）；`ResponsePanelView` 在 `sseStream != nil` 时整个响应区换成 `SSEStreamView`（状态行 + 事件列表 + 详情 + 停止 / 清空）；工具栏按钮与菜单在 SSE 模式下是「连接 / 停止」（⌘↩ / ⌘. 不变）。
 - **未做 / 待后续**：自动重连（`retry` / `Last-Event-ID` 只解析不重连）、后置脚本 / 断言对 SSE 的求值、事件过滤 / 搜索、请求体、响应头 tab、事件另存。
+
+## 14. 命令行批量运行器（CLI，`trequest run`，0.3 已落地）
+
+**目标**：给 CI / 脚本用的无界面批量运行器；复用批量运行窗口同一套 Core（`Runner.execute`、`RequestExecution` 脚本 / 断言、`RunnerDataSource`、`JUnitReportExporter` / `RunnerJSONExporter`、`RunnerStats`），不重写执行逻辑。
+
+**分层**：
+
+- `TRequestCore/CLI/CLIArguments.swift`（纯逻辑，不碰磁盘）：`CLIExitCode`（0 通过 / 1 有失败或取消 / 2 用法或环境错误 / 3 内部错误）、`CLIUsageError`、`CLIRunOptions`（`run` 的全部选项）、`CLIParsedCommand`（`.run` / `.help(.general|.run)` / `.version`）、`CLIArgumentParser`（`parse(arguments:)`、`parseRun(_:)`、帮助文本 `helpLines(_:)`）与 `CLIVersionInfo`（读 `Info.plist` 的版本 / build，裸二进制回退「开发构建」）。规则：`--flag value` 与 `--flag=value` 都支持；`--` 之后一律位置参数；单值选项重复出现报错；`--request` 可重复并支持逗号分隔；`--env` 与 `--no-env`、`--quiet` 与 `--verbose` 互斥；`--concurrency` 1–32；`--timeout` 正数；`--help` / `-h` 优先于其它参数错误。
+- `TRequestCore/CLI/CLIOutput.swift`：`CLIText`（CJK 宽字符宽度估算 `displayWidth` / `padRight` / 耗时与百分比格式）、`CLIProgressFormatter`（逐项一行 `✓/✗/–/! 名称 (123 ms) [状态码]`，`--verbose` 追加断言明细与错误详情；ANSI 颜色仅在 `isTTY && !--no-color` 时输出）、`CLISummary`（总数 / 通过 / 失败 / 跳过 / 取消、成功率（通过 / 执行）、平均 / p70 / p95、状态码分布、错误分类、最慢 3 项）。
+- `TRequestCore/CLI/CLIRunner.swift`：`CLIContext`（stdout / stderr 输出闭包（内部锁串行化）+ `isTTY` + 可注入的凭证来源 `credentialProvider` 与 `httpClientFactory`；`standard(isTTY:installSignalHandlers:)` 写标准输出 / 错误）、`CLIRunner.run(arguments:context:)`（async，单测入口）与 `CLIRunner.runSync(arguments:context:)`（可执行入口：信号处理在 `context.installSignalHandlers` 为真时把 SIGINT / SIGTERM 转成取消承载 `Runner.execute` 的 Task，运行器把未完成项记为 `cancelled`，退出码 1）。
+- `TRequestApp/CLIEntry.swift` + `TRequestApp.swift` 的 `TRequestLauncher.main()`：第一个参数是 `run` / `--version` / `--help` / `-h` / `help` / `version` 时走 `CLIRunner.runSync` 并 `exit(code)`——不建 `NSApplication`、不加载 SwiftUI 场景；其余（无参数 / Finder 的 `-psn_…` / Xcode ⌘R 的调试参数 / `--self-test`）返回 `nil` 交回原启动路径（`--self-test` → `SelfTestEntry`，否则 `TRequestApp.main()`）。
+
+**运行流程（`CLIRunner.execute`）**：
+
+1. 校验项目路径：必须存在、是目录、有 `project.json`（否则退出码 2）；`ProjectStore.loadProject` 失败（如 `project.json` 损坏）→ 3；`store.warnings` 打到 stderr。
+2. 选集合：`--collection` 按名称或 id 精确匹配（多个同名全选；找不到 → 2）；否则全部集合。按 `RunnerRequest.flatten(collection)` 保持集合树顺序展平；`--request` 按「请求名 / 完整路径名（分组 / 请求）/ 请求 id」过滤（保持树顺序、去重）；过滤后为空 → 2。
+3. 选环境：`--no-env` → 无环境；`--env` 按名称或 id 精确匹配（找不到 → 2）；都没给 → `.trequest/state.json` 的 `selectedEnvironmentID`（已不存在 → 无环境）。`initialContext` 取同一份 state 的 `contextVariables`（与图形界面恢复的一致）。
+4. 数据源：`--data` 按扩展名 `.csv` / `.json` 解析，其它扩展名看首个非空白字节是不是 `[` 判别；文件缺失 / 是目录 / 读取失败 / > `RunnerDataSource.maxBytes`（4 MB）/ 解析错误 / 0 数据行 → 2。
+5. `RunnerConfiguration(concurrency:perRequestTimeout:stopOnFirstFailure:)`（缺省 4 / 60 秒 / false）；`inheritances` 按每项所属集合 `collection.inheritance(forRequestID:)` 取。
+6. 凭证：默认真实用户级仓库 `CredentialVault(defaultDirectoryURL, KeychainMasterKeyProvider())` + `CredentialCache(_, tokenService: CredentialTokenService(store:))`，运行前对引用到的凭证 `refreshTokens(for:)`；`scriptCredentialProvider` 走同一个 cache。单测注入内存 vault（不碰 Keychain）。
+7. `HTTPClient(storageDirectory: 本轮临时目录)`；`bodyStorageDirectory` 同目录；**`cookieJar: nil`（默认无状态，不读不写 `.trequest/cookies.json`）**；进度回调按 `CLIOutput` 打 stdout（`--quiet` 时不传回调，只打汇总）。
+8. 汇总打到 stdout；`--junit` / `--json` 原子写（自动建父目录），写失败 → stderr + 退出码 3。
+9. 退出码：`report.cancelled || stats.failed > 0 || stats.cancelled > 0` → 1（跳过不算失败）；否则 0。临时目录在结束时删除。
+
+**限制 / 未做**：`--verbose` 之外不提供机器可读进度流；不支持 Cookie Jar 选项（命令行固定无状态）；发版包是 App Sandbox 构建，命令行读写用户目录受沙盒限制（CLI 随 `.build/debug/TRequestApp` / `build-app.sh` 的非沙盒本地构建使用）。

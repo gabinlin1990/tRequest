@@ -463,6 +463,36 @@ final class GitClientTests: XCTestCase {
         assertGitError(try client.diff(maxBytes: -10), .invalidArgument("maxBytes 必须大于 0"))
     }
 
+    func testDiffLimitedToPaths() throws {
+        let repo = makeRepo()
+        write("a1\n", to: "a.txt", in: repo)
+        write("b1\n", to: "b.txt", in: repo)
+        commitAll("base", in: repo)
+        write("a2\n", to: "a.txt", in: repo)
+        write("b2\n", to: "b.txt", in: repo)
+        let client = makeClient(repo)
+
+        let onlyA = try client.diff(staged: false, paths: ["a.txt"])
+        XCTAssertTrue(onlyA.contains("+a2"), "\(onlyA)")
+        XCTAssertTrue(onlyA.contains("a.txt"))
+        XCTAssertFalse(onlyA.contains("b.txt"), "只应包含 a.txt：\(onlyA)")
+        XCTAssertFalse(onlyA.contains("+b2"))
+
+        // 暂存侧同样按路径过滤
+        try client.stageAll()
+        let stagedB = try client.diff(staged: true, paths: ["b.txt"])
+        XCTAssertTrue(stagedB.contains("+b2"), "\(stagedB)")
+        XCTAssertFalse(stagedB.contains("a.txt"), "只应包含 b.txt：\(stagedB)")
+
+        // 空路径列表 → 参数不合法（不调用 git）；相对路径校验也复用 GitArgumentValidator
+        assertGitError(try client.diff(paths: []), .invalidArgument("paths 不能为空"))
+        XCTAssertThrowsError(try client.diff(paths: ["../escape.txt"])) { error in
+            guard case GitError.invalidArgument = error else {
+                return XCTFail("期望 invalidArgument，实际：\(error)")
+            }
+        }
+    }
+
     // MARK: - 暂存 / 取消暂存
 
     func testStageUnstagePathsAndAll() throws {
