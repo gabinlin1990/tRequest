@@ -214,3 +214,17 @@ my-project/
 - **重新发送**：用当前环境重新准备并发送历史里的请求快照，不改动当前草稿，结果写进主窗口响应区并照常记一条新历史（置顶）。
 - **载入到编辑器**：把快照作为**新请求**（新 UUID、重名自动编号）加进当前集合（主选中所在集合 → 第一个集合 → 新建「默认集合」），写盘、可 ⌘Z 撤销，并选中它。
 - **删除 / 清空**：右键或底部按钮删单条；「清空历史」先弹确认再删 `history.json`。`private(set) var historyEntries` 只在写盘成功后更新。
+
+## 11. 请求体编辑器（M1 补齐）
+
+草稿请求体由 `AppModel` 直接按类型持有编辑缓冲，不再有「原样保留 / 不可编辑」的特殊分支：
+
+- `draftBodyKind`：无 / JSON / 文本 / 表单 / multipart / 二进制（`DraftBodyKind`）；`draftBody()` 把当前类型转回 `RequestBody`，空内容一律按 `.none`。
+- raw 类：`draftBodyText`（JSON 与文本共用）+ `draftTextContentType`（文本类型 Content-Type，默认 `text/plain` 可改；JSON 固定 `application/json`）。
+- 表单：`draftFormItems`（`[KeyValueItem]`，复用 `KeyValueEditor`；禁用 / 空字段名的行也保存，发送时由 `BodyEncoder` 只取启用且字段名非空的）。
+- multipart：`draftMultipartParts`（`[DraftMultipartPart]` 编辑器行：文本 / 文件、字段名、值或文件路径、可选 Content-Type）；`DraftMultipartPart.multipartPart` 把 Content-Type 空白归 nil，交给 `BodyEncoder` 按扩展名猜。没有填完的行照常保存，发送时由编码器按实际内容处理（文件不存在报「multipart 文件不存在：<路径>」）。
+- 二进制：`draftBinaryBase64` + 会话内文件名 `draftBinaryFileName`、内联错误 `draftBinaryError`、读取中 `draftBinaryLoading`；`loadBinaryFile(at:)` 在 `Task.detached` 后台线程读盘转 base64，单文件上限 **20 MB**（base64 会写进项目 JSON），空文件 / 读不了 / 超限只设内联错误、不动已有内容。
+
+切换类型不清空其它类型的缓冲（切回去内容还在）；所有草稿字段改动走 `RequestEditorView` 的 `onChange` → `scheduleAutosave()`。载入已有请求时 `loadDraftFromSelection` 用 `BodyEditorSupport.kind(for:)` 判定类型（raw 按 Content-Type 是否含 `json` 分到 JSON / 文本，文本类型保留原 Content-Type）并把数据填进对应缓冲。
+
+纯逻辑在 `TRequestApp/BodyEditorSupport.swift`（`DraftBodyKind`、`DraftMultipartPart`、`BodyEditorSupport`：类型映射 / 二进制读文件 / 字节数格式化 / multipart 行内联提示）；界面在 `TRequestApp/BodyEditorViews.swift`（`MultipartBodyEditor`：行编辑 + `NSOpenPanel` 选文件；`BinaryBodyEditor`：选文件 / 更换 / 清除 / 文件名与大小显示）与 `RequestEditorView.swift`（类型分段选择器 + JSON 工具条 / 文本 Content-Type 输入框）。单测在 `Tests/TRequestAppTests/BodyEditorAppModelTests.swift`。
