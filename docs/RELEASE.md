@@ -65,7 +65,7 @@ RELEASE_VERSION=0.2.0 bash scripts/make-release.sh --notes-file <说明文件>
 
 - 版本号：`RELEASE_VERSION` 优先，否则读 `Config/Info.plist` 的 `CFBundleShortVersionString`；打出来的 app 的版本号与之对齐。
 - 构建：`swift build -c release --arch arm64 --arch x86_64`（Xcode 工具链）→ 通用二进制；通用构建失败会退回本机单架构并警告。
-- 组装 `build/release/tRequest.app`：`Contents/MacOS/tRequest`、`Contents/Info.plist`、`Contents/PkgInfo`、`Contents/Resources/AppIcon.icns`（有 `Config/AppIcon.icns` 才带）。
+- 组装 `build/release/tRequest.app`：`Contents/MacOS/tRequest`、`Contents/Info.plist`、`Contents/PkgInfo`、`Contents/Resources/AppIcon.icns`（**必需**：`Config/AppIcon.icns` 不在直接失败；会校验拷贝后的文件非空且 `Info.plist` 的 `CFBundleIconFile` 为 `AppIcon`；`build-app.sh` 同样校验）。
 - 签名：自动挑本机 `Apple Development` 身份（Team `47P7D42GZW`；`TREQUEST_SIGN_IDENTITY` / `TREQUEST_DEVELOPMENT_TEAM` 可覆盖，`TREQUEST_ADHOC=1` 退回 ad-hoc 仅本机调试）。
   先签主可执行文件再签 bundle，带 `--options runtime` 与 `--entitlements tRequest.entitlements`（不用 `--deep`）。
 - 发版断言（打 zip 之前，任何一条失败即非 0 退出）：
@@ -107,6 +107,18 @@ RELEASE_VERSION=0.2.0 bash scripts/make-release.sh --notes-file <说明文件>
 先留空：`scripts/release.conf` 里 `GITEE_REPO=""` → 不镜像、`appcast.json` 不带 `zipMirrors`、`release.sh` 跳过 Gitee 步骤。
 之后要镜像：填 `GITEE_REPO="<owner>/<repo>"`，准备私人令牌（勾 `projects` 读写仓库）写到 `~/.config/trequest/gitee-token`（0600）或 `export GITEE_TOKEN=...`，本机 SSH 能推 `git@gitee.com:<owner>/<repo>.git`。脚本会同时把 Gitee 的 zip 地址写进 `zipMirrors`。
 
+### App 图标（`Config/AppIcon.icns`）
+
+- 图标已入库（`Config/AppIcon.icns`，1024 基准的完整 iconset：16/32/128/256/512 的 1x 与 2x 共 10 个尺寸）；`Config/Info.plist` 里有 `CFBundleIconFile=AppIcon`；`build-app.sh` 与 `make-release.sh` 都会把图标拷进 `Contents/Resources/AppIcon.icns` 并校验，缺图标直接失败。
+- 设计（与 tShot 同一套底子，一眼能看出是同一个作者的作品）：铺满画布、圆角半径 225（/1024）的深板岩圆角方形底板，上浅下深的板岩渐变（`#444953` → `#1F2229` → `#15171C`）+ 顶部柔光 + 底部压暗；四角一组圆头「取景角标」（`#6F7986`，中心线距边 140、臂长 104、线宽 26），和 tShot 图标同样的招牌元素。配色只有板岩底 + 纯白 + 暖橙（`#FF5A3C`，与 tShot 的橙同色）。
+- 主符号：一只圆润的三指小抓手（暖橙，圆头粗笔画 + 掌根圆团）从右上方伸下来，勾住一颗白色实心地球（赤道 + 一条竖向经线圈，经纬线是「挖空」露出底板渐变，球的外轮廓保持完整）——「抓住互联网 / 接口」。16 / 32 小尺寸仍能认出「橙爪 + 白球」的轮廓。
+- 重新生成（纯 CoreGraphics 离屏绘制，不联网、不依赖第三方库）：
+  ```bash
+  swift scripts/make-icon.swift                     # 重新生成 Config/AppIcon.icns
+  swift scripts/make-icon.swift --preview icon.png  # 额外导出 1024×1024 PNG 预览
+  ```
+  脚本按 10 个尺寸各自以矢量重新绘制后写进临时 `.iconset`，再调 `iconutil -c icns` 生成 `.icns`。
+
 ## 4) 手动发版（备用）
 
 ```bash
@@ -125,12 +137,22 @@ gh release create v0.1.0 build/release/tRequest-0.1.0.zip build/release/appcast.
 
 ## 6) 首个版本发布前要做的事
 
-- [ ] 建 GitHub 仓库 `gabinlin1990/tRequest`，`git remote add origin`，推 `main`（现在仓库没有 remote）；核对 `scripts/release.conf` 的 `REPO`
-- [ ] `gh auth status` 确认 `gh` 已登录 `gabinlin1990`（对本仓库有写权限）
-- [ ] 决定要不要 Gitee 镜像：要的话填 `GITEE_REPO`、放 `~/.config/trequest/gitee-token`、确认 Gitee 仓库存在与 SSH 可推
+### 已完成（0.1.0 发布准备）
+
+- [x] App 图标：`Config/AppIcon.icns` 已入库（`swift scripts/make-icon.swift` 生成），`Config/Info.plist` 有 `CFBundleIconFile=AppIcon`，`build-app.sh` / `make-release.sh` 会拷进 `Contents/Resources/AppIcon.icns` 并校验
+- [x] `docs/RELEASE_NOTES.md` 的 `[Unreleased]` 已写成面向用户的 0.1.0 发版说明（功能 / 修复 / 优化）
+- [x] README 面向外部用户补全：安装与首次打开（含右键 → 打开）、功能总览、使用速览、快捷键表、致谢与许可证
 - [x] 更新器配置已写进 `Sources/TRequestApp/UpdateSupport.swift`：公钥 `/KUX5CRzkScizdF1GwI97SQ7nJrfpiuXbDhSz2CbqMQ=`、签名域标签 `tRequest-appcast-v1`、GitHub 源 `gabinlin1990/tRequest`、Team `47P7D42GZW`（`Tests/TRequestAppTests/UpdaterConfigTests.swift` 会对照本目录的脚本校验；建 GitHub 仓库后若改名要同步改 `scripts/release.conf` 和 `UpdateSupport.swift`）
 - [x] 更新器依赖已换成 GitHub URL 依赖（`https://github.com/gabinlin1990/AppUpdater.git`，`from: "0.1.0"`，`Package.resolved` 已入库）
+- [x] 本地打包验证通过：`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md` 产出 zip + appcast（图标进 app、`CFBundleIconFile=AppIcon`、版本 0.1.0、发布签名断言与 appcast 验签自检均通过）；`bash scripts/build-app.sh` 同样带图标；`bash scripts/test.sh` 772 项全绿
+
+### 待用户 / 发版时做
+
+- [ ] 确认 `origin`（`https://github.com/gabinlin1990/tRequest.git`）仓库已建好且有 push 权限；核对 `scripts/release.conf` 的 `REPO`（改名要同步 `UpdateSupport.swift`）
+- [ ] `gh auth status` 确认 `gh` 已登录 `gabinlin1990`（对本仓库有写权限）
 - [ ] 备份 `~/.config/trequest/appcast-signing-key`（丢了就没法再给已安装用户发可验签的更新）
-- [ ] 用 `bash scripts/release.sh --dry-run` 过一遍，再 `bash scripts/release.sh --yes`
-- [ ] 发版后下载 GitHub Release 的 `appcast.json` / zip 核对 sha256 与验签（更新器真机验证在更新器完成后做）
+- [ ] 真机验收（`docs/ROADMAP.md` §6 的 checklist；本轮发布准备全程未启动 GUI）
+- [ ] 用 `bash scripts/release.sh --dry-run` 过一遍，再 `bash scripts/release.sh --yes`（会升版本 / 归档 CHANGELOG 与 RELEASE_NOTES / 提交 `release: vX.Y.Z` / 打 tag `vX.Y.Z` / push main 与 tag / `gh release create` 上传 zip 与 appcast.json）
+- [ ] 发版后下载 GitHub Release 的 `appcast.json` / zip 核对 sha256 与验签（应用内更新实测要等第一个 Release 存在后做）
+- [ ] 决定要不要 Gitee 镜像：要的话由用户建仓后填 `GITEE_REPO`（当前 `scripts/release.conf` 留空）、放 `~/.config/trequest/gitee-token`、确认 SSH 可推；不填则只发 GitHub
 - [ ] 确认首个版本号：`Config/Info.plist` 现在是 `0.1.0`（build 1）
