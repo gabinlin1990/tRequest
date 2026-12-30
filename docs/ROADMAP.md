@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `c39b6a2` + `feat/vars-ui` 合并后 · 单测：`scripts/test.sh` 1333 项全绿（Core 1085 + App 248）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `b8984e2` + `feat/vars-ui` 合并后 · 单测：`scripts/test.sh` 1369 项全绿（Core 1121 + App 248）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -21,7 +21,7 @@
 
 ### 0.1 发布门槛 checklist（全勾才发 0.1.0）
 
-- [ ] `bash scripts/test.sh` 全绿（按 CHANGELOG 记录 1310；发版前实跑一次）
+- [ ] `bash scripts/test.sh` 全绿（按 CHANGELOG 记录 1369；发版前实跑一次）
 - [ ] §6 真机验收 checklist 全过（含 SSE 行；开发环境无 GUI，必须补）
 - [ ] 沙盒版实机验证：Keychain 主密钥弹授权 / vault 容器路径 / `TREQUEST_PROJECT_PATH` / 文件书签 / 沙盒下 `--self-test`
 - [ ] GUI 基准补齐（`docs/bench/`：锁屏态无窗口部分已测，窗口 / 交互部分待解锁后测）
@@ -77,7 +77,7 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 36,600 行（`Sources/` 111 个 Swift 文件），1333 个 XCTest（Core 1085 + App 248）。
+代码约 37,000 行（`Sources/` 114 个 Swift 文件），1369 个 XCTest（Core 1121 + App 248）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|

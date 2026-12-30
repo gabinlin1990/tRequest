@@ -28,7 +28,7 @@
 - 新 `Tests/TRequestAppTests/InheritanceVarsAppModelTests.swift` 21 项：startSend 继承集合 + 分组头、集合变量 / 分组变量 / 请求级变量优先级（请求 > 集合 > 分组 > 环境）、集合默认认证 Bearer 注入、分组认证覆盖集合且请求自身 auth 优先、`draftVariableHint` 带继承（不误报已定义、仍报未定义）、请求级变量保存往返、请求级 secret（集合 JSON value 空 + 无明文、secrets.json 存值、重开回填、发送时 `{{apiToken}}` 解析到明文）、环境 secret 存储 / 回填 / 改值 / 取消私密后回写（env JSON 无明文）、集合设置保存（变量含 secret + 请求头 + auth 落盘 / 回填）、清空设置不写键、集合设置撤销 / 重做、嵌套分组设置保存 + secret 归集合作用域 + 撤销、请求级超时 / 重定向覆盖随请求持久化并随发送生效 + 清空后不写键、`redirectPolicyOverride = none` 不跟随 302、超时文本解析纯逻辑、继承来源摘要、历史重放按请求 id 取继承且请求不在树时不带、startRunner 传 `inheritances`（集合变量 / 集合头 / 分组头生效）、startSSE 也带集合变量 + 集合头、切换请求载入 `draftVariables`。
 - 未测（只编译推断）：`ScopeSettingsWindow` / `ScopeSettingsView` 窗口创建与布局、`KeyValueEditor` 私密列与 `SecureField` 的实际观感 / 输入体验、集合 / 分组右键菜单触发、认证 tab 继承小字排版。
 
-**验证**：`bash scripts/test.sh` **1333/1333** 绿（Core 1085 + App 248）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-varsui-dd build` BUILD SUCCEEDED（**0 warning**）。未启动任何 GUI。
+**验证**：分支上 `bash scripts/test.sh` **1333/1333** 绿（Core 1085 + App 248）；合 main（`b8984e2`，GraphQL Core）后全量 **1369/1369** 绿（Core 1121 + App 248）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-varsui-dd build` BUILD SUCCEEDED（**0 warning**）。未启动任何 GUI。
 
 ### 新增（GraphQL 第一版 · Core：模型 / 编码 / 响应解析 / 测试，`feat/graphql-core`）
 
