@@ -5,6 +5,35 @@
 
 ## [Unreleased]
 
+### 代码生成（Swift / Python / JavaScript / cURL）+ Postman Collection v2.1 导入（`feat/codegen-postman`）
+
+**代码生成（Core 纯逻辑，`Sources/TRequestCore/CodeGen/`）**
+
+- 新 `CodeSnippetLanguage`（`.curl` / `.swift` / `.python` / `.javascript`，`CaseIterable`、`displayName`、`fileExtension`）与产物 `CodeGeneration(language, snippet, warnings)`。
+- 新 `CodeGenerator`：两个入口。
+  - `generate(language:preparation:)` / `generateDetailed(language:preparation:)`：用 `RequestPreparation` 的最终 URL、最终请求头（含认证注入、编码器补的 Content-Type）、已编码请求体。请求体落盘（`bodyFile`：大请求体 / 含文件的 multipart / 大 base64）**不读回文件**，只给字节数占位注释；已编码 multipart 原文按 UTF-8 文本带出（头里已有 boundary）；按 Content-Type 区分 JSON / form-urlencoded（解码成字段）/ 文本 / 二进制（≤ 4 KB 内联 base64，超过占位注释）。
+  - `generate(language:request:environment:)` / `generateDetailed(language:request:environment:)`（参照 `CurlGenerator.generateDetailed`）：自己解析 `{{变量}}`、合并 query（`URLComponents` 优先，拼不上走 `CurlParser.appendQuery`）、同名头后者覆盖、按 `RequestBody` 形态生成地道代码，**不读 multipart 文件、不落临时文件**：`raw`（JSON 内容类型且合法 → JSON 体）、`formUrlEncoded`、`multipart`（Python `files=` / JS `FormData`+`readFile` / Swift 手写 boundary / curl `-F`）、`binary`（≤ 4 KB 内联，超过占位注释）。
+- 四个渲染器（`CodeGenRenderers`）：
+  - **Swift**：`Foundation` + `URLSession.shared.data(for:)` async/await；`request.httpMethod`、`setValue(_:forHTTPHeaderField:)`、`httpBody = Data("...".utf8)`（多行文本用 `"""` 多行字面量、闭合分隔符贴第 0 列；含 `"""` / `\r` / 控制字符时退回单行转义字面量，反斜杠翻倍顺带挡住 `\(` 插值）；小二进制 `Data(base64Encoded:)`；multipart 生成 boundary + `appendBody` + `Data(contentsOf:)` 的完整代码。
+  - **Python**：`import requests`；`headers = {...}`；JSON 体转成 Python 字面量（`json=payload`，由 `JSONNode` 保序转换：`true/false/null` → `True/False/None`、JSON 字符串转义改为 Python 转义，`\/` → `/`；非法 JSON 退回 `data="..."`）；form 用 `data = {...}`；multipart 有文件分片 → `data` 文本 + `files = {"k": ("filename", open("path", "rb"), "ct")}`，纯文本分片 → `files = {"k": (None, "value")}` 保证仍发 multipart；二进制 → `data = b"\x89PNG..."` 字节串；落盘 / 超限 → 注释占位 `data = b""`。
+  - **JavaScript**：Node 18+ 内置 `fetch`，包在 `async function main()` + `main().catch(...)`；`headers` 对象、`method`、`body`：文本 / JSON 用字符串字面量（安全多行时用模板字面量，含反引号或 `${` 退回双引号转义）、form 用编码后的字符串、multipart 用 `FormData`（文件分片 `new Blob([await readFile(path)], { type })` + 按需 `import { readFile } from "node:fs/promises";`）、小二进制 `Buffer.from(base64, "base64")`、落盘 / 超限 `await readFile("body.bin")` + 注释。
+  - **cURL**：与 `CurlGenerator` 同风格（单引号 + `'\''` 转义、`-X` / `-H` / `-d` / `--data-raw`（以 `@` 开头）/ `-F`、` \\\n` 多行排版）；multipart 去掉 Content-Type 头（`-F` 自带 boundary）；二进制 / 落盘用 `--data-binary '<…未包含>'` 占位。
+- 提醒（`CodeGeneration.warnings`，去重）：含未解析占位符（原样保留）、含 `Authorization` / `Proxy-Authorization` 头（脱敏提示）、二进制在 shell 里无法还原（cURL）/ 超过内联上限 / 请求体已落盘只给占位注释。
+
+**Postman Collection v2.1 导入（Core 纯逻辑，`Sources/TRequestCore/Postman/`）**
+
+- 新 `PostmanImportResult(collections, requests, environments, variables, warnings, errors)`：`collection` / `isSuccess` 便利属性；`PostmanImporter.parse(jsonData:)`。纯逻辑、不联网、不写文件、不读外部文件。
+- 映射：`info` + `item` 树 → `CollectionGroup` / `APIRequest`（带 `item` 数组 = 分组，带 `request` = 请求叶子；`request` 为字符串时按 URL 导入 GET 并 warning）；顶层 `variable` → 生成一个「<集合名> 变量」`APIEnvironment`（`variables` 同步保留；`type: "secret"` 的**值不导入**留空 + warning，防止明文凭证写进项目文件；disabled 保留 `enabled=false`）；URL 兼容 string / 对象（优先 `raw`，否则 `protocol`+`host`+`port`+`path` 拼；`query` 数组为权威、从 `raw` 拆掉 query，全 disabled 时从 `raw` query 兜底解析；`url.variable` 路径变量保留原样 + warning）；请求头数组（disabled / 空 key 跳过）与字符串形式（按行 `Name: value` 解析 + warning）；请求体 `raw`（`options.raw.language` → Content-Type，json / xml / html / javascript / text；缺语言按内容猜 JSON 或 text/plain；显式 Content-Type 头优先）、`urlencoded` → `formUrlEncoded`、`formdata` → `multipart`（`type: text/file`，`src` 支持字符串或数组取第一个、多文件 warning、空路径跳过 + warning，`contentType` 保留；disabled 跳过）、`graphql` / `file` / 未知模式 → 无请求体 + warning。
+- 认证（绝不写明文）：bearer token / apiKey value 是 `{{变量}}` 占位符 → 保留为 `Authorization: Bearer {{…}}` 头 / 自定义头 / query 参数（已有同名头不覆盖）；明文只给 warning 且**不回显 secret**；basic → 提示用凭证仓库手动配置；oauth2 等其它类型 → 提示暂不支持。`APIAuthRef` 恒为 `.none`（只支持凭证引用 ID，不猜测映射）；集合级 / 分组级 `auth` 不继承 + warning。
+- 脚本 `event`（`prerequest` / `test`）：Postman 的 `pm.*` API 与 tRequest JSBridge 不兼容，**不执行**；原文逐行注释后保留到 `preRequestScript` / `postResponseScript`（首行标明「已禁用」）并给 warning；外部脚本 `script.src` / 未知 listen / 集合级 / 分组级事件 → warning 跳过。
+- ID 稳定：集合 / 分组 / 请求 / header / query / 变量 / 环境的 UUID 全部由「集合名 + 路径 + 索引 + 名称」SHA-256 派生（`PostmanImporter.stableUUID`，版本文体位按 RFC 4122），同一份 JSON 重复导入结果完全一致。
+- 容错：坏 JSON / 顶层非对象 / 缺 `info` 与 `item` / 明确 v1 schema → `errors` + 空结果不崩；顶层只有 `info` 或 `item`、缺 `info.name`、未知 schema 只给 warning 照常解析；未知字段一律忽略；文件夹嵌套上限 `maxNestingDepth = 32`；warning 去重且上限 `maxWarnings = 500`（末尾补省略说明）。
+
+**测试**：772 → **842**（Core 632 → 702 = +70，App 140 不变）。
+- 新 `Tests/TRequestCoreTests/CodeGeneratorTests.swift` 30 项：四语言 GET 无请求体 / POST JSON（含多行 Swift `"""`、Python `json=` 字面量、JS 模板字面量）/ 方法无体 / 环境解析合并 query / 未解析占位符 + Authorization 提醒 / 头值引号反斜杠转义 / 多行文本转义与 Swift 退回单行 / form-urlencoded（编码串与 dict）/ multipart（Swift boundary 代码、Python files 含纯文本 `(None, v)`、JS FormData + readFile、curl `-F`）/ 二进制内联与超限占位（四语言）/ `RequestPreparation` 入口（最终 URL、form、binary、`bodyFile` 占位且不读文件）/ 转义工具边界 / 确定性。
+- 新 `Tests/TRequestCoreTests/PostmanImporterTests.swift` 40 项：最小 collection、坏 JSON / 非对象 / 缺 info+item / v1 schema 报错、缺 info / 缺 item / 未知 schema 容错、嵌套文件夹与扁平顺序、空文件夹、无法识别 item、request 字符串兜底、缺名默认、URL 三种形态（raw+query、无 raw 拼接、host 字符串）、路径变量 warning、全 disabled query 兜底、无 URL warning、header disabled / 空 key / 字符串形式、raw 体语言映射与猜测与显式头优先、空 raw、urlencoded、formdata（text / file / 多文件 / 空路径 / disabled）、graphql / file / 未知模式、bearer 明文（不回显 secret）/ bearer 占位符 / apikey header·query·明文 / basic / oauth2 / noauth、集合变量 → 环境（secret 留空）、请求脚本注释保留且无可执行代码、集合 / 分组级脚本与 auth warning、方法映射与未知回退、重复导入完全相等 + 改名后 ID 不同、未知字段忽略、200 请求、嵌套上限、warning 上限。
+
+**验证**：`bash scripts/test.sh` **842/842** 全绿（Core 702 + App 140）。额外离线校验（scratch 脚本生成片段后各自工具链过一遍）：28 个片段 `bash -n`（curl）/ `python3 -m py_compile`（未装 requests 库，只做语法编译）/ `node --check`（Node v26）/ `swiftc -typecheck` 全通过；并对本地回显服务器**实跑**了 5 个场景（GET / POST JSON / form / multipart 文件 / binary）的 **JS（Node fetch）、cURL、Swift（编译后可执行）** 生成代码，状态码 / 方法 / 路径 / Content-Type / 字节数均符合预期（curl 的 binary 按设计是占位文本）。未启动任何 GUI；`Sources/TRequestApp` 与既有 Core 文件未改（本轮只新增 Core 文件 + 测试 + 本 CHANGELOG 条目），UI 接入留给后续。
 ### 新增（SSE 请求：Core 流式解析 + 发送界面 / 事件流展示；`feat/sse`）
 
 - **模型（`TRequestCore/Models/RequestMode.swift` + `APIRequest.requestMode`）**：`RequestMode = .http`（默认）/ `.sse`，随 `APIRequest` 进 `collections/<id>.json`。缺字段 / 类型不对 / 未知值解码回退 `.http`；`.http` 编码不写 `requestMode`（旧 JSON 字节不变），`.sse` 写 `"requestMode": "sse"`；`schemaVersion` 不变。发送时 method 原样（SSE 约定 GET，不强制改）。
