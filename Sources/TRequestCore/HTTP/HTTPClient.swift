@@ -139,12 +139,16 @@ public struct HTTPClient: @unchecked Sendable {
     public let storageDirectory: URL?
     /// 进度回调的最小间隔（秒）；0 = 每次收到数据都回调。
     public let progressInterval: TimeInterval
+    /// 网络设置（代理 / 客户端证书 / TLS 选项）。默认 = 与没有这项功能之前完全一致
+    /// （跟随系统代理、不跳过 TLS 校验、无客户端证书）。
+    public let networkSettings: NetworkSettings
 
     public init(
         configuration: URLSessionConfiguration = .ephemeral,
         redirectPolicy: HTTPRedirectPolicy = .follow,
         storageDirectory: URL? = nil,
-        progressInterval: TimeInterval = 0.1
+        progressInterval: TimeInterval = 0.1,
+        networkSettings: NetworkSettings = NetworkSettings()
     ) {
         // 规则 N1：不使用 URL 缓存（ephemeral 默认仍带 500 KB 内存缓存）。
         configuration.urlCache = nil
@@ -153,6 +157,7 @@ public struct HTTPClient: @unchecked Sendable {
         self.redirectPolicy = redirectPolicy
         self.storageDirectory = storageDirectory
         self.progressInterval = progressInterval
+        self.networkSettings = networkSettings
     }
 
     /// 发送请求。
@@ -184,10 +189,14 @@ public struct HTTPClient: @unchecked Sendable {
             credentials: credentials,
             bodyStorageDirectory: storageDirectory
         )
+        // 请求级覆盖：`timeoutOverride`（>0 有效）优先于传入的全局超时；
+        // `redirectPolicyOverride` 在没显式传 `redirectPolicy` 时生效。
+        let effectiveTimeout = request.effectiveTimeout(default: timeout)
+        let effectiveRedirectPolicy = redirectPolicy ?? request.effectiveRedirectPolicy
         return try await send(
             preparation,
-            timeout: timeout,
-            redirectPolicy: redirectPolicy,
+            timeout: effectiveTimeout,
+            redirectPolicy: effectiveRedirectPolicy,
             uploadProgress: uploadProgress,
             progress: progress
         )
@@ -213,8 +222,14 @@ public struct HTTPClient: @unchecked Sendable {
         let requestBodyFile = preparation.bodyFile
         defer { requestBodyFile?.deleteFile() }
 
-        let urlRequest = preparation.makeURLRequest(timeout: timeout)
+        var urlRequest = preparation.makeURLRequest(timeout: timeout)
         let policy = redirectPolicy ?? self.redirectPolicy
+        // 明文 HTTP 经手动 HTTP 代理：URLSession 不把 407 当认证挑战，预置 Proxy-Authorization（已手写的不覆盖）。
+        if urlRequest.value(forHTTPHeaderField: "Proxy-Authorization") == nil,
+           let requestURL = urlRequest.url,
+           let proxyAuth = networkSettings.preemptiveProxyAuthorizationHeader(for: requestURL) {
+            urlRequest.setValue(proxyAuth, forHTTPHeaderField: "Proxy-Authorization")
+        }
 
         let directory = storageDirectory ?? ResponseBody.defaultDirectory()
         ResponseBody.prepareCacheDirectory(directory)
@@ -228,9 +243,13 @@ public struct HTTPClient: @unchecked Sendable {
             initialOrigin: HTTPRedirectSecurity.Origin(url: urlRequest.url),
             initialCredentialHeaders: HTTPRedirectSecurity.credentialHeaders(of: urlRequest),
             progressGate: gate,
-            uploadProgressGate: uploadGate
+            uploadProgressGate: uploadGate,
+            networkSettings: networkSettings
         )
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        // 代理配置：system 时原样用 configuration（行为不变）；其它模式复制一份再写 connectionProxyDictionary。
+        // 每次发送都新建 ephemeral session、用完即 invalidate（不跨请求复用 session）。
+        let sessionConfiguration = networkSettings.makeSessionConfiguration(from: configuration)
+        let session = URLSession(configuration: sessionConfiguration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         let startedAt = DispatchTime.now().uptimeNanoseconds
@@ -452,6 +471,8 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
     private let initialCredentialHeaders: [String: String]
     private let progressGate: ProgressGate
     private let uploadProgressGate: ProgressGate
+    /// 网络设置（代理认证 / 客户端证书 / TLS 校验选项）。
+    private let networkSettings: NetworkSettings
 
     private let lock = NSLock()
     private var continuation: CheckedContinuation<StreamedResponse, Error>?
@@ -468,7 +489,8 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
         initialOrigin: HTTPRedirectSecurity.Origin?,
         initialCredentialHeaders: [String: String],
         progressGate: ProgressGate,
-        uploadProgressGate: ProgressGate
+        uploadProgressGate: ProgressGate,
+        networkSettings: NetworkSettings
     ) {
         self.policy = policy
         self.destinationURL = destinationURL
@@ -476,6 +498,28 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
         self.initialCredentialHeaders = initialCredentialHeaders
         self.progressGate = progressGate
         self.uploadProgressGate = uploadProgressGate
+        self.networkSettings = networkSettings
+    }
+
+    // MARK: - 认证挑战（TLS 服务端证书 / 客户端证书 / 代理认证）
+
+    /// 会话级挑战（没有绑定到某个 task 的挑战走这里）。
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        NetworkChallengeHandler.handle(challenge, settings: networkSettings, completionHandler: completionHandler)
+    }
+
+    /// 任务级挑战（serverTrust / clientCertificate / 代理 407 都在这里）。
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        NetworkChallengeHandler.handle(challenge, settings: networkSettings, completionHandler: completionHandler)
     }
 
     /// 上传进度（`didSendBodyData`）：`dataTask` 带 `httpBody` 与 `uploadTask(fromFile:)` 都会回调。

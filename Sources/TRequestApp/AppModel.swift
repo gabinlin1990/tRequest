@@ -129,6 +129,10 @@ final class AppModel: ObservableObject {
     @Published var draftMethod: HTTPMethod = .get
     /// 请求模式：HTTP（普通请求）或 SSE（Server-Sent Events 事件流）。跟随草稿自动保存进请求模型。
     @Published var draftRequestMode: RequestMode = .http
+    /// 请求级超时覆盖（秒；nil = 用全局超时）；随草稿写回请求模型。
+    @Published var draftTimeoutOverride: Double? = nil
+    /// 请求级重定向策略覆盖（nil = 默认跟随）；随草稿写回请求模型。
+    @Published var draftRedirectPolicyOverride: RedirectPolicyOverride? = nil
     @Published var draftURL: String = "https://httpbin.org/get"
     @Published var draftQueryItems: [KeyValueItem] = []
     @Published var draftHeaders: [KeyValueItem] = []
@@ -224,6 +228,10 @@ final class AppModel: ObservableObject {
 
     /// 发请求用的 `URLSession` 配置（单测注入 URLProtocol stub 用；默认 ephemeral）。
     var urlSessionConfiguration: URLSessionConfiguration = .ephemeral
+
+    /// 网络设置（代理 / 客户端证书 / TLS 选项）来源：默认读本机设置（`NetworkSettingsStore`：
+    /// UserDefaults 非敏感项 + Keychain 密码）。每次发送开始时取一次；单测直接注入闭包，不碰真实 Keychain。
+    var networkSettingsProvider: () -> NetworkSettings = { NetworkSettingsStore().load() }
 
     // MARK: - 凭证（用户级加密仓库 + 项目 credentials/refs.json）
 
@@ -568,6 +576,7 @@ final class AppModel: ObservableObject {
         let cacheDirectory = responseCacheDirectory()
         let projectDirectory = projectURL
         let uploadStorage = urlSessionConfiguration
+        let networkSettings = networkSettingsProvider()
 
         sendTask = Task { [weak self] in
             // OAuth2 / 自定义 HTTP 凭证：先把用到的令牌刷新好（single-flight），同步的准备阶段再用新 token。
@@ -647,9 +656,17 @@ final class AppModel: ObservableObject {
             }
 
             do {
+                // 请求级覆盖：timeoutOverride（>0 有效）优先于全局超时；redirectPolicyOverride 没设时为 nil（用默认跟随）。
+                let effectiveTimeout = scriptPreparation.request.effectiveTimeout(default: timeout)
+                let redirectPolicy = scriptPreparation.request.effectiveRedirectPolicy
                 // 响应体流式落盘到项目 `.trequest/cache/`（没打开项目时落系统临时目录）。
-                let client = HTTPClient(configuration: uploadStorage, storageDirectory: self.responseCacheDirectory())
-                let result = try await client.send(preparation, timeout: timeout, progress: { [weak self] bytesReceived, expectedBytes in
+                // 网络设置（代理 / 客户端证书 / TLS 选项）在建 session 时生效。
+                let client = HTTPClient(
+                    configuration: uploadStorage,
+                    storageDirectory: self.responseCacheDirectory(),
+                    networkSettings: networkSettings
+                )
+                let result = try await client.send(preparation, timeout: effectiveTimeout, redirectPolicy: redirectPolicy, progress: { [weak self] bytesReceived, expectedBytes in
                     Task { @MainActor [weak self] in
                         guard let self, self.isSending, self.sendGeneration == generation else { return }
                         self.downloadProgress = HTTPDownloadProgress(
@@ -740,9 +757,13 @@ final class AppModel: ObservableObject {
         let cacheDirectory = responseCacheDirectory()
         let projectDirectory = projectURL
         let configuration = urlSessionConfiguration
+        let networkSettings = networkSettingsProvider()
         // SSE 第一版不带请求体（原请求体留在模型里，切回 HTTP 不丢）。
         var requestForSend = request
         requestForSend.body = .none
+        // 请求级覆盖：timeoutOverride（>0 有效）优先于全局超时；redirectPolicyOverride 没设时为 nil。
+        let effectiveTimeout = requestForSend.effectiveTimeout(default: timeout)
+        let redirectPolicy = requestForSend.effectiveRedirectPolicy
 
         sseStream = SSEStreamState(phase: .connecting, startedAt: startedAt)
 
@@ -818,8 +839,8 @@ final class AppModel: ObservableObject {
                 return
             }
 
-            let client = SSEClient(configuration: configuration)
-            let stream = client.stream(preparation, timeout: timeout)
+            let client = SSEClient(configuration: configuration, networkSettings: networkSettings)
+            let stream = client.stream(preparation, timeout: effectiveTimeout, redirectPolicy: redirectPolicy)
             var opened: SSEConnectionInfo?
             do {
                 for try await element in stream {
@@ -1266,6 +1287,8 @@ final class AppModel: ObservableObject {
         draftName = "新请求"
         draftMethod = .get
         draftRequestMode = .http
+        draftTimeoutOverride = nil
+        draftRedirectPolicyOverride = nil
         draftURL = "https://httpbin.org/get"
         draftQueryItems = []
         draftHeaders = []
@@ -1411,7 +1434,9 @@ final class AppModel: ObservableObject {
             preRequestScript: draftPreRequestScript,
             postResponseScript: draftPostResponseScript,
             assertions: draftAssertions,
-            requestMode: draftRequestMode
+            requestMode: draftRequestMode,
+            timeoutOverride: draftTimeoutOverride,
+            redirectPolicyOverride: draftRedirectPolicyOverride
         )
     }
 
@@ -1432,6 +1457,8 @@ final class AppModel: ObservableObject {
         draftName = request.name
         draftMethod = request.method
         draftRequestMode = request.requestMode
+        draftTimeoutOverride = request.timeoutOverride
+        draftRedirectPolicyOverride = request.redirectPolicyOverride
         draftURL = request.url
         draftQueryItems = request.queryItems
         draftHeaders = request.headers
