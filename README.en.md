@@ -39,6 +39,7 @@ open Package.swift               # or open Package.swift in Xcode → scheme TRe
 - **cURL interop**: paste a `curl` command and import it as a request in one step; or copy the current request as a `curl` command with variables resolved against the current environment.
 - **Import OpenAPI**: File → Import OpenAPI… (⇧⌘O) reads OpenAPI 3.0 / 3.1 (JSON or YAML, ≤ 10 MB), creates collections grouped by tag, shows a preview first (collections / request count / warnings), then writes on confirmation — undoable with ⌘Z.
 - **Import Postman**: File → Import Postman… (⇧⌘P) auto-detects Postman Collection v2.1 (folders → groups, collection variables → environment, script comments preserved) or Postman Environment (secret values left blank, never written as plain text); same preview-then-import flow.
+- **Import Insomnia**: File → Import Insomnia… (menu only, no shortcut) reads Kong / Insomnia export JSON (`_type: "export"`, formats v3 / v4 / v5, ≤ 10 MB): each workspace becomes a collection, `request_group` becomes a folder, `request` becomes a request (`{{ _.var }}` is rewritten to `{{var}}`; `{% … %}` template tags are kept verbatim with a warning), `environment` becomes an environment (credential-looking variable values are left blank). Plaintext auth is never written to project files, unknown resources such as cookie_jar / api_spec are skipped with a warning, and the whole thing is previewed before import; collections are undoable with ⌘Z.
 - **Copy as code**: from the editor's "Copy as Code ▾" menu, the sidebar context menu, or the Edit menu, copy the current request as cURL / Swift / Python / JavaScript with variables resolved against the current environment.
 - **Request history**: every send is recorded automatically (last 200 entries); the History window supports search, resend, load into editor, delete, and clear. Sensitive values are masked automatically.
 - **Git panel**: a project is a Git repository — open a dedicated window via File → Git… (⇧⌘G) or the Git bar at the bottom of the sidebar: current branch and ↑/↓ counts, changed files (conflicted / staged / modified / untracked), per-file diff (green additions, red deletions), stage / unstage / commit / fetch / pull (fast-forward only by default, switch to merge-pull after diverging) / push (adds `-u` when there is no upstream) / switch and create branches, recent commits. **Conflicts are listed, never auto-merged**: conflict markers are kept, you can resolve them by hand or Abort Merge; credential / identity / remote problems come with guidance.
@@ -51,7 +52,7 @@ Not done / not planned: RPA, load testing, cloud sync, online collaboration, cro
 1. **Create or open a project**: File → New Project… (⇧⌘N) / Open Project… (⌘O). The project folder can be a brand-new empty folder or live inside an existing Git repository.
 2. **Send your first request**: after creating a project with ⇧⌘N, press ⌘N for a new request, enter the URL, pick a method, fill in Params / Headers / Body / Auth / Scripts / Assertions as needed, and press ⌘↩ to send or ⌘. to cancel.
 3. **Set up environments and credentials**: Environment → Manage Environments… to create an environment and switch to it; write `{{variableName}}` in the URL, params, headers, or body. Credentials live under Environment → Credentials… (⇧⌘K) — create one, then select it on the request's Auth tab; `{{cred:credential-id}}` also works.
-4. **Bring in existing APIs**: File → Import cURL… (⇧⌘I) to paste a `curl` command; File → Import OpenAPI… (⇧⌘O) / Import Postman… (⇧⌘P) to pick a JSON / YAML file, preview, and write it into the project; File → Export OpenAPI… (⇧⌘E) exports the project or a single collection as OpenAPI JSON. Going the other way, Edit → Copy as cURL (⇧⌘C) or Copy as Code exports the current request (cURL / Swift / Python / JavaScript).
+4. **Bring in existing APIs**: File → Import cURL… (⇧⌘I) to paste a `curl` command; File → Import OpenAPI… (⇧⌘O) / Import Postman… (⇧⌘P) / Import Insomnia… to pick a JSON / YAML file, preview, and write it into the project; File → Export OpenAPI… (⇧⌘E) exports the project or a single collection as OpenAPI JSON. Going the other way, Edit → Copy as cURL (⇧⌘C) or Copy as Code exports the current request (cURL / Swift / Python / JavaScript).
 5. **Look back at past requests**: View → Show History… (⇧⌘H) to search, resend, or load an entry into the editor.
 6. **Add scripts and assertions**: write pre-request / post-request JavaScript on the Scripts tab, add declarative rules on the Assertions tab, and check per-item results on the response's Tests tab after sending.
 
@@ -65,6 +66,7 @@ Not done / not planned: RPA, load testing, cloud sync, online collaboration, cro
 | Import cURL… | ⇧⌘I |
 | Import OpenAPI… | ⇧⌘O |
 | Import Postman… | ⇧⌘P |
+| Import Insomnia… | Menu only (no shortcut) |
 | Export OpenAPI… | ⇧⌘E |
 | Run Collection… | ⇧⌘R |
 | Git panel… | ⇧⌘G |

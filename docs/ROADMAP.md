@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/saved-examples` 合入后：保存响应示例 0.3 已落地）· 单测：`scripts/test.sh` 1838 项全绿（Core 1414 + App 424）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/insomnia-import` 合入后：Insomnia 导入 0.3 已落地）· 单测：`scripts/test.sh` 1879 项全绿（Core 1446 + App 433）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`，手动验收清单见 [MANUAL-QA.md](MANUAL-QA.md)，gRPC / 公证评估见 [GRPC.md](GRPC.md) / [NOTARIZATION.md](NOTARIZATION.md)。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -17,7 +17,7 @@
 |---|---|---|---|---|
 | **0.1.0** | REST 核心首版 | 首个可发布版本：本机 REST 调试 + 凭证 vault + 脚本断言 + 自检 + 更新器 | M0–M3 + 0.1 发布准备：工程骨架 / 原生 UI 重排 / 侧栏交互、环境与变量（环境级）、JSON 编辑器与响应查看器、请求体类型编辑器、图片预览、cURL 导入与复制、请求历史、凭证 vault（Basic / Bearer / API Key）、脚本沙箱 + 断言、流式上传 / 下载（进度 + 取消）、`--self-test`、发版管线 + AppUpdater、图标 / README / 发版说明 | 0.2、0.3 的任何项（即使代码已在 main，Release Notes 归到 0.2，不纳入 0.1 验收）；公证 / Gitee 镜像（P2 待定） |
 | **0.2.0** | 效率与生态 | 把「Core 已做完、差一层 App 皮」的全部接完，形成完整可用的效率套件 | SSE、OpenAPI / Postman / 代码生成、OAuth2 + 自定义 HTTP 凭证、网络设置、多级变量 + secret + 继承（**这五块 Core 或 Core+App 已在 main，随 0.2 发版**）+ 补 App UI：Runner UI + 报告导出（增值）、变量 / 继承 / secret 编辑 UI、请求级超时 / 重定向编辑 UI、GraphQL Core + UI、Postman `pm.*` 垫片、代码生成预览 / 另存、响应大小上限、记住上次打开的项目、变量自动补全 | WebSocket / gRPC / Git 面板 / CLI / i18n / Cookie Jar / CI / 覆盖率 / 性能收尾（→ 0.3）；付费墙代码（PRD §四：现在不写） |
-| **0.3.0** | 第三版：深度与工程化 | 协议深度 + 工程化 + 质量债收尾，做到「能进 CI、能长期维护」 | WebSocket、gRPC 评估 / 实验、Git 面板、CLI runner、i18n（zh-Hans + en）、Cookie Jar、保存响应示例、CI + 覆盖率 + 静态检查、性能 / 记忆收尾（P0-E 残留、大 body 快照、辅助窗复用、AppModel 拆分）、质量审计 P2/P3、无障碍完善、Developer ID 公证评估 | 团队协作 / 云同步 / RPA / 压测 / 跨平台（PRD §三 永远不做）；Insomnia 导入（→「更远」） |
+| **0.3.0** | 第三版：深度与工程化 | 协议深度 + 工程化 + 质量债收尾，做到「能进 CI、能长期维护」 | WebSocket、gRPC 评估 / 实验、Git 面板、CLI runner、i18n（zh-Hans + en）、Cookie Jar、保存响应示例、Insomnia 导入、CI + 覆盖率 + 静态检查、性能 / 记忆收尾（P0-E 残留、大 body 快照、辅助窗复用、AppModel 拆分）、质量审计 P2/P3、无障碍完善、Developer ID 公证评估 | 团队协作 / 云同步 / RPA / 压测 / 跨平台（PRD §三 永远不做） |
 
 ### 0.1 发布门槛 checklist（全勾才发 0.1.0）
 
@@ -57,6 +57,7 @@
 | **i18n**：App 层界面文案 zh-Hans + en 双语（`L10n.swift`：`L10n.t("中文", "English")` 调用点即表；`appLanguage` 设置 + 设置窗「语言」Picker：跟随系统 / 简体中文 / English；全 App 约 1250 处 `L10n.t`；`L10nTests` 21 项）；规则 / 英文术语表 / 未抽部分（Core 错误文案、AppUpdaterUI）见 `docs/I18N.md`、§ARCHITECTURE §15 | ✅ | P1 | 用户 · HIG |
 | **Cookie Jar + 响应 Cookie 查看**：Core `feat/cookie-jar` + App 接线 `feat/cookie-ui` 已落地（项目级 `.trequest/cookies.json`、自动管理 Cookie 开关（默认开）、设置里清空（带确认）、响应头 tab 顶部「Set-Cookie（N 条）」小节、HTTP / SSE / Runner / 历史重放都带 jar；见 §1）。仍缺「管理 Cookie…」窗口（逐条查看 / 删除） | ✅ / ⬜ | P2 | 竞品调研 |
 | **保存响应示例**（响应快照 / example 存取）：`APIRequest.examples`（随 `collections/<id>.json` 进 Git；旧 JSON 不写键、坏条目跳过）；`ResponseExampleBuilder`（正文 ≤ 16 KB UTF-8 前缀不劈字符、二进制 / 图片只存元信息、敏感响应头整条丢弃 + `omittedSensitiveHeaderCount`、请求 URL 脱敏）；`ResponseExampleManager`（单请求 20 条 / 100 KB，超限淘汰最旧、新增永不淘汰）；响应区「保存为示例」+「示例」tab（列表 / 等宽只读正文 / 复制 / 重命名 / 删除，撤销可回退）；OpenAPI 导出首条 2xx 文本示例 → `responses[code].content.example`；历史快照不带示例。见 `docs/ARCHITECTURE.md` §16 | ✅ | P2 | 竞品调研 · PRD §7 |
+| **Insomnia 导入**（Kong / Insomnia 导出 v3 / v4 / v5）：Core `TRequestCore/Insomnia/`（`InsomniaImporter` / `InsomniaImportResult`）——workspace → 集合（重名追加「 2」，无 workspace 落默认集合「导入的 Insomnia」）、`request_group` 按 `parentId` 递归分组（孤儿 / 循环挂根 + warning、32 层上限）、`request` → `APIRequest`（`{{ _.var }}` → `{{var}}`、`{% … %}` 模板标签原文保留 + warning、query / headers 去 disabled、json / xml / text → raw、urlencoded / multipart → 对应请求体、octet-stream 跳过 + warning）、认证与 Postman 同策略（占位符 bearer / apikey 保留成头或 query；明文只 warning 不写入；basic / digest / oauth2 等只警告并摘要非敏感配置）、environment → 环境（空 base 跳过、isPrivate 跳过、疑似凭证键值留空、多 workspace 加「工作区名 · 」前缀）、纯 JS 脚本照搬 / 含 `insomnia.` / `require(` / `module.exports` 跳过；未知 `_type`（cookie_jar / api_spec / …）汇总警告；10 MB 上限 / 非法 JSON 等错误校验；ID SHA-256 稳定。App：`ImportPlanKind.insomnia` + `makeInsomniaPlan` + 菜单「文件 → 导入 Insomnia…」（无快捷键）+ 复用 `ImportPreviewSheet` / 确认 / ⌘Z 撤销 + 帮助表补一行；Core 32 + App 9 项测试；详见 CHANGELOG | ✅ | P1 | PRD §8 · 竞品调研（M4） |
 | CI：GitHub Actions（`.github/workflows/ci.yml`：`test` job = `scripts/test.sh` + `scripts/lint.sh` + 非阻塞 `scripts/coverage.sh`；`app-build` job = `scripts/build-app.sh` + artifact；`docs/CI.md`） | ✅ / ⬜（**2026-12-31 GitHub 首次真跑绿**：runner `macos-15-intel`（Xcode 16.4）；main push 自动触发的最终绿 run `52852425243`（`a1a7196`）：`test` 12m27s + `app-build` 2m41s、1799 项全绿、artifact 已上传；已修的 CI 兼容项：`onChange` 链拆分、两处环境相关测试断言、`NetworkTLSTests` 去 `waitUntilExit`（超时 + 轮询）、job timeout 45→25 分钟；仍缺无窗口 bench job） | P1 | 用户 · 工程化 |
 | 覆盖率统计（`scripts/coverage.sh`：`swift test --enable-code-coverage` + `llvm-cov`，基线行 57.21% / 区域 67.24% / 函数 60.02–60.06%）+ 静态检查脚本（`scripts/lint.sh`，零依赖，基线 0 失败 0 告警） | ✅ | P2 | 工程化 |
 | 记忆 / 性能收尾：P0-E 残留（binary 只存文件路径，去掉 base64 内嵌 JSON）✅（`perf/body-storage`：≥16 KB 外置 `.trequest/files/<sha256>.bin` + `binaryFile` 引用，旧内联兼容 / 再保存迁移，sha256 校验，孤儿清理；`schemaVersion` 不变——纯追加字段；内存仍读回 base64）；历史大 body 快照 ✅（`RequestHistorySlimming`：raw/GraphQL 4 KB、form/multipart 8 KB、binary 不存数据、单条 64 KB；截断条目禁重放）；辅助窗复用削峰 ✅（H5）；行号尺 / tokenize 热点 ✅（H3/H1）；仍余：`AppModel` 拆分 ⬜、撤销内存快照仍带大 base64（不落盘）⬜ | ✅ / ⬜ | P1 | `docs/MEMORY.md` §6 |
@@ -69,7 +70,6 @@
 
 | 项 | 状态 |
 |---|---|
-| Insomnia 导入（Postman 已有，Insomnia 放更远） | 待定 |
 | 团队协作 / 云同步 / RPA / 压测 / Windows·Linux·iOS | **不做**（PRD §三 边界） |
 | AI 类、云端类功能（远程存储凭证 / 在线协作） | **不做**（PRD §三 边界） |
 | Gitee 镜像、付费墙 / license 校验 | 待定（付费边界 PRD §四：发版稳定前不切） |
@@ -78,11 +78,12 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 48,700 行（`Sources/` 147 个 Swift 文件），1838 个 XCTest（Core 1414 + App 424）。
+代码约 49,800 行（`Sources/` 149 个 Swift 文件），1879 个 XCTest（Core 1446 + App 433）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
 | 保存响应示例（0.3） | `TRequestCore/Examples/`（`ResponseExample` / `ResponseExampleBuilder` / `ResponseExampleManager`）+ App「保存为示例」按钮与「示例」tab（`ResponseExampleSupport.swift`）+ OpenAPI 导出响应示例；详见 `docs/ARCHITECTURE.md` §16 | `feat/saved-examples` |
+| Insomnia 导入（0.3） | `TRequestCore/Insomnia/`（`InsomniaImporter` / `InsomniaImportResult`）+ App `ImportPlanKind.insomnia` / `makeInsomniaPlan` / 文件菜单「导入 Insomnia…」；详见 CHANGELOG 与 `docs/ARCHITECTURE.md` §0 | `feat/insomnia-import` |
 | M0 工程与核心 | SwiftPM 包（`TRequestCore` 纯逻辑 + `TRequestApp` 壳）；`ProjectStore` 原子写 + 自动 `.gitignore` + `project.json`；`{{var}}` 插值；`URLSession` HTTP 发送、body 编码（raw / form / multipart / binary）、重定向策略模型 | `2b1ae31` |
 | Xcode 直跑 | `-sectcreate __TEXT __info_plist` 内嵌 Info.plist，⌘R 直接出正常 app 窗口 | `96d91a7` |
 | mac 原生 UI 重排 | unified toolbar + 分段 tab + 侧栏搜索/右键/拖拽 + 设置窗（⌘,）+ 帮助/快捷键表 | `3c1519e` |
@@ -168,7 +169,7 @@
 | 变量自动补全（编辑器里 `{{` 弹候选） | P1 | PRD §8 · 竞品调研 |
 | 未定义变量提示增强（已有顶部小字 `draftVariableHint`；补内联定位 / 一键新建变量） | P1 | 竞品调研 · 用户 |
 | Collection / Folder 级认证与公共请求头继承（请求可覆盖） | P1 | PRD §8 · 竞品调研 |
-| ✅ Postman Collection v2.1 + Postman Environment 导入（文件 →「导入 Postman…」⇧⌘P 自动识别，先预览再写）；Insomnia 导入仍待做 | P1 | PRD §8 · 竞品调研（M4） |
+| ✅ Postman Collection v2.1 + Postman Environment 导入（文件 →「导入 Postman…」⇧⌘P 自动识别，先预览再写）；✅ Insomnia 导出导入（文件 →「导入 Insomnia…」仅菜单，v3 / v4 / v5，先预览再写，`feat/insomnia-import`） | P1 | PRD §8 · 竞品调研（M4） |
 
 ### 3.5 代码生成与 OpenAPI
 
@@ -240,7 +241,7 @@
 | 4 | 付费墙 / license 校验的切点 | 现在是「发版稳定前不写 paywall」（PRD §四） | 何时开始对增值功能收费 | §3.6 · PRD §四 |
 | 5 | cURL `-u user:pass` 明文 Authorization 怎么办 | A 维持现状（有警告，仍写进项目 JSON）；B 改成「新建凭证引用」 | 安全 vs 方便 | `docs/SECURITY.md` · §8 L6 |
 | 6 | 要不要做 gRPC | A 不做（当前结论，`docs/GRPC.md`）；B 0.4 做 gRPC-Web / Connect 一元调用（复用 HTTP 层）；C 破例引入 SwiftNIO + grpc-swift | 只有 C 需要你先同意推翻「零第三方依赖」 | `docs/GRPC.md` §5–§6 · §0.3 清单 |
-| 7 | Insomnia 导入 | A 继续放「更远」；B 排进后续版本 | 工作量与价值待评估 | §0「更远 / 待定」 |
+| 7 | ~~Insomnia 导入~~ | ✅ 已定并落地（`feat/insomnia-import`，0.3 收尾时补做；不需要再定） | 已实现 v3 / v4 / v5 导出导入（先预览再写、可撤销） | §1 · CHANGELOG |
 | 8 | 邮件菜单栏通知器（非本仓） | 等你在确认公司 IMAP 细节后再决定 | 与 tRequest 无关 | §5 |
 
 ---
@@ -299,7 +300,7 @@
 2. **确认发不发 0.1.0（§0.1 发布门槛 + §3.11 决策清单：版本号、Gitee 镜像、是否公证），然后发首版。**
    理由：`AppIcon.icns`、README（中英）、发版说明、更新器配置、发布管线都已就绪；更新器（appcast + Ed25519）与真实 `make-release.sh` 产物只有存在第一个 Release 之后才真正能被验证。
 3. **按需求排 0.4 候选：无障碍完善、首次引导 / 空状态、gRPC-Web / Connect 一元调用（可选，见 `docs/GRPC.md`）。**
-   理由：这些是 0.3 清单里剩下的 `⬜` 项（保存响应示例已在 0.3 落地）；其中 gRPC 路线与是否破例引入依赖要先看 §3.11 的决定。
+   理由：这些是 0.3 清单里剩下的 `⬜` 项（保存响应示例、Insomnia 导入已在 0.3 落地）；其中 gRPC 路线与是否破例引入依赖要先看 §3.11 的决定。
 
 > 如果时间只够做一件事：**先做第 1 步**——走真机验收。功能再多，界面没点过就不能算完成。
 

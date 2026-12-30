@@ -5,6 +5,31 @@
 
 ## [Unreleased]
 
+### 新功能：Insomnia 导出导入（`feat/insomnia-import`）
+
+Kong / Insomnia 的 JSON 导出（`_type: "export"`，`__export_format` 3 / 4 / 5）导入成 tRequest 的集合 / 请求 / 环境，走和 Postman 导入同一套预览 → 确认 → ⌘Z 撤销流程。规则详见 `docs/ARCHITECTURE.md` §0 与 `Sources/TRequestCore/Insomnia/InsomniaImporter.swift`。
+
+**Core（新 `Sources/TRequestCore/Insomnia/`）**
+- **`InsomniaImporter.parse(jsonData:)` + `InsomniaImportResult`**（与 `PostmanImportResult` 同形状：`collections` / `requests` / `environments` / `warnings` / `errors`）：10 MB 上限；坏 JSON / 顶层非对象 / 缺 `_type: "export"` / 缺 `resources` / 没有任何可导入内容给 `errors`；未知 `__export_format` 只给 warning；未知 `_type`（`cookie_jar` / `api_spec` / `unit_test_suite` / …）按类型汇总跳过并 warning；warning 去重 + 500 条上限。
+- **映射**：每个 `workspace` → 一个 `CollectionGroup`（名称取 `name`，重名追加「 2」…；没有 workspace 时请求落默认集合「导入的 Insomnia」；多个 workspace 时没有归属的孤儿请求 / 分组落单独的「导入的 Insomnia」集合）；`request_group` 按 `parentId` 递归嵌套（孤儿挂根 + warning，循环引用拆环挂根 + warning，嵌套超过 32 层跳过 + warning）；`request` → `APIRequest`（方法映射 / 未知方法回退 GET + warning；缺名用 `METHOD url`；`parameters` → `queryItems`、`headers` → 请求头，`disabled: true` 都跳过）。
+- **变量语法**：`{{ _.var }}` / `{{_.var}}` → tRequest 的 `{{var}}`（应用在 URL / query / 请求头 / body / 环境值）；其它 `{{var}}`、`{{ var }}` 原样保留；Insomnia 的 `{% … %}` 模板标签（`{% response … %}` / `{% uuid %}` 等）不转换、原文保留 + 每请求一条 warning。
+- **请求体**：`application/json` / `xml` / `text` / 其它 mimeType（有 `text`）→ raw（Content-Type 头显式写了就优先用它，否则用 `mimeType` 原样）；`application/x-www-form-urlencoded` → `params` 数组映射 `formUrlEncoded`；`multipart/form-data` → text / file 分片（file 取 `fileName` / `value` 路径，多文件只导入第一个 + warning，缺路径 / 缺 name 跳过 + warning）；`application/octet-stream` → 跳过 + warning（不导入二进制）。
+- **认证（与 Postman 导入同一安全策略，明文不落项目文件）**：bearer / apikey（header | query）只有值为 `{{变量}}` 占位符时才保留成 `Authorization` 头 / 请求头 / query 参数（+ warning）；字面明文只给 warning、不写入；basic / digest / hawk / aws / ntlm / oauth1 / oauth2 / 其它不导入明文，只给 warning（oauth2 把非敏感的 grantType / 授权地址 / 令牌地址 / clientId / scope / redirectUrl 摘要进 warning 方便在凭证仓库照填，不读 clientSecret / password）；`disabled: true` 的认证整块跳过；`auth` 字段始终 `.none`（不猜凭证引用）。
+- **环境**：`_type: "environment"` 的 `data` → `APIEnvironment.variables`（键按字典序，数字 / 布尔转文本、嵌套对象存 JSON 文本）；空的 base environment 跳过；`isPrivate: true` 整份跳过 + warning；键名疑似凭证（`password` / `secret` / `token` / `api_key` / `access_key` / `private_key` / `authorization` / `credential` 等，忽略大小写）的值留空 + warning；多个 workspace 时环境名前缀「工作区名 · 」（如 `Shop · Staging`）；只含环境的导出也能导入（不产出集合）。
+- **脚本**：`preRequestScript` / `afterResponseScript`（及兼容 `events` 数组）→ `preRequestScript` / `postResponseScript`（CRLF 规整）；纯 JS 照搬并 warning 提醒沙箱接口；含 `insomnia.` / `require(` / `module.exports` / `__dirname` / `__filename` 的整段不导入 + warning（避免发送时沙箱报错）。
+- **ID 稳定**：集合 / 分组 / 请求 / 条目 / 环境 / 环境变量的 UUID 全部由种子 SHA-256 派生（复用 `PostmanImporter.stableUUID`），同一份导出重复解析结果完全一致。
+- **测试**：新 `Tests/TRequestCoreTests/InsomniaImporterTests.swift` 32 项（Core 1414 → 1446）。
+
+**App**
+- `ImportExportSupport`：`ImportPlanKind.insomnia`（预览 sheet 标题「导入 Insomnia」）；`makeInsomniaPlan(text:sourceName:existingCollectionNames:existingEnvironmentNames:)`（集合 / 环境名按项目现有名字去重）；`importCompletionMessage` 的 Insomnia 分支（单个集合「已导入 Insomnia「X」：N 个请求」/ 多个集合「已导入 Insomnia：N 个集合、M 个请求」/ 仅环境「已导入 Insomnia 环境：N 个变量」，带提示条数，中英双语）。
+- `AppModel+ImportExport`：`chooseInsomniaImportFile()`（NSOpenPanel 选 .json）、`stageInsomniaImport(from:)`（后台读文件 ≤10 MB + 解析，回主线程设 `importPlan`）；确认导入复用 `confirmImportPreview()`（集合走 `applyCollectionChange` 可 ⌘Z 撤销、环境写 `store.save(environment:)`，撤销动作名「导入 Insomnia」）。
+- 菜单「文件 → 导入 Insomnia…」（**不设快捷键**：⇧⌘I / ⇧⌘O / ⇧⌘P / ⇧⌘E 都已占用）；帮助 → 键盘快捷键表补一行「导入 Insomnia… / 仅菜单」；帮助窗口高度 474 → 498。
+- **测试**：新 `Tests/TRequestAppTests/InsomniaImportAppModelTests.swift` 9 项（App 424 → 433；总 1838 → **1879**）——预览 / 确认 / 落盘重开、重名去重、多 workspace + 撤销 / 重做、坏 JSON、非 Insomnia JSON、>10 MB、敏感值不进项目文件、仅环境导出、中英文案。
+
+**文档**：本 CHANGELOG、`docs/ARCHITECTURE.md` §0 目录树 + 迁移接线段、`docs/ROADMAP.md`（0.3 包含项 + 清单 + §3.4 + §3.11 第 7 条 + §1 已完成表 + 计数）、`README.md` / `README.en.md` 功能总览 + 快速上手 + 快捷键表、`docs/MANUAL-QA.md` 补 O 组 Insomnia 条目 + 新增 V 组「保存响应示例」验收条目。
+
+**验证**：worktree `bash scripts/test.sh` **1879/1879** 绿（Core 1446 + App 433）；`bash scripts/lint.sh` 0 失败 0 告警；xcodebuild `TRequestApp` BUILD SUCCEEDED 0 warning。**未启动 GUI**：文件菜单项 / NSOpenPanel / 预览 sheet / 帮助窗口高度只从代码推断。
+
 ### 新功能：保存响应示例（`feat/saved-examples`）
 
 类似 Postman 的 saved example：把一次真实 HTTP 响应存成**文本快照**，写在请求的 `collections/<id>.json` 里随项目进 Git，用于 API 文档 / 回归对照 / 离线查看。规则详见 `docs/ARCHITECTURE.md` §16。

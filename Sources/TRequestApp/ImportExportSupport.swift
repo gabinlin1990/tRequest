@@ -72,12 +72,14 @@ enum ImportPlanKind: String, Equatable, Sendable {
     case openAPI
     case postmanCollection
     case postmanEnvironment
+    case insomnia
 
     var displayName: String {
         switch self {
         case .openAPI: return "OpenAPI"
         case .postmanCollection: return L10n.t("Postman 集合", "Postman Collection")
         case .postmanEnvironment: return L10n.t("Postman 环境", "Postman Environment")
+        case .insomnia: return "Insomnia"
         }
     }
 }
@@ -386,6 +388,47 @@ enum ImportExportSupport {
         )
     }
 
+    // MARK: Insomnia 导入
+
+    /// 解析一段 Insomnia 导出 JSON（`_type: "export"`，`__export_format` 3 / 4 / 5）成导入计划；
+    /// 集合 / 环境名按现有名字去重（重名追加「 2」…），规则见 `InsomniaImporter`。
+    static func makeInsomniaPlan(
+        text: String,
+        sourceName: String,
+        existingCollectionNames: [String],
+        existingEnvironmentNames: [String]
+    ) -> ImportPlan {
+        let result = InsomniaImporter.parse(jsonData: text)
+        guard result.isSuccess else {
+            let errors = result.errors.isEmpty
+                ? [L10n.t("无法识别为 Insomnia 导出文件", "Not recognized as an Insomnia export")]
+                : result.errors
+            return ImportPlan(
+                kind: .insomnia,
+                sourceName: sourceName,
+                title: result.collection?.name ?? sourceName,
+                warnings: result.warnings,
+                errors: errors
+            )
+        }
+        let names = uniqueNames(result.collections.map(\.name), existing: Set(existingCollectionNames))
+        let collections = zip(result.collections, names).map { renamed($0.0, to: $0.1) }
+        var environments = result.environments
+        let environmentNames = uniqueNames(environments.map(\.name), existing: Set(existingEnvironmentNames))
+        for index in environments.indices {
+            environments[index].name = environmentNames[index]
+        }
+        return ImportPlan(
+            kind: .insomnia,
+            sourceName: sourceName,
+            title: result.collection?.name ?? result.environments.first?.name ?? sourceName,
+            collections: collections,
+            environments: environments,
+            warnings: result.warnings,
+            errors: []
+        )
+    }
+
     // MARK: 导入完成文案
 
     /// 导入确认后的状态栏提示（用实际写进去的集合 / 环境名）。
@@ -405,6 +448,17 @@ enum ImportExportSupport {
         case .postmanEnvironment:
             let variableCount = plan.variableCount
             parts.append(L10n.t("已导入 Postman 环境：\(variableCount) 个变量", "Imported Postman environment: \(variableCount) variable(s)"))
+        case .insomnia:
+            if importedCollections.count == 1, let only = importedCollections.first {
+                let requestCount = only.flattenedRequests().count
+                parts.append(L10n.t("已导入 Insomnia「\(only.name)」：\(requestCount) 个请求", "Imported Insomnia “\(only.name)”: \(requestCount) request(s)"))
+            } else if !importedCollections.isEmpty {
+                let requestCount = importedCollections.reduce(0) { $0 + $1.flattenedRequests().count }
+                parts.append(L10n.t("已导入 Insomnia：\(importedCollections.count) 个集合、\(requestCount) 个请求", "Imported Insomnia: \(importedCollections.count) collection(s), \(requestCount) request(s)"))
+            } else {
+                let variableCount = plan.variableCount
+                parts.append(L10n.t("已导入 Insomnia 环境：\(variableCount) 个变量", "Imported Insomnia environment: \(variableCount) variable(s)"))
+            }
         }
         if !importedEnvironmentNames.isEmpty {
             let names = importedEnvironmentNames.map { L10n.t("「\($0)」", "“\($0)”") }.joined(separator: L10n.t("、", ", "))
