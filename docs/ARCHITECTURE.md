@@ -42,6 +42,8 @@ docs/
 
 UI 选 SwiftUI 的理由：表单/列表/导航这类界面用 SwiftUI 代码量最小、原生控件天然合规；性能敏感的编辑器（JSON 正文、响应体）用 `NSViewRepresentable` 包 `NSTextView`。tShot 用 AppKit 是因为满是自绘窗口，这里不是同类问题。
 
+代码编辑器 / 只读代码查看器统一走组件 `TRequestApp/CodeTextEditor.swift`（`NSTextView` 包在 `NSScrollView` 里：等宽字体、行号尺、关智能替换、Tab 插空格、系统查找条 `usesFindBar`、系统语义色 JSON 高亮、自带撤销栈；`Components.swift` 的 `CodeEditor` 是它的 SwiftUI 便利包装，请求体与响应体共用）。JSON 的容错词法扫描、校验（行列）、保序 2 空格格式化 / 压缩在 `TRequestCore/JSON/`（自写扫描 + 递归下降，不走 `JSONSerialization`，键序 / 数字原文 / 转义逐字保留）；响应体分类（JSON / HTML / XML / 文本 / 二进制）、200,000 字符截断与 Pretty 文本派生在 `ResponseBodyDisplay.swift`，响应到达时算一次。
+
 ## 1. 项目目录模型（Git 为单元）
 
 一个项目 = 一个本地文件夹，默认就是 git 仓库根：
