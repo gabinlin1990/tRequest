@@ -135,7 +135,21 @@ final class AppModel: ObservableObject {
 
     // MARK: - 响应
 
-    @Published var response: HTTPResponse?
+    @Published var response: HTTPResponse? {
+        didSet {
+            guard response != oldValue else { return }
+            // 响应体分类 / 截断 / Pretty 文本在响应到达时算一次（大文本不在视图 body 里反复扫描）
+            responseDisplay = response.map {
+                ResponseBodyDisplay.make(
+                    contentType: $0.contentType,
+                    body: $0.body,
+                    characterLimit: AppModel.bodyPreviewLimit
+                )
+            }
+        }
+    }
+    /// 响应体查看器的派生数据（跟着 `response` 一起更新）。
+    @Published private(set) var responseDisplay: ResponseBodyDisplay?
     @Published var responseError: String?
     @Published var isSending: Bool = false
 
@@ -172,8 +186,9 @@ final class AppModel: ObservableObject {
         }
     )
 
-    /// 展示用响应体预览上限（字符），大响应不在界面里整段渲染。
-    static let bodyPreviewLimit = 20_000
+    /// 响应体展示上限（字符）：超过就只显示前这么多字符（约 200 KB），完整响应可另存为。
+    /// 和 `ResponseBodyDisplay.defaultCharacterLimit` 保持一致；Pretty 只对显示出来的这段做。
+    static let bodyPreviewLimit = ResponseBodyDisplay.defaultCharacterLimit
 
     init() {
         // 开发 / 自动化用：环境变量 TREQUEST_PROJECT_PATH 指到一个项目目录时，启动即打开它
@@ -1280,21 +1295,6 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - 便利
-
-    /// 响应体预览（截断到 `bodyPreviewLimit`）。
-    func responsePreview() -> String {
-        guard let response else { return "" }
-        let text = response.displayText
-        if text.count > AppModel.bodyPreviewLimit {
-            return String(text.prefix(AppModel.bodyPreviewLimit))
-        }
-        return text
-    }
-
-    func responseWasTruncated() -> Bool {
-        guard let response else { return false }
-        return response.displayText.count > AppModel.bodyPreviewLimit
-    }
 
     private func describe(_ error: Error) -> String {
         if let localized = error as? LocalizedError, let description = localized.errorDescription {

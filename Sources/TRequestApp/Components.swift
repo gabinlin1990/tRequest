@@ -109,24 +109,33 @@ struct KeyValueEditor: View {
     }
 }
 
-/// 等宽代码编辑框（纯文本、无 iOS 味圆角边框，浅色底 + hairline 边框）。
+/// 等宽代码编辑框（请求体用）：`CodeTextEditor` 的便捷包装——带占位文字 + 圆角描边。
+/// 等宽字体 + 行号尺 + 关智能替换 + 系统查找条都在 `CodeTextEditor` 里（见 `CodeTextEditor.swift`）。
 struct CodeEditor: View {
     @Binding var text: String
     var fontSize: Double = 12
     var placeholder: String = ""
+    var highlight: CodeHighlightMode = .none
+    /// 编辑器聚焦时按 ⌘⇧F 触发（只有 JSON 请求体传）。
+    var onFormat: (() -> Void)? = nil
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            TextEditor(text: $text)
-                .font(.system(size: fontSize, design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .padding(4)
+            CodeTextEditor(
+                text: $text,
+                fontSize: fontSize,
+                isEditable: true,
+                highlight: highlight,
+                showLineNumbers: true,
+                wrapsLines: false,
+                onFormat: onFormat
+            )
             if text.isEmpty && !placeholder.isEmpty {
                 Text(placeholder)
                     .font(.system(size: fontSize, design: .monospaced))
                     .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
                     .allowsHitTesting(false)
             }
         }
@@ -135,43 +144,6 @@ struct CodeEditor: View {
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
         )
-    }
-}
-
-/// 带行号的等宽文本（响应体用）。不折行，横向可滚。
-struct LineNumberedText: View {
-    let text: String
-    let fontSize: Double
-
-    var body: some View {
-        let lines = text.components(separatedBy: "\n")
-        ScrollView([.vertical, .horizontal]) {
-            HStack(alignment: .top, spacing: 0) {
-                VStack(alignment: .trailing, spacing: 0) {
-                    ForEach(lines.indices, id: \.self) { index in
-                        Text(String(index + 1))
-                            .font(.system(size: fontSize, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(.trailing, 8)
-                .padding(.leading, 10)
-                .overlay(alignment: .trailing) {
-                    Rectangle()
-                        .fill(Color(nsColor: .separatorColor))
-                        .frame(width: 1)
-                }
-                .padding(.trailing, 10)
-
-                Text(text)
-                    .font(.system(size: fontSize, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: true)
-                    .padding(.trailing, 16)
-            }
-            .padding(.vertical, 8)
-        }
     }
 }
 

@@ -5,7 +5,26 @@
 
 ## [Unreleased]
 
-### 新增（环境切换、变量解析与环境编辑器）
+### 新增（JSON 请求体编辑器与响应体查看器）
+
+- **`TRequestCore/JSON/`（新，纯逻辑、全部可单测）**：
+  - `JSONTokens.swift`：`JSONTokenKind`（key / string / number / bool / null / punctuation / whitespace / invalid）、`JSONToken`（`range` 为 UTF-16 码元偏移，直接当 `NSRange` 用）、`JSONValidationResult`（`.ok` / `.error(message:line:column:)`，行列 1-based）。
+  - `JSONScanner.swift`：`JSONTools.tokenize(_:)` 容错词法扫描——处理 `\"` `\\` `\/` `\b\f\n\r\t` `\uXXXX` 转义、数字文法（`-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?`）、嵌套；字符串后跟冒号判为 key；不完整 / 非法 JSON 也返回已有 token，token 首尾相接覆盖整段输入（不抛错、不崩），裸换行会把未闭合字符串截在行尾以免后续行全被染成字符串。
+  - `JSONTools.swift`：**不走 `JSONSerialization`**（不重排键序、不丢数字原文/转义）——自写递归下降解析 + 序列化：`prettyJSON(_:) -> String?`（2 空格缩进、`"key": value`、空对象/数组写 `{}` `[]`、键序与重复键保留、字面量逐字保留）、`minifyJSON(_:) -> String?`（单行、字符串内部空白保留）、`validateJSON(_:) -> JSONValidationResult`（第一处错误的说明 + 行列；空内容、尾逗号、缺冒号/逗号/括号、未闭合字符串、裸控制字符、坏转义 / 坏 `\u`、坏数字、坏字面量、多余内容；嵌套上限 256 层）、`isJSONContentType(_:)`、`containsVariablePlaceholders(_:)`。
+  - `ResponseBodyDisplay.swift`：`ResponseBodyDisplay.make(contentType:body:characterLimit:)` 把响应体分成 JSON / HTML / XML / 文本 / 二进制（UTF-8 解不出或有控制字符 / NUL → 二进制，`text == nil` 不显示乱码；Content-Type 含 `json` 或内容校验通过 → JSON）；截断阈值 `defaultCharacterLimit = 200_000` 字符（约 200 KB）；`prettyText` 只在「JSON + 未截断 + 校验通过」时给出；`HTTPResponse.contentType` / `headerValue(_:)` 大小写不敏感取响应头。
+- **`TRequestApp/CodeTextEditor.swift`（新）**：统一代码编辑器 / 只读查看器组件——`NSTextView` 包在 `NSScrollView` 里（`CodeTextEditor: NSViewRepresentable`）：等宽字体、行号尺（`LineNumberRuler`，只画可见行、`secondaryLabelColor`、宽度按行数位数）、关掉智能引号 / 智能破折号 / 文本替换 / 自动纠错 / 拼写检查 / 自动补全 / smart insert-delete、Tab 插 2 空格（`CodeTextView.insertTab`）、系统原生选中与 `usesFindBar` 查找条（编辑器聚焦时 ⌘F 由 `performKeyEquivalent` 兜底弹查找条、⌘⇧F 触发 `onFormat`）、自带 `UndoManager`、可编辑或只读、不折行横向滚动或自动折行。
+  - 绑定同步：只在 `NSTextViewDelegate.textDidChange` 把输入回写 SwiftUI 绑定；`updateNSView` 只在 `textView.string != text`（格式化 / 压缩 / 换请求 / 换响应）才重设 string 并清掉旧撤销栈，不会每敲一个字重置光标。
+  - 高亮：`JSONTools.tokenize` 结果给 `textStorage` 的 attributes 上色（key 蓝 / 字符串红 / 数字紫 / 布尔橙 / null 青 / 标点次要色；系统语义色，浅深色自适应），**只改 attributes 不替换字符**、不动选区、不进撤销栈；编辑时 0.12s 防抖；中文输入法组字（`hasMarkedText`）期间跳过；文本含 `{{` 时非法 token 不染红；文本 > 200,000 UTF-16 码元（`CodeTextLimits.highlightCharacterLimit`）不做高亮，只留等宽纯文本。
+  - `Components.swift`：`CodeEditor` 改为 `CodeTextEditor` 的 SwiftUI 便利包装（占位文字 + 圆角描边 + 可选 JSON 高亮 / `onFormat`）；移除旧的 `LineNumberedText`（响应体改用 `CodeTextEditor` 只读模式）。
+- **请求体 JSON 编辑器（`RequestEditorView.swift`）**：请求体类型选「JSON」时——编辑器带 JSON 高亮；顶部一行小工具条「格式化（提示 ⌘⇧F）」「压缩」+ 右侧状态：`✓ JSON 有效` / `⚠ 第 n 行：错误信息`（行内小字，不弹窗；空内容不提示）；⌘⇧F 在编辑器聚焦时格式化。格式化 / 压缩直接改 `model.draftBodyText`（走现有 0.5s 防抖自动保存草稿）。**含 `{{变量}}` 占位符**（`contains("{{")`）：状态换成「含变量占位符，暂不校验」，格式化 / 压缩禁用、⌘⇧F 不生效，但高亮照常（占位符附近不染红）——占位符本来就过不了 JSON 校验，不误报。非 JSON 的纯文本请求体仍是 `CodeEditor`（等宽 + 行号 + 关智能替换，不高亮）。`DraftBodyJSONStatus` 为纯逻辑（App 侧单测）。
+- **响应体查看器（`ResponsePanelView.swift`）**：响应体 tab 顶部工具条——显示方式分段（JSON 响应：`Pretty / Raw`，默认 Pretty；非 JSON：`Text / Raw`，默认 Text；换响应时重置为默认）、Content-Type 小标签（JSON / HTML / XML / Text / Binary，悬停看完整头）、右侧「复制」（复制当前显示文本）与「另存为…」（`NSSavePanel` 写响应**原始字节**，默认文件名按 Content-Type 给扩展名）。
+  - Pretty：格式化文本 + JSON 高亮 + 行号（可关）；Raw：原始文本、等宽、不格式化、不高亮、带行号；Text：纯文本、等宽、自动折行、无行号、无高亮；二进制响应显示「二进制响应，N 字节」占位（不刷乱码）；空响应体显示「响应体为空」。
+  - 大响应：`AppModel.bodyPreviewLimit` 20,000 → **200,000 字符**（与 `ResponseBodyDisplay.defaultCharacterLimit` 一致），超过只显示前 200,000 字符并在底部提示「仅显示前 200,000 个字符（约 200 KB，总大小 …），完整响应可点「另存为…」保存；被截断的内容不做格式化」；Pretty 只对显示出来的这段做（截断的 JSON 给不出 Pretty → 按原文显示 + JSON 高亮仍可用）。响应声明 JSON 但内容非法时 Pretty 回退原文并提示。`AppModel.responseDisplay` 在响应到达时算一次（`response` 的 `didSet`），视图 body 不重复扫描大文本；移除 `responsePreview()` / `responseWasTruncated()`。
+- **测试**：`Tests/TRequestCoreTests/JSONToolsTests.swift` 33 项（保序 pretty、嵌套、空容器、数字原文 `1.0` / `1e5` / 30 位整数、转义与 Unicode 原样、重复键、幂等、minify、validate 各错误行列、token 类型 / UTF-16 偏移 / 转义 / 不完整与非法输入不崩覆盖输入、40KB 文档性能 sanity）；`ResponseBodyDisplayTests.swift` 15 项（JSON / HTML / XML / 文本 / 二进制 / 截断 / 按 Character 截断 / 响应头大小写不敏感）；`Tests/TRequestAppTests/JSONEditorSupportTests.swift` 8 项（`DraftBodyJSONStatus` 空 / 合法 / 非法行列 / 变量占位符、`bodyPreviewLimit == 200_000`、`AppModel.responseDisplay` 跟随 `response`、另存为 MIME 与默认文件名）。合计 166 → **222**（Core 153 → 201，App 13 → 21）。
+- **文档**：README 增加「JSON 编辑器与响应体查看器」一节；`docs/ARCHITECTURE.md` 补代码编辑器组件 / JSON 工具所在文件的说明。
+- 验证：`bash scripts/test.sh` 222/222 绿；`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED（0 warning）。**未实机**（未启动任何 GUI）：编辑器高亮 / 行号尺绘制、光标与撤销行为、⌘F 查找条、⌘⇧F 格式化、Tab 插空格、工具条按钮与 NSSavePanel、Pretty/Raw/Text 切换、中文输入法组字均只编译 + 纯逻辑单测通过。
+
+### 新增（环境切换、变量解析与环境编辑器）### 新增（环境切换、变量解析与环境编辑器）
 
 - **`TRequestCore/Variables/VariableResolver.swift`**：
   - 新增 `resolveDetailed(_:) -> VariableResolution`（替换文本 + `missingVariables` + `missingCredentials`，纯函数）与 `VariableDiagnostics` 收集器（`resolve` 时顺便攒未解析占位符，供 `RequestPreparer` 用）；`resolve(_:)` 行为不变（老测试全过）。
