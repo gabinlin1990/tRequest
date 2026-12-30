@@ -11,10 +11,10 @@ let package = Package(
         .executable(name: "TRequestApp", targets: ["TRequestApp"])
     ],
     dependencies: [
-        // 自研更新器（独立仓库 ~/Projects/mac/AppUpdater）。开发期用本地路径依赖：
-        // tRequest 和 AppUpdater 必须是同级目录（worktree 里同理：tRequest-worktrees/<分支>/ 旁边要有 AppUpdater）。
-        // 正式发布前把它推到 GitHub 后改成 URL 依赖（见 docs/ARCHITECTURE.md「AppUpdater 集成」）。
-        .package(path: "../AppUpdater"),
+        // 自研更新器（独立仓库 https://github.com/gabinlin1990/AppUpdater，Apache-2.0，零第三方依赖）。
+        // 用版本化的 URL 依赖，别人 clone 本仓库后可直接解析编译（版本锁定见 Package.resolved）。
+        // 本地同时改 AppUpdater 时可临时 `swift package edit AppUpdater --path ../AppUpdater`（unedit 还原）。
+        .package(url: "https://github.com/gabinlin1990/AppUpdater.git", from: "0.1.0"),
     ],
     targets: [
         .target(

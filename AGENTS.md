@@ -52,7 +52,7 @@ docs/                    PRD.md / ARCHITECTURE.md / …
 - 注释和文档中文为主。
 - 项目默认文件模板在 `TRequestCore/Store/ProjectTemplates.swift`，改 `.gitignore` 规则只改那一处。
 - 任何新增能力都问一句：这会不会让明文凭证或大响应体进 Git？
-- **更新器是独立仓库 `~/Projects/mac/AppUpdater`**：`Package.swift` 用 `.package(path: "../AppUpdater")`，本地开发时它和 tRequest 必须同级（worktree 里在 worktree 上一级放 `AppUpdater` 软链接）。更新器配置集中在 `Sources/TRequestApp/UpdateSupport.swift`（签名域标签 `tRequest-appcast-v1` / 公钥 / GitHub 源 / Team `47P7D42GZW`，必须与 `scripts/make-release.sh`、`scripts/appcast-public-key.txt`、`scripts/release.conf` 一致，`Tests/TRequestAppTests` 会校验）。更新面板 / 设置区用 AppUpdaterUI 自带的，不要在 tRequest 里另画更新窗口。正式发布前把 path 依赖换成 GitHub URL 依赖或 submodule（见 `docs/ARCHITECTURE.md`「AppUpdater 集成」）。
+- **更新器是独立仓库 https://github.com/gabinlin1990/AppUpdater**：`Package.swift` 用版本化 URL 依赖 `.package(url: "https://github.com/gabinlin1990/AppUpdater.git", from: "0.1.0")`，版本由根目录 `Package.resolved` 锁定（已入库，别 gitignore）。本地要同时改 AppUpdater 时用 `swift package edit AppUpdater --path ../AppUpdater`（改完 `unedit`），不要长期把 `Package.swift` 改回 path 依赖。更新器配置集中在 `Sources/TRequestApp/UpdateSupport.swift`（签名域标签 `tRequest-appcast-v1` / 公钥 / GitHub 源 / Team `47P7D42GZW`，必须与 `scripts/make-release.sh`、`scripts/appcast-public-key.txt`、`scripts/release.conf` 一致，`Tests/TRequestAppTests` 会校验）。更新面板 / 设置区用 AppUpdaterUI 自带的，不要在 tRequest 里另画更新窗口。
 
 ## 提交前
 
