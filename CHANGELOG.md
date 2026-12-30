@@ -5,6 +5,39 @@
 
 ## [Unreleased]
 
+### Collection Runner 核心（并发执行 + 统计 + JUnit/JSON 报告 + 数据驱动；`feat/runner`，仅 Core 纯逻辑）
+
+**新目录 `Sources/TRequestCore/Runner/`（4 个文件，无 UI / 无 AppKit；未改任何既有 Core 文件、未改 `Sources/TRequestApp/`）**
+
+- `RunnerModels.swift`：`RunnerRequest`（id = 请求 id、名字可覆盖；`RunnerRequest.flatten(_:)` 把 `CollectionGroup` 树深度优先展平、嵌套分组路径并入名字）、`RunnerConfiguration`（并发数默认 4 / 生效值夹在 1...32、单请求超时 60s、`executeScripts` / `executeAssertions` 开关、`stopOnFirstFailure`、运行级 `overrides`、`scriptLimits`、成功状态码范围 200...399、断言消息 / 错误文本截断上限（默认 500、最小 16）、最慢榜条数 5、`thresholds`；缺字段容忍解码）、`RunnerItemResult`（index / iterationIndex / requestID / requestName / method / url（脱敏后的最终 URL）/ statusCode / durationMs / responseByteCount / status（`passed` / `failed` / `skipped` / `cancelled`）/ errorCategory / errorMessage / skipReason / assertions / contextMutations；**不存响应体**）、`RunnerStats`、`RunnerSlowItem`、`RunnerReport`（`schemaVersion = 1`、startedAt / finishedAt（ISO8601 UTC 毫秒字符串）、cancelled、configuration、items、stats；`durationMs` / `contextMutations` 便利属性）、`RunnerProgress`（completed / total / item）、`RunnerThresholds` + `RunnerCellSeverity`（`normal` / `warning` / `critical`）、`RunnerDateCoding`。
+- **成功定义**（写进代码注释 + 测试固定）：无网络 / 超时 / 准备 / 脚本错误；有启用断言时断言全过即成功（状态码不参与判定）；没有启用断言时状态码在 `successStatusMin...successStatusMax`（默认 200...399）内才算成功。
+- **统计口径**（`RunnerStats.compute(items:slowestLimit:)`，纯计算）：`total = passed + failed + skipped + cancelled`；`executed = passed + failed`；`successRate = executed == 0 ? 0 : passed / executed`（跳过 / 取消不进分母）；耗时样本 = 有 `durationMs` 的项（收到响应的项）；平均 = 算术平均；**p70 / p95 用 nearest-rank（不做插值）**：升序后 `rank = ceil(p/100 × n)` 取第 rank 个（1-based，夹 1...n），空样本为 nil；`statusDistribution` 含所有有状态码的项；`errorCategoryCounts` 只统计 `failed` 且带分类的项（key = `RunnerErrorCategory.rawValue`，值 `preparation` / `script` / `assertion` / `status` / `timeout` / `network`）；`timeoutCount` = 分类为 `.timeout` 的失败项数；`slowest` 按耗时降序、并列 index 小的在前、截到 `slowestItemLimit`；空列表 / 单元素都有确定结果。
+- **阈值配色**（PRD §6）：耗时 `>= durationCriticalMs`（默认 3000）红、`>= durationWarningMs`（默认 1000）黄、否则绿；状态码 `>= 400` 红、`>= 300` 或 `< 200` 黄、2xx 绿；`severity(forItem:)` 行级汇总 = 失败红、跳过 / 取消绿、成功取状态码与耗时里更严重的；构造时归一非法输入（warning > critical 交换 / 拉平）。
+- `RunnerDataSource.swift`：`RunnerDataSource(columns, rows)` + `parseCSV(_:)` / `parseCSV(data:)` / `parseJSON(_:)` / `parseJSON(_ data:)`；`RunnerDataError`（中文 `errorDescription`，`Equatable`）。
+  - CSV：首行表头（去首尾空白、非空、不重复），引号字段（字段内逗号 / 换行 / `""` 转义）、UTF-8 BOM 去除、`\r\n` / `\n` / `\r` 换行（Swift `Character` 的 `\r\n` 字形簇按单字符换行处理）、跳过空行（`""` 引号空字段算数据行）、字段值原样保留不 trim、数据列少于表头补空串、多于表头报 `rowColumnMismatch`、未闭合引号报 `unterminatedQuote`、非 UTF-8 报 `invalidUTF8`。
+  - JSON：顶层必须是对象数组；列 = 所有 key 按字母序（`JSONSerialization` 字典无序，排序保证确定）；值转字符串：字符串原样、整数不带 `.0`（`Double(int64Value) == doubleValue` 判定）、小数 `String(double)`、布尔 `true`/`false`、null → 空串、嵌套对象 / 数组 → 紧凑 JSON（键排序）；某行缺列补空串。
+  - 上限：4 MB / 2000 行 / 64 列（超了抛 `tooLarge` / `tooManyRows` / `tooManyColumns`）。
+- `Runner.swift`：`Runner.execute(requests:environment:configuration:dataSource:initialContext:credentials:scriptCredentialProvider:client:projectDirectory:bodyStorageDirectory:progress:) async -> RunnerReport`（不抛错，失败 / 取消都在报告里）。
+  - **并发**：`TaskGroup` + 固定 `min(effectiveConcurrency, total)` 个 worker 从锁保护的共享游标取项（不用信号量占坑，天然保证在途 ≤ concurrency）；项按固定顺序落槽（数据行优先、再请求顺序），完成先后不影响报告顺序。
+  - **执行**：每项走既有 `RequestExecution.prepare`（前置脚本 → 变量 / 凭证 / body；`projectDirectory` / `bodyStorageDirectory` 透传；每项包一层 `CredentialCache.wrapping`）→ 跳过 SSE（`requestMode == .sse` 不发、记 `skipped`）→ `HTTPClient.send(prepared, timeout:)`（响应流式落盘）→ `RequestExecution.complete`（声明式断言 + 后置脚本）。结果只取状态码 / 字节数 / 耗时 / 断言摘要 / 脚本错误，`HTTPResponse` / `ExecutionResult` 随项释放、落盘响应文件随之删除。
+  - **开关**：`executeScripts == false` 时在请求副本上清空前置 / 后置脚本；`executeAssertions == false` 时清空断言规则（不改原请求）。
+  - **context 策略**：每项拿一份独立快照（`initialContext` 打底 → `configuration.overrides` → 数据行覆盖），**互不共享**；脚本写 context 的变更只记在该项 `contextMutations`（报告级 `report.contextMutations` 汇总），不回传其它项 / 不写项目 state（并发下避免「谁先跑完谁生效」的不确定顺序）。
+  - **数据驱动**：`dataSource` 有 N 行 → 每条请求跑 N 次（N × M 项，`iterationIndex` 0-based）；每行 `列名 -> 值` 作为 override 变量走变量解析（`{{列名}}` 可用于 URL / 头 / 体；脚本里用 `context.get("列名")`）；`dataSource == nil` 跑 1 次，非 nil 但 0 行跑 0 项。
+  - **取消**：Task 取消 → 不再开始新项、在途随 `HTTPClient` 取消中止；在途与未开始项都记 `cancelled`（`Report.cancelled == true`），`execute` 正常返回。**stopOnFirstFailure**：某项失败后未开始的记 `skipped`（固定 `skipReason`），在途照常跑完；不取消在途。
+  - **进度**：`progress` 每完成一项（含跳过 / 取消）同步回调一次，`completed` 1...total 单调递增；回调在内部锁内调用（保证与计数同序，文档注明不要重入 / 做耗时操作）。
+  - 错误分类：`preparation`（RequestPreparer 抛错）/ `script`（前置中止或后置出错）/ `assertion` / `status` / `timeout`（`URLError.timedOut`）/ `network`（其它传输错误）。
+  - 文本截断：断言 name / message / actual / expected 与错误说明按配置上限截断（超出以「…」结尾，结果长度 ≤ 上限）。
+- `RunnerReportExporter.swift`：`JUnitReportExporter.export(_:suiteName:)`（`testsuites` → `testsuite` → 每项一个 `testcase`；`classname="tRequest.Runner"`、多行数据驱动时名字加 ` [行 n]`；断言 / 状态失败写 `<failure>`、准备 / 脚本 / 超时 / 网络写 `<error>`、跳过与取消写 `<skipped>`；`tests` / `failures` / `errors` / `skipped` / `time`（秒，3 位小数）汇总在两层；XML 转义 `& < > " '`，XML 1.0 非法控制字符（除 Tab/LF/CR）替换为 U+FFFD）；`RunnerJSONExporter.export(_:)` / `exportString(_:)` / `importReport(_:)`（键排序 + 格式化 JSON，带 `schemaVersion`，日期 ISO8601 毫秒；`RunnerReport` 缺字段容忍解码、缺 `stats` 时按 items 重算）。
+
+**测试**：+75（本分支基线 926 → 1001：Core 758 → 833，App 168 不变；合并 main 的 OpenAPI +69 后全量 1070）。
+- 新 `Tests/TRequestCoreTests/RunnerTestServer.swift`：并发本地 HTTP 测试服务（127.0.0.1 随机端口，每条连接并发处理；记录请求、服务端在途峰值 `peakConcurrent`、可配延迟；只用本地 socket，不联网）。
+- 新 `RunnerExecutionTests.swift` 31 项：混合 200/404/500 无断言判定、集合树展平、空请求 / 数据源 0 行、断言通过与失败 + 断言覆盖状态码规则（500 断言 500 算过）、开关关脚本 / 关断言、前置脚本改 URL / 头、后置脚本写 context 且不共享（A 写的 B 看不到）、初始 context / overrides / 数据行优先级、SSE 跳过不发请求、前置脚本中止、后置脚本报错、超时、连接拒绝网络错误、准备失败（ftp 协议）、stopOnFirstFailure 跳过剩余（服务端只收到 1 条）与默认不停、并发上限（10 × 200ms 延迟 concurrency 3 → 服务端峰值 ≤ 3 且 ≥ 2、总耗时 < 1.6s）、并发 1 串行顺序、进度回调次数 / completed 1...5 / total、取消（6 项 concurrency 2 延迟 1s，150ms 后取消 → 6 项全部 cancelled、0.7s 内返回、进度 6 次）、已取消 Task 直接全取消且不发请求、数据驱动 3 行 × 2 请求 = 6 项固定顺序 + `{{列}}` 替换、脚本 `context.get("列")`、1 MB 响应体不进 JSON 报告（< 4KB、无 body 字段）且落盘响应文件被删、断言 / 错误截断长度、凭据 `{{cred:id}}` 经 CredentialCache 注入、无脚本无断言时响应体不读。
+- 新 `RunnerStatsTests.swift` 18 项：已知 10 个耗时样本 avg 59.1 / p70 77 / p95 98 / 最慢 3 项、nearest-rank 边界（p0 / p10 / p11 / p50 / p71 / p100 / 单元素 / 空）、空列表、单元素通过 / 失败、计数 + 成功率（跳过取消不进分母）+ 状态码分布、全失败 / 全跳过、错误分类计数 + timeoutCount、最慢榜并列按 index 与 limit、阈值耗时 / 状态码边界、阈值归一、行级汇总 severity、阈值容忍解码、配置默认与夹取 / 容忍解码 / 往返、集合展平名字、名字回退。
+- 新 `RunnerDataSourceTests.swift` 17 项：CSV 基本、引号内逗号 / `""` / 换行、CRLF + BOM + 空行、表头 trim 值不 trim、空字段 / 短行补空、`""` 空字段是数据行而空行不是、只有表头、表头错误（空 / 重复 / 空输入）、多列报错、未闭合引号、行 / 列 / 大小上限、非 UTF-8、Data 入口、JSON 类型转换（数字 / 布尔 / null / 嵌套 / 整数无 `.0` / 大整数）、列排序与缺失列、空数组、根非数组 / 项非对象 / 坏 JSON、行数上限。
+- 新 `RunnerReportExporterTests.swift` 9 项：JUnit 结构 / 计数 / 时间 / 失败与错误与跳过元素、定制 suiteName + 转义 + 多行 ` [行 n]` 后缀、单次迭代无后缀、特殊字符与控制字符转义 + `XMLParser` 良构校验、空报告；JSON 往返字节一致、错误分类与未知断言 kind 往返、最小 JSON 容忍解码补 stats、报告 durationMs 与 contextMutations 汇总。
+
+**验证**：合并 main 后 `bash scripts/test.sh` **1070/1070** 绿（Core 902 + App 168）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-runner-dd build` BUILD SUCCEEDED（0 warning）。未启动任何 GUI；UI 接入、表格报告视图、Runner 配置持久化留给后续线程；架构文档未动（后续统一）。
+
 ### OpenAPI 3.0 / 3.1 导入与导出（Core 纯逻辑，`feat/openapi`）
 
 - **`TRequestCore/OpenAPI/`（新目录，4 个文件；未改 App、未改现有模型）**
