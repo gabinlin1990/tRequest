@@ -5,6 +5,26 @@
 
 ## [Unreleased]
 
+### 新增（多级变量作用域 + secret 变量 + 集合 / 分组认证与请求头继承，Core 层，`feat/vars-inheritance`）
+
+**模型（`Models/`；Codable 容错、旧项目 JSON 字节不变、`schemaVersion` 不变）**
+- `KeyValueItem.isSecret: Bool`（默认 false；false 编码不写键、缺字段 / 坏类型回退 false）。变量条目（环境 / 集合 / 分组 / 请求级）都可标 secret。
+- `CollectionGroup`（集合根与递归分组共用）新增 `variables: [KeyValueItem]?` / `headers: [KeyValueItem]?` / `auth: APIAuthRef?`；`APIRequest` 新增 `variables: [KeyValueItem]?`。nil / 空数组 / `.none` 归一成 nil、编码不写键；坏类型回退 nil；`schemaVersion` 不变。
+- 新 `Models/RequestInheritance.swift`：`InheritedScope`（集合 / 分组默认值快照：variables / headers / auth）+ `RequestInheritance`（`collection` + `ancestorGroups` 由近到远）。`CollectionGroup.inheritance(forRequestID:)` = `RequestInheritance.resolve(in:requestID:)`（纯函数、不碰磁盘；请求不在树里 nil；顶层请求 `ancestorGroups` 为空）；`effectiveHeaders(for:)`（低 → 高：集合 → 最外层分组 → … → 直接父分组 → 请求自身；同名原始 key 去空白不区分大小写后者覆盖前者、位置稳定；disabled / 空 key 跳过）；`effectiveAuth(for:)`（请求自身非 `.none` 优先，否则由近及远分组 → 集合 → `.none`）；`applying(to:)` 返回发送用有效请求（不改原请求）。
+
+**变量作用域（`Variables/VariableScope.swift`，新）**
+- 优先级（高 → 低）：**请求级 `request.variables` > context（`overrides`）> 集合级 `collection.variables` > 分组级（由内向外）> 环境变量**。每层 `enabled == false` 忽略、key 去空白后为空忽略、同层同名后写覆盖先写。被更高层覆盖的变量不进未定义诊断（`unresolved.variables` 只报真正没定义的）。
+- `RequestPreparer.prepare(_:environment:overrides:inheritance:...)` / `prepare(_:variables:inheritance:...)` / `diagnose(...)` 新增可选 `inheritance: RequestInheritance? = nil`（默认 nil = 旧行为）；`variables:` 重载把传入字典当 context 层。给了 inheritance 时同时合并继承头 / 继承认证（有效请求交给原有解析 + `HTTPHeaderValidation` 校验）。核心 `prepare(_:resolver:credentials:...)` 未改。
+- `RequestExecution.prepare` / `run` 新增 `inheritance:`。顺序：① 继承头 / 认证先合并进请求（前置脚本看得到、可改可删）→ ② 前置脚本 → ③ 变量五层合并（环境（含脚本 `env.set`）→ 分组（由外向内）→ 集合 → context → 请求级）→ ④ `RequestPreparer` 解析 + CRLF / 非法头校验；④ 不再重复套用继承，脚本删掉的继承头不会被加回来。`ExecutionPreparation.request` 是带继承字段的有效请求，原请求（值类型）不变。不传 `inheritance` 行为与旧版一致。
+
+**secret 变量（`Store/ProjectSecrets.swift`，新；`ProjectStore` 接入）**
+- 本机 `.trequest/secrets.json`（`.trequest/` 已 gitignore；目录 0700、文件 0600、原子写）：`{ "schemaVersion": 1, "secrets": { "<环境或集合 id>": { "<变量条目 id>": "明文值" } } }`——外层按环境 / 集合作用域（集合文件里集合级 / 分组级 / 请求级变量都归集合 id），内层按变量条目 `id`（改 key 名不丢 secret）；空值不写。
+- `ProjectStore.save(environment:)` / `save(collection:)`：`strippingSecrets()` 把 secret 条目 value 写空串进仓库文件（`environments/*.json` / `collections/*.json` 不含明文，只留 `isSecret: true` 与条目 id），真值按作用域整体替换写 secrets.json（删掉的条目清掉）；`listEnvironments()` / `listCollections()` 按条目 id 合并回来（运行期 `{{key}}` 解析到明文）；`delete(environmentID:)` / `delete(collectionID:)` 连带清作用域；没有 secret 不建 secrets 文件；secrets 文件缺失 / 损坏 / 坏类型回退空表；旧文件里已手写的明文 secret 载入保留、下次保存挪进 secrets.json。
+- `ProjectSecretStore`（读 / 写 `.trequest/secrets.json`）、`ProjectSecrets`（容忍 Codable）；`APIEnvironment.strippingSecrets()/fillingSecrets(_:)`、`CollectionGroup.strippingSecrets()/fillingSecrets(_:)`（整棵树：集合级 + 分组 + 请求级 variables）、`APIRequest.strippingSecrets()/fillingSecrets(_:)`；导出 / 分享用 `strippingSecrets()`，明文永不进导出 JSON。
+
+**测试**（基于 main `6528f01`：Core 942 + App 198 = 1140）：1140 → **1227**（Core 942 → 1029 = +87；App 198 不变）。新增 5 个测试文件 87 项：`VariablesInheritanceModelTests` 17（旧 JSON 默认值、nil/空/false 不写键、isSecret 往返、坏类型回退、集合与请求新字段往返 / 归一）、`RequestInheritanceTests` 15（查找 / 路径链序、头合并顺序与大小写覆盖 / 稳定位置 / disabled 跳过 / 占位符头名、auth 继承优先级、applying 不改原值、快照与后续树改动隔离）、`VariableScopeTests` 24（五层优先级逐对验证、disabled / 空 key、secret 运行时解析、prepare / diagnose 集成、继承头变量解析、CRLF 校验、显式头优先 / 继承 Authorization 也优先、继承认证注入 / 缺失记未解析、继承变量进 query / body）、`ProjectSecretsTests` 17（仓库文件无明文、secrets.json 0600 / 目录 0700、按 id 回填、改 key 名不丢、取消标记 / 清值清条目、删环境 / 集合清作用域、多环境隔离、旧明文迁移、集合树三级 secret 往返、损坏容错、stripping / filling 与导出剥离、路径在 .trequest 且 gitignore）、`RequestExecutionInheritanceTests` 14（继承头 / 认证进执行、前置脚本看到并可改 / 删继承头且不被加回、脚本错误仍中止、`env.set` 低于集合变量、context / 请求级覆盖、分组由内向外、继承认证 API Key query 注入与显式优先、`run` 端到端、不传 inheritance = 旧行为）。
+**验证**：`bash scripts/test.sh` 1227/1227 绿（Core 1029 + App 198）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-varinh-dd build` BUILD SUCCEEDED；未起任何 GUI。**App 侧下一轮接线**：`AppModel.startSend` / `startSSE` 用 `collection.inheritance(forRequestID:)` 传给 `RequestExecution.prepare(..., inheritance:)`、`draftVariableHint` 的 `diagnose` 传 `inheritance:`、变量编辑 UI 的 secret 打码显示 / 增删（`ProjectStore` 已自动拆分合并）。
+
 ### 新增（OAuth2 授权码 + PKCE 与自定义 HTTP 凭证提供者，`feat/oauth2-custom-cred`）
 
 **OAuth2 授权码 + PKCE（`TRequestCore/Credentials/`）**
