@@ -24,6 +24,9 @@ public enum ProjectTemplates {
     /// 凭证引用文件名（只有引用元数据，无明文）。
     public static let credentialRefsFileName = "refs.json"
 
+    /// 本地状态文件名（存在 `.trequest/` 下，不进 Git；如上次选中的环境）。
+    public static let localStateFileName = "state.json"
+
     /// 自动生成的 `.gitignore` 规则（顺序即文件内容顺序）。
     public static let gitignoreRules: [String] = [
         ".trequest/",

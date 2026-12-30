@@ -7,6 +7,10 @@
 - 开发须知（给 AI / 协作者）：`AGENTS.md`
 - 发布与更新（签名 / 打包 / appcast）：`docs/RELEASE.md`
 
+## 环境与变量
+
+请求里的 `{{变量名}}` 用当前环境的启用变量替换（URL / 参数 / 请求头 / 请求体）。环境在菜单「**环境 → 管理环境…**」里编辑，存项目的 `environments/<id>.json`（随 Git 走）；当前选哪个环境按项目记在 `.trequest/state.json`（不进 Git）。没定义的变量会在请求区顶部用一行小字提示、发送时原样保留；`{{cred:id}}` 留给凭证仓库（M2）。
+
 ## 在 Xcode 里运行（推荐）
 
 需要 Xcode 16 或更新版本。仓库里没有 `.xcodeproj`，Xcode 直接认根目录的 `Package.swift`。

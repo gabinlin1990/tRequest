@@ -53,6 +53,8 @@ public struct ProjectStore {
     public var cacheDirectoryURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.Directory.cache, isDirectory: true) }
     public var historyDirectoryURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.Directory.history, isDirectory: true) }
     public var credentialRefsFileURL: URL { credentialsDirectoryURL.appendingPathComponent(ProjectTemplates.credentialRefsFileName) }
+    /// 本地状态文件（`.trequest/state.json`，已被 `.gitignore` 排除）。
+    public var localStateFileURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.localStateFileName) }
 
     public func collectionFileURL(id: UUID) -> URL {
         collectionsDirectoryURL.appendingPathComponent("\(id.uuidString).json")
@@ -229,9 +231,33 @@ public struct ProjectStore {
         return results.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// 保存一个环境到 `environments/<id>.json`（原子写入）。
+    /// 保存一个环境到 `environments/<id>.json`（原子写入）。id 不变就是覆盖同一个文件（改名不会换文件）。
     public func save(environment: APIEnvironment) throws {
         try writeJSON(environment, to: environmentFileURL(id: environment.id))
+    }
+
+    /// 删除一个环境文件（不存在时静默返回）。
+    public func delete(environmentID: UUID) throws {
+        let url = environmentFileURL(id: environmentID)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            throw ProjectStoreError.writeFailed(url, error.localizedDescription)
+        }
+    }
+
+    // MARK: - 本地状态（.trequest/state.json，不进 Git）
+
+    /// 读取本地状态。文件缺失、损坏、字段不合法一律回退默认值（不抛错、不记告警）。
+    public func loadLocalState() -> ProjectLocalState {
+        guard let data = try? Data(contentsOf: localStateFileURL) else { return ProjectLocalState() }
+        return (try? JSONCoding.decode(ProjectLocalState.self, from: data)) ?? ProjectLocalState()
+    }
+
+    /// 写入本地状态（原子写入 `.trequest/state.json`；目录不在会自动建）。
+    public func saveLocalState(_ state: ProjectLocalState) throws {
+        try writeJSON(state, to: localStateFileURL)
     }
 
     // MARK: - 凭证引用（只有元数据，绝无明文）

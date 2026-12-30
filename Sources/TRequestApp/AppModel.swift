@@ -68,7 +68,13 @@ final class AppModel: ObservableObject {
     @Published var collections: [CollectionGroup] = []
     @Published var sidebarSections: [SidebarSection] = []
     @Published var environments: [APIEnvironment] = []
-    @Published var selectedEnvironmentID: UUID?
+    /// 当前环境 id（nil = 无环境）。切换后立即生效，并记到项目的 `.trequest/state.json`（不进 Git）。
+    @Published var selectedEnvironmentID: UUID? {
+        didSet {
+            guard !isApplyingProjectState, oldValue != selectedEnvironmentID else { return }
+            persistSelectedEnvironment()
+        }
+    }
 
     /// 侧栏里被折叠起来的集合 / 分组（顶层集合和分组共用一套，都按 CollectionGroup id 记）。
     @Published var collapsedCollectionIDs: Set<UUID> = []
@@ -145,6 +151,11 @@ final class AppModel: ObservableObject {
     private var autosaveTask: Task<Void, Never>?
     /// 程序化改选区时跳过「按选区变化猜主项」的启发式。
     private var isApplyingSelection = false
+    /// 载入项目 / 恢复本地状态期间改 `selectedEnvironmentID` 不回写磁盘。
+    private var isApplyingProjectState = false
+    /// 环境变量编辑的防抖保存：攒着待写的环境 id，0.5 秒后一起落盘。
+    private var pendingEnvironmentSaveIDs: Set<UUID> = []
+    private var environmentSaveTask: Task<Void, Never>?
 
     /// 集合级快照式撤销：只做纯逻辑，写盘/刷新界面走 `restore(_:)`。
     private lazy var history: WorkspaceUndoHistory = WorkspaceUndoHistory(
@@ -226,6 +237,9 @@ final class AppModel: ObservableObject {
     }
 
     private func apply(store incoming: ProjectStore) {
+        // 换项目前先把上一个项目还没落盘的环境变量改动写掉（写到旧 store）。
+        flushEnvironmentSaves()
+
         var working = incoming
         projectURL = incoming.rootURL
         warnings = []
@@ -244,7 +258,11 @@ final class AppModel: ObservableObject {
         environments = working.listEnvironments()
         warnings = working.warnings
         self.store = working
-        selectedEnvironmentID = environments.first?.id
+        // 恢复上次选中的环境（`.trequest/state.json`，不进 Git）。存着的环境已不在 / 没有记录 → 无环境。
+        let storedSelection = working.loadLocalState().selectedEnvironmentID
+        isApplyingProjectState = true
+        selectedEnvironmentID = EnvironmentEditing.restoredSelection(storedID: storedSelection, in: environments)
+        isApplyingProjectState = false
 
         // 换项目：清掉撤销栈、折叠状态、行内改名。
         history.removeAllActions()
@@ -350,22 +368,30 @@ final class AppModel: ObservableObject {
         _ = persistDraft(announce: false)
     }
 
-    /// 发送当前草稿。
+    /// 发送当前草稿：先用当前环境把 `{{变量}}` 解析成最终请求（未定义变量保持原样、由请求区的提示条提示），再发出去。
     func send() {
         guard !isSending else { return }
         let request = draftRequest()
-        let variables = selectedEnvironment?.variableContext ?? [:]
         responseError = nil
         response = nil
-        isSending = true
-        let client = HTTPClient()
+
         // 超时秒数在「设置」里改（@AppStorage 键 requestTimeoutSeconds）。
         let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
         let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
 
+        let preparation: RequestPreparation
+        do {
+            preparation = try RequestPreparer.prepare(request, environment: selectedEnvironment)
+        } catch {
+            responseError = "请求失败：\(describe(error))"
+            return
+        }
+
+        isSending = true
+        let client = HTTPClient()
         sendTask = Task { [weak self] in
             do {
-                let result = try await client.send(request, variables: variables, timeout: timeout)
+                let result = try await client.send(preparation, timeout: timeout)
                 guard let self else { return }
                 self.response = result
                 self.responseError = nil
@@ -984,13 +1010,21 @@ final class AppModel: ObservableObject {
     /// 没有文本可撤销（或焦点不在文本上）才撤销集合操作。
     func performUndo() {
         if performTextUndo(redoing: false) { return }
+        // 环境编辑窗口在前台时，没有文本可撤销就什么都不做，别误撤主窗口的集合操作。
+        if isEnvironmentManagerKeyWindow { return }
         undo()
     }
 
     /// 菜单「重做」：同上，文本框优先。
     func performRedo() {
         if performTextUndo(redoing: true) { return }
+        if isEnvironmentManagerKeyWindow { return }
         redo()
+    }
+
+    /// 当前 key window 是不是环境编辑窗口。
+    private var isEnvironmentManagerKeyWindow: Bool {
+        NSApp.keyWindow?.identifier?.rawValue == EnvironmentManagerWindow.windowIdentifier
     }
 
     private func performTextUndo(redoing: Bool) -> Bool {
@@ -1115,12 +1149,137 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: - 便利
+    // MARK: - 环境（切换 / 增删改 / 变量）
 
+    /// 当前环境。
     var selectedEnvironment: APIEnvironment? {
         guard let id = selectedEnvironmentID else { return nil }
         return environments.first { $0.id == id }
     }
+
+    /// 当前草稿 + 当前环境下没解析出来的占位符（实时；nil 表示全都能解析）。
+    /// 只扫占位符字符串，不编码请求体、不读文件，放在请求区给一条不打扰的提示。
+    var draftVariableHint: String? {
+        RequestPreparer.diagnose(draftRequest(), environment: selectedEnvironment).hint
+    }
+
+    func environment(withID id: UUID) -> APIEnvironment? {
+        environments.first { $0.id == id }
+    }
+
+    /// 切换当前环境（nil = 无环境）。立即生效并记住（写 `.trequest/state.json`）。
+    func selectEnvironment(_ id: UUID?) {
+        if let id, !environments.contains(where: { $0.id == id }) { return }
+        selectedEnvironmentID = id
+    }
+
+    private func persistSelectedEnvironment() {
+        guard !isApplyingProjectState, let store else { return }
+        do {
+            try store.saveLocalState(ProjectLocalState(selectedEnvironmentID: selectedEnvironmentID))
+        } catch {
+            message = "记住环境选择失败：\(describe(error))"
+        }
+    }
+
+    /// 新建环境（默认名，重名自动编号）：写 `environments/<id>.json`、加进列表并返回新环境 id。
+    @discardableResult
+    func addEnvironment(named name: String = EnvironmentEditing.defaultName) -> UUID? {
+        guard let store else {
+            message = "请先新建或打开一个项目"
+            return nil
+        }
+        var updated = environments
+        let environment = EnvironmentEditing.addEnvironment(named: name, to: &updated)
+        do {
+            try store.save(environment: environment)
+        } catch {
+            message = "保存环境失败：\(describe(error))"
+            return nil
+        }
+        environments = EnvironmentEditing.sorted(updated)
+        message = "已新建环境「\(environment.name)」"
+        return environment.id
+    }
+
+    /// 重命名环境：id 与文件名不变；重名自动编号；名字没变 / 空名返回 false。
+    @discardableResult
+    func renameEnvironment(id: UUID, to newName: String) -> Bool {
+        guard let store else { return false }
+        var updated = environments
+        guard EnvironmentEditing.renameEnvironment(id: id, to: newName, in: &updated),
+              let renamed = updated.first(where: { $0.id == id }) else { return false }
+        do {
+            try store.save(environment: renamed)
+        } catch {
+            message = "保存环境失败：\(describe(error))"
+            return false
+        }
+        pendingEnvironmentSaveIDs.remove(id)
+        environments = EnvironmentEditing.sorted(updated)
+        message = "已重命名为「\(renamed.name)」"
+        return true
+    }
+
+    /// 删除环境：删 `environments/<id>.json`、从列表移除；删的是当前环境就回到「无环境」并记住。
+    @discardableResult
+    func deleteEnvironment(id: UUID) -> Bool {
+        guard let store else { return false }
+        var updated = environments
+        guard let removed = EnvironmentEditing.removeEnvironment(id: id, from: &updated) else { return false }
+        do {
+            try store.delete(environmentID: id)
+        } catch {
+            message = "删除环境失败：\(describe(error))"
+            return false
+        }
+        pendingEnvironmentSaveIDs.remove(id)
+        environments = EnvironmentEditing.sorted(updated)
+        if selectedEnvironmentID == id {
+            selectedEnvironmentID = nil
+        }
+        message = "已删除环境「\(removed.name)」"
+        return true
+    }
+
+    /// 环境变量表改了：立刻更新内存（界面即时反映），0.5 秒防抖后写盘（自动保存，同草稿的 autosave 思路）。
+    func setEnvironmentVariables(id: UUID, _ variables: [KeyValueItem]) {
+        guard let index = environments.firstIndex(where: { $0.id == id }),
+              environments[index].variables != variables else { return }
+        environments[index].variables = variables
+        scheduleEnvironmentSave(id: id)
+    }
+
+    private func scheduleEnvironmentSave(id: UUID) {
+        guard store != nil else { return }
+        pendingEnvironmentSaveIDs.insert(id)
+        environmentSaveTask?.cancel()
+        environmentSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.flushEnvironmentSaves()
+        }
+    }
+
+    /// 立刻把还没落盘的环境变量改动写掉（关编辑窗口 / 换项目前调用）。
+    func flushEnvironmentSaves() {
+        environmentSaveTask?.cancel()
+        environmentSaveTask = nil
+        let ids = pendingEnvironmentSaveIDs
+        pendingEnvironmentSaveIDs.removeAll()
+        guard let store, !ids.isEmpty else { return }
+        for id in ids {
+            // 已经删掉的环境不写；以内存里的最新内容为准。
+            guard let environment = environments.first(where: { $0.id == id }) else { continue }
+            do {
+                try store.save(environment: environment)
+            } catch {
+                message = "保存环境失败：\(describe(error))"
+            }
+        }
+    }
+
+    // MARK: - 便利
 
     /// 响应体预览（截断到 `bodyPreviewLimit`）。
     func responsePreview() -> String {

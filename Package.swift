@@ -48,11 +48,13 @@ let package = Package(
             dependencies: ["TRequestCore"],
             path: "Tests/TRequestCoreTests"
         ),
-        // 更新器配置校验（更新器在可执行 target 里，单测直接 import TRequestApp + AppUpdaterCore）。
+        // App 侧单测：更新器配置校验（import TRequestApp + AppUpdaterCore）+ 环境选择 / 环境文件的
+        // AppModel 行为（需要直接构造 TRequestCore 的模型类型，所以也依赖 TRequestCore）。
         .testTarget(
             name: "TRequestAppTests",
             dependencies: [
                 "TRequestApp",
+                "TRequestCore",
                 .product(name: "AppUpdaterCore", package: "AppUpdater"),
             ],
             path: "Tests/TRequestAppTests"

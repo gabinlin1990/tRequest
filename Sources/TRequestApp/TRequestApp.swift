@@ -117,16 +117,34 @@ struct TRequestApp: App {
             .disabled(!model.isSending)
         }
 
+        // 环境菜单：动态列出当前项目的环境（打勾 = 当前环境）+ 管理入口。
         CommandMenu("环境") {
-            Button("无环境") {
-                model.selectedEnvironmentID = nil
-            }
-            Divider()
-            ForEach(model.environments) { environment in
-                Button(environment.name) {
-                    model.selectedEnvironmentID = environment.id
+            Toggle("无环境", isOn: Binding(
+                get: { model.selectedEnvironmentID == nil },
+                set: { isOn in
+                    if isOn { model.selectEnvironment(nil) }
+                }
+            ))
+            .disabled(model.projectURL == nil)
+
+            if !model.environments.isEmpty {
+                Divider()
+                ForEach(model.environments) { environment in
+                    Toggle(environment.name, isOn: Binding(
+                        get: { model.selectedEnvironmentID == environment.id },
+                        set: { isOn in
+                            if isOn { model.selectEnvironment(environment.id) }
+                        }
+                    ))
                 }
             }
+
+            Divider()
+
+            Button("管理环境…") {
+                EnvironmentManagerWindow.show(model: model)
+            }
+            .disabled(model.projectURL == nil)
         }
 
         CommandGroup(replacing: .help) {
