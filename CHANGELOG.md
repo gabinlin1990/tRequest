@@ -5,6 +5,32 @@
 
 ## [Unreleased]
 
+### 新增（0.3 接线：Cookie Jar App 接线 —— 自动管理开关 / 清空 / 响应 Set-Cookie 查看，`feat/cookie-ui`）
+
+**Core（小改）**
+- `ProjectTemplates.cookieJarFileName = "cookies.json"`、`ProjectStore.cookieJarFileURL`（`.trequest/cookies.json`，已被 `.gitignore` 的 `.trequest/` 规则排除）。
+- `Runner.execute(..., cookieJar: CookieJar? = nil, ...)` 新增可选参数：`runWorker` → `executeItem` → `client.send(prepared, timeout:, cookieJar:)`；一次批量运行里**所有项共用同一个 jar**（`CookieJar` 内部加锁，前一项响应存的 cookie 后一项对同域名请求自动带上，与 Postman Runner 一致）。不传 / nil 时行为与之前一致（`URLSession` 自己的 cookie 处理照旧）。
+
+**App（`Sources/TRequestApp/`）**
+- `AppModel` 持有项目级 `cookieJar`（`CookieJar`）+ `@Published cookieCount`：
+  - **加载**：`apply(store:)`（新建 / 打开 / 换项目）从 `<项目>/.trequest/cookies.json` 载入（缺文件 / 坏 JSON → 空 jar，`CookieJar.load` 容错）；换项目前先把旧项目的 jar 写回旧项目的文件；**没打开项目时 jar 只在内存里**（不落盘，`cookieJarFileURL == nil`）。
+  - **保存**：`saveCookieJar()` 在发送完成 / 取消 / 失败、SSE 结束 / 出错 / 停止、Runner 收尾、换项目前、清空后调（写 `cookies.json`：目录 0700 / 文件 0600 / 原子写，只写持久 cookie，会话 cookie 不落盘）；空 jar 且项目里还没有文件时不凭空建文件（没存过 cookie 的发送 / 批量运行不碰项目目录）；写失败只在 `message` 里提示一次（成功写盘后复位），不打断发送。
+  - **开关**：`cookieJarEnabled`（UserDefaults 键 `cookieJarEnabled`，默认 **true**；单测注 `cookieDefaults` 独立 suite）。开着 → `cookieJarForSending()` 给项目 jar；关掉 → 传 nil，回到旧行为（`URLSession` ephemeral 自带的会话内 cookie，不跨请求落盘）。`startSend` 的 `HTTPClient.send`、`startSSE` 的 `SSEClient.stream`、`startRunner` 的 `Runner.execute` 与历史重放（走 `dispatchSend`）都按此传 `cookieJar:`；请求手写 `Cookie` 头仍优先（Core 保证）。
+  - **清空**：`clearCookies()` 清内存 jar + 写回空文件 + 刷新 `cookieCount` + `message`（「已清空 N 条 Cookie」/「Cookie 已经是空的」），返回清掉的条数。
+- 新 `CookieSupport.swift`（纯逻辑）：`ResponseCookieRow` + `ResponseCookieSupport.rows(setCookieHeaders:requestURL:now:)`（逐条 `SetCookieParser.parse`，用 `response.finalURL`；`title(count:)` =「Set-Cookie（N 条）」；值超过 80 字符截断显示（完整值留在 `value` / 悬停原文）；属性摘要 = `Path=`、`Domain=`（host-only 标「仅主机」）、过期时间或「会话 Cookie」/「已过期（…）」、`Secure`、`HttpOnly`、`SameSite=`；解析失败 / 拿不到 URL → `parsed = false` 原样显示）。空输入返回空数组（界面不显示小节）。
+- 新 `CookieViews.swift`：`ResponseCookieSection`（响应头 tab 顶部的可折叠小节，默认展开，滚动上限 170pt）+ `ResponseCookieRowView`（等宽 `name = value`、属性小字、未解析标「未解析」、悬停看原始 Set-Cookie）。
+- `ResponsePanelView.swift`：`headersTab` 在 `response.setCookieHeaders` 非空时于响应头表格上方显示 `ResponseCookieSection`；没有 Set-Cookie 的响应不显示（响应头表格原样）。
+- `AppWindows.swift` SettingsView + `TRequestApp.swift`：Settings 场景注入 `.environmentObject(model)`；新增「Cookie」区——`Toggle("自动管理 Cookie")`（`@AppStorage("cookieJarEnabled")`，与 AppModel 同一个键）、说明文字、「当前项目有 N 条 Cookie / 未打开项目：Cookie 只记在内存里」+「清空 Cookie（N）」按钮（0 条禁用，点击先弹确认 alert 再 `clearCookies()`）；设置窗高度 640 → 720。
+- 未做（可选，留待后续）：「管理 Cookie…」独立窗口（逐条查看 / 删除 / 清空）——本轮只做了设置里的开关 + 清空 + 响应 Set-Cookie 查看。
+
+**测试**（新增 24 项：`Tests/TRequestAppTests/CookieAppModelTests.swift` 22 项 + `Tests/TRequestCoreTests/RunnerCookieTests.swift` 2 项；基线 1439 = Core 1172 + App 267 → **1463** = Core 1174 + App 289）
+- App 纯逻辑 7 项：多条 Set-Cookie 解析 + 属性（仅主机 / Domain / 会话 / 过期 / Secure / HttpOnly / SameSite）；长值截断（完整值保留）；非法头原样显示 + 正常条目仍解析；无 Set-Cookie → 空；无 finalURL → 原样；过期属性；标题文案。
+- App AppModel 15 项：开关默认 true + 关掉不传 jar + 偏好持久；发送存 Set-Cookie / 更新 `cookieCount` / 写 `.trequest/cookies.json`；无 Set-Cookie 不建文件；第二次发送自动带 `Cookie`；手写 `Cookie` 头优先且新 cookie 照存；关掉不发 jar cookie / 不存响应 cookie / 磁盘不多出 cookie；历史重放带 jar；重开项目 jar 恢复；会话 cookie 不落盘；项目 A↔B 切换隔离（切走清空、切回恢复）；清空清内存 + 文件 + 返回条数；坏 `cookies.json` 回退空 jar 且之后可覆盖；没打开项目只在内存；SSE 两次请求（第一次无 Cookie → 响应 Set-Cookie 存 jar → 第二次带 Cookie）；Runner 共享项目 jar 并落盘。
+- Core Runner 2 项：共享 jar（第 1 项 Set-Cookie → 第 2 项带 `Cookie` 头）；不传 jar 不发 jar 里的 cookie。
+- **未测（只编译推断 / 未实机）**：设置窗「Cookie」区 / 确认 alert / 开关的观感与点击（无 GUI 环境，未启动任何 GUI）；响应头 tab 小节的实际排版、折叠与滚动高度；「自动管理 Cookie」关掉后 `URLSession` ephemeral 会话内 cookie 的旧行为（App 用 stub 只验证了「不传 jar、不存 jar」）。
+
+**验证**：分支 `bash scripts/test.sh` **1463/1463** 绿（Core 1174 + App 289）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-cookieui-dd build` BUILD SUCCEEDED（0 warning）。未启动任何 GUI。
+
 ### 新增（Postman `pm.*` 脚本兼容垫片 · Core：预置 JS 垫片 + 测试，`feat/pm-shim`）
 
 **`Sources/TRequestCore/Scripting/PmShim.swift`（新）+ `ScriptEngine.swift` 接线**：在沙箱预置 JS 里加 `pm` 与 `postman` 全局（只用 `Object.create(null)` 建对象，无原型链），所有读写都走现有 native 桥接，**不新增宿主能力**（无文件 / 进程 / 网络 / 新宿主对象）。新增内部桥接操作 3 个：`assert.record`（登记带自定义名字的断言结果；名字 200 字符、消息 / 实际 / 期望 500 字符封顶；`kind` 缺省 `AssertionKind.unknown("pmTest")`）、`response.getStatusText`（标准 reason phrase 表：200→`OK`、404→`Not Found`…未知码空串）、`response.getHeaderByteCount`（`pm.response.size().header`）。

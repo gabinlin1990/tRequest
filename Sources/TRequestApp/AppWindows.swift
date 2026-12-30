@@ -6,9 +6,15 @@ import AppUpdaterUI
 /// 设置窗口（⌘,）。只放界面层 / 本机偏好，不动项目数据。
 @MainActor
 struct SettingsView: View {
+    /// 主窗口的 AppModel（设置窗口读 `cookieCount` / 调 `clearCookies()`；由 `TRequestApp` 的 Settings 场景注入）。
+    @EnvironmentObject private var model: AppModel
     @AppStorage("requestTimeoutSeconds") private var timeoutSeconds: Double = 60
     @AppStorage("editorFontSize") private var editorFontSize: Double = 12
     @AppStorage("showLineNumbers") private var showLineNumbers: Bool = true
+    /// 「自动管理 Cookie」开关：与 `AppModel.cookieJarEnabledKey` 是同一个 UserDefaults 键（默认 true）。
+    @AppStorage("cookieJarEnabled") private var cookieJarEnabled: Bool = true
+    /// 清空 Cookie 的确认弹窗。
+    @State private var showClearCookiesConfirm = false
     /// 网络区状态（代理 / 客户端证书 / TLS 选项；密码存 Keychain）。
     @StateObject private var networkModel = NetworkSettingsModel()
     /// 更新区状态：自动检查开关读写 AppUpdater 的偏好（`tRequest.update.preferences.v1` 的
@@ -36,6 +42,7 @@ struct SettingsView: View {
                 Stepper("正文字号：\(Int(editorFontSize)) pt", value: $editorFontSize, in: 10...20, step: 1)
                 Toggle("响应体默认显示行号", isOn: $showLineNumbers)
             }
+            cookieSection
             NetworkSettingsSection(model: networkModel)
             Section("更新") {
                 Toggle(updater.autoCheckLabel, isOn: $updater.automaticallyChecksForUpdates)
@@ -56,7 +63,43 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 640)
+        .frame(width: 480, height: 720)
+        .alert("清空当前项目的全部 Cookie？", isPresented: $showClearCookiesConfirm) {
+            Button("清空", role: .destructive) { model.clearCookies() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会清掉内存和 \(cookieLocationText) 里的 \(model.cookieCount) 条 Cookie，不能撤销。")
+        }
+    }
+
+    /// Cookie 区：自动管理开关 + 当前项目 jar 的条数 + 清空按钮（带确认）。
+    private var cookieSection: some View {
+        Section("Cookie") {
+            Toggle("自动管理 Cookie", isOn: $cookieJarEnabled)
+            Text("开启后：响应的 Set-Cookie 存进当前项目的 \(cookieLocationText)（不进 Git），之后对同域名的请求自动带上 Cookie；请求里手写的 Cookie 头仍然优先。关掉后不做 Cookie 管理（回到系统会话内 cookie 的旧行为）。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Text(cookieScopeText)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("清空 Cookie（\(model.cookieCount)）") {
+                    showClearCookiesConfirm = true
+                }
+                .disabled(model.cookieCount == 0)
+            }
+        }
+    }
+
+    private var cookieLocationText: String {
+        "\(ProjectTemplates.Directory.local)/\(ProjectTemplates.cookieJarFileName)"
+    }
+
+    /// 当前 jar 的归属说明（没打开项目 → jar 只在内存里，不落盘）。
+    private var cookieScopeText: String {
+        model.projectURL == nil
+            ? "未打开项目：Cookie 只记在内存里"
+            : "当前项目有 \(model.cookieCount) 条 Cookie"
     }
 }
 

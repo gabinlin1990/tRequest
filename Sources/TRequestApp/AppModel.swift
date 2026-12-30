@@ -261,6 +261,85 @@ final class AppModel: ObservableObject {
     /// UserDefaults 非敏感项 + Keychain 密码）。每次发送开始时取一次；单测直接注入闭包，不碰真实 Keychain。
     var networkSettingsProvider: () -> NetworkSettings = { NetworkSettingsStore().load() }
 
+    // MARK: - Cookie Jar（自动管理 Cookie；项目级持久化 `.trequest/cookies.json`，不进 Git）
+
+    /// 「自动管理 Cookie」开关的 UserDefaults 键（默认 **true**）。设置窗口用 `@AppStorage` 读写同一个键。
+    static let cookieJarEnabledKey = "cookieJarEnabled"
+    /// 开关 / 偏好读写用的 UserDefaults（单测注入独立 suite，不碰真实偏好）。
+    var cookieDefaults: UserDefaults = .standard
+    /// 项目级 Cookie Jar（内存常驻；打开 / 换项目时从 `.trequest/cookies.json` 载入，写盘走 `saveCookieJar()`）。
+    /// 没打开项目时 jar 只在内存里（不落盘）。
+    let cookieJar = CookieJar()
+    /// 当前 jar 里存着的条数（界面显示用：设置里的「清空 Cookie（N）」；含会话 cookie）。
+    @Published private(set) var cookieCount: Int = 0
+    /// Cookie 写盘失败只提示一次，下次写成功复位（不反复打断）。
+    private var cookiePersistFailureAnnounced = false
+
+    /// 「自动管理 Cookie」：开了（默认）→ 发送时把项目 jar 交给 HTTP / SSE / Runner（Core 负责带 `Cookie` 头、
+    /// 存响应 `Set-Cookie`；**请求手写的 `Cookie` 头仍然优先**）；关掉 → 不传 jar，回到旧行为
+    /// （`URLSession` ephemeral 自带的会话内 cookie，不跨请求、不落盘）。
+    var cookieJarEnabled: Bool {
+        get { cookieDefaults.object(forKey: Self.cookieJarEnabledKey) as? Bool ?? true }
+        set { cookieDefaults.set(newValue, forKey: Self.cookieJarEnabledKey) }
+    }
+
+    /// 当前项目 jar 的落盘文件（`<项目>/.trequest/cookies.json`；没打开项目 → nil，jar 只在内存里）。
+    var cookieJarFileURL: URL? {
+        cookieJarFileURL(in: projectURL)
+    }
+
+    /// 给定项目目录的 jar 文件路径（nil → nil）。
+    func cookieJarFileURL(in projectRoot: URL?) -> URL? {
+        projectRoot?.appendingPathComponent(ProjectTemplates.Directory.local, isDirectory: true)
+            .appendingPathComponent(ProjectTemplates.cookieJarFileName)
+    }
+
+    /// 发送路径用：开关开了给项目 jar，关掉给 nil（nil = 不自动管 Cookie）。
+    func cookieJarForSending() -> CookieJar? {
+        cookieJarEnabled ? cookieJar : nil
+    }
+
+    /// 把 jar 写回当前项目的 `.trequest/cookies.json`，并刷新 `cookieCount`（每次发送 / SSE / Runner 收尾、清空、
+    /// 换项目前调）。没打开项目 → 不落盘（只更新计数）。写失败只在 `message` 里提示一次，不打断流程。
+    func saveCookieJar() {
+        cookieCount = cookieJar.count
+        guard let url = cookieJarFileURL else { return }
+        // 空 jar 且项目里还没有 cookies.json：不凭空建文件（没存过 cookie 的发送 / 批量运行不碰项目目录）。
+        if cookieJar.count == 0, !FileManager.default.fileExists(atPath: url.path) { return }
+        do {
+            try cookieJar.save(to: url)
+            cookiePersistFailureAnnounced = false
+        } catch {
+            if !cookiePersistFailureAnnounced {
+                cookiePersistFailureAnnounced = true
+                message = "Cookie 写入失败：\(describe(error))"
+            }
+        }
+    }
+
+    /// 换项目时载入该项目的 jar（文件不存在 / 坏文件 → 空 jar，`CookieJar.load` 已容错）。
+    private func loadCookieJar(for projectRoot: URL?) {
+        if let url = cookieJarFileURL(in: projectRoot) {
+            cookieJar.load(from: url)
+        } else {
+            cookieJar.removeAll()
+        }
+        cookieCount = cookieJar.count
+        cookiePersistFailureAnnounced = false
+    }
+
+    /// 清空当前项目的全部 Cookie（内存 jar + `.trequest/cookies.json`）；返回清掉多少条。
+    /// 破坏性小、不做撤销；设置里的按钮先弹确认再调这里。
+    @discardableResult
+    func clearCookies() -> Int {
+        let removed = cookieJar.count
+        cookieJar.removeAll()
+        saveCookieJar()
+        cookieCount = 0
+        message = removed > 0 ? "已清空 \(removed) 条 Cookie" : "Cookie 已经是空的"
+        return removed
+    }
+
     // MARK: - 凭证（用户级加密仓库 + 项目 credentials/refs.json）
 
     /// 本项目 `credentials/refs.json` 里的凭证引用（只有元数据；绝无明文）。
@@ -438,6 +517,8 @@ final class AppModel: ObservableObject {
     private func apply(store incoming: ProjectStore) {
         // 换项目前先把上一个项目还没落盘的环境变量改动写掉（写到旧 store）。
         flushEnvironmentSaves()
+        // 换项目前把旧项目的 Cookie Jar 落盘（写到旧项目的 `.trequest/cookies.json`），后面再载入新项目的。
+        saveCookieJar()
 
         // 换项目：在途请求直接作废（Q9：旧响应不写进新项目的界面）。
         abortInFlightSend()
@@ -463,6 +544,8 @@ final class AppModel: ObservableObject {
         environments = working.listEnvironments()
         warnings = working.warnings
         self.store = working
+        // Cookie Jar（`.trequest/cookies.json`，不进 Git）：换项目重新载入；缺文件 / 坏文件回退空 jar。
+        loadCookieJar(for: incoming.rootURL)
         // 请求历史（`.trequest/history/`，不进 Git）：换项目重新载入；坏文件回退空列表。
         historyStore = RequestHistoryStore(projectRootURL: incoming.rootURL)
         historyEntries = historyStore?.load() ?? []
@@ -655,6 +738,9 @@ final class AppModel: ObservableObject {
         let networkSettings = networkSettingsProvider()
         // 集合 / 分组继承信息（变量 / 默认请求头 / 默认认证）：按请求 id 在当前集合树里解析（重放历史同理；找不到就不传）。
         let inheritance = inheritance(forRequestID: request.id)
+        // 自动管理 Cookie：开关开了就把项目 jar 交给 HTTPClient（发送前补 `Cookie` 头、响应 / 重定向 Set-Cookie 存回 jar；
+        // 请求手写 `Cookie` 头仍优先，Core 保证）；关掉传 nil（旧行为：URLSession ephemeral 自带会话内 cookie）。
+        let cookieJar = cookieJarForSending()
 
         sendTask = Task { [weak self] in
             // OAuth2 / 自定义 HTTP 凭证：先把用到的令牌刷新好（single-flight），同步的准备阶段再用新 token。
@@ -753,7 +839,9 @@ final class AppModel: ObservableObject {
                             expectedBytes: expectedBytes
                         )
                     }
-                })
+                }, cookieJar: cookieJar)
+                // 发送完成后把 jar 落盘（响应 / 重定向里的 Set-Cookie 已由 Core 存进 jar，这里只负责写盘 + 刷新计数）。
+                self.saveCookieJar()
                 // 发送过程中被取消 / 切走：这次响应作废（Q1 / Q9）——不写 UI、不记历史。
                 guard self.sendGeneration == generation else { return }
                 // 阶段 2：后置脚本 + 声明式断言（读响应体前缀 / 跑 JS，离开主线程做）。
@@ -783,9 +871,12 @@ final class AppModel: ObservableObject {
                 guard self.finishSendAttempt(generation) else { return }
                 self.executionResult = nil
                 self.responseError = "请求已取消"
+                self.saveCookieJar()
             } catch {
                 let errorText = "请求失败：\(self.describe(error))"
                 guard self.finishSendAttempt(generation) else { return }
+                // 失败 / 超时前重定向中间响应的 Set-Cookie 可能已经存进 jar：照样落盘。
+                self.saveCookieJar()
                 self.executionResult = nil
                 self.responseError = errorText
                 let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
@@ -841,6 +932,8 @@ final class AppModel: ObservableObject {
         let networkSettings = networkSettingsProvider()
         // 集合 / 分组继承信息（变量 / 默认请求头 / 默认认证）：按请求 id 在当前集合树里解析（找不到就不传）。
         let inheritance = inheritance(forRequestID: request.id)
+        // 自动管理 Cookie：与普通发送同一规则（开关开了传项目 jar，响应 / 重定向的 Set-Cookie 存回 jar；手写 Cookie 头优先）。
+        let cookieJar = cookieJarForSending()
         // SSE 第一版不带请求体（原请求体留在模型里，切回 HTTP 不丢）。
         var requestForSend = request
         requestForSend.body = .none
@@ -924,7 +1017,7 @@ final class AppModel: ObservableObject {
             }
 
             let client = SSEClient(configuration: configuration, networkSettings: networkSettings)
-            let stream = client.stream(preparation, timeout: effectiveTimeout, redirectPolicy: redirectPolicy)
+            let stream = client.stream(preparation, timeout: effectiveTimeout, redirectPolicy: redirectPolicy, cookieJar: cookieJar)
             var opened: SSEConnectionInfo?
             do {
                 for try await element in stream {
@@ -945,6 +1038,8 @@ final class AppModel: ObservableObject {
                 }
                 // 服务器关闭了流：正常结束。
                 guard self.finishSSEAttempt(generation) else { return }
+                // 响应头（含重定向中间响应）里的 Set-Cookie 已由 Core 存进 jar：落盘 + 刷新计数。
+                self.saveCookieJar()
                 self.sseStream?.phase = .closed
                 self.sseStream?.endedAt = Date()
                 let count = self.sseStream?.totalEventCount ?? 0
@@ -963,10 +1058,12 @@ final class AppModel: ObservableObject {
             } catch is CancellationError {
                 // 停止 / 切走 / 换项目：状态由那一方负责；这里只在代次仍有效时兜底标成已停止。
                 guard self.finishSSEAttempt(generation) else { return }
+                self.saveCookieJar()
                 self.sseStream?.phase = .stopped
                 self.sseStream?.endedAt = Date()
             } catch {
                 guard self.finishSSEAttempt(generation) else { return }
+                self.saveCookieJar()
                 let errorText = self.describeSSEError(error)
                 self.failSSE(errorText)
                 self.recordSSEHistory(
@@ -1053,6 +1150,8 @@ final class AppModel: ObservableObject {
         isSending = false
         sseStream?.phase = .stopped
         if sseStream?.endedAt == nil { sseStream?.endedAt = Date() }
+        // 连接建立时（2xx 响应头）收到的 Set-Cookie 已存进 jar：停止后落盘。
+        saveCookieJar()
         message = "已停止 SSE 流"
     }
 

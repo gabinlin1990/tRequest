@@ -57,6 +57,8 @@ public struct ProjectStore {
     public var localStateFileURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.localStateFileName) }
     /// 本机 secret 变量文件（`.trequest/secrets.json`，已被 `.gitignore` 排除；目录 0700 / 文件 0600）。
     public var secretsFileURL: URL { localDirectoryURL.appendingPathComponent(ProjectSecretStore.fileName) }
+    /// 项目级 Cookie Jar（`.trequest/cookies.json`，已被 `.gitignore` 排除；目录 0700 / 文件 0600）。
+    public var cookieJarFileURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.cookieJarFileName) }
     /// `.trequest/secrets.json` 的读写入口（`ProjectSecrets` 结构见 `ProjectSecrets.swift`）。
     public var secretStore: ProjectSecretStore { ProjectSecretStore(fileURL: secretsFileURL) }
 

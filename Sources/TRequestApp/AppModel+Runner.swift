@@ -251,6 +251,9 @@ extension AppModel {
             credentials.credential(id: id)?.secretValue
         }
         let credentialIDs = Array(Set(runnerRequests.flatMap { CredentialReferenceScanner.credentialIDs(in: $0.request) }))
+        // 自动管理 Cookie：整个批量运行共用同一个项目 jar（并发安全；前一项响应存的 cookie 后一项对同域名请求自动带上，
+        // 与 Postman Runner 一致）；开关关掉传 nil（旧行为）。手写 `Cookie` 头仍优先（Core 保证）。
+        let cookieJar = cookieJarForSending()
         // 每请求的集合 / 分组继承信息（变量 / 默认请求头 / 默认认证）：从选中的集合树按请求 id 取。
         var inheritances: [UUID: RequestInheritance] = [:]
         for item in runnerRequests {
@@ -288,6 +291,7 @@ extension AppModel {
                 client: client,
                 projectDirectory: projectDirectory,
                 bodyStorageDirectory: cacheDirectory,
+                cookieJar: cookieJar,
                 progress: { progress in
                     let snapshot = RunnerProgressSnapshot(
                         done: progress.completed,
@@ -328,6 +332,8 @@ extension AppModel {
         runnerCancelRequested = false
         runnerProgress = nil
         runnerReport = report
+        // 批量运行收尾：各请求响应（含重定向中间响应）的 Set-Cookie 已由 Core 存进共享 jar → 落盘 + 刷新计数。
+        saveCookieJar()
         runnerState = report.cancelled ? .cancelled(report) : .finished(report)
         if let failed = report.items.first(where: { $0.status == .failed }) {
             runnerSelectedItemID = failed.index

@@ -29,6 +29,7 @@ struct TRequestApp: App {
 
         Settings {
             SettingsView()
+                .environmentObject(model)
         }
     }
 
