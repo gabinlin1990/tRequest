@@ -2,7 +2,7 @@ import Foundation
 
 /// 凭证编辑草稿（界面编辑缓冲，纯逻辑可测）：与 `StoredCredential` 互相转换 + 校验。
 ///
-/// 只支持 M2 第一版的内置三种类型（Basic / Bearer / API Key）；OAuth2 / 自定义 HTTP 不接受。
+/// 支持五种类型：Basic / Bearer / API Key / OAuth2（授权码 + PKCE）/ 自定义 HTTP（本机端点 + JSONPath）。
 public struct CredentialDraft: Equatable, Sendable {
     public var id: String
     public var name: String
@@ -16,6 +16,10 @@ public struct CredentialDraft: Equatable, Sendable {
     public var apiKeyName: String
     public var apiKeyLocation: CredentialAPIKeyLocation
     public var apiKeyValue: String
+    /// OAuth2：配置 + 当前令牌（编辑时保留已有令牌，避免改配置把授权丢了）。
+    public var oauth2: OAuth2StoredState
+    /// 自定义 HTTP：配置 + 上次抓取的 token 缓存。
+    public var customHTTP: CustomHTTPStoredState
     /// 还没保存过的新凭证（`updatedAt == nil`）。
     public var isNew: Bool
     public var updatedAt: Date?
@@ -32,6 +36,8 @@ public struct CredentialDraft: Equatable, Sendable {
         apiKeyName: String = CredentialDraft.defaultAPIKeyName,
         apiKeyLocation: CredentialAPIKeyLocation = .header,
         apiKeyValue: String = "",
+        oauth2: OAuth2StoredState = OAuth2StoredState(),
+        customHTTP: CustomHTTPStoredState = CustomHTTPStoredState(),
         isNew: Bool = true,
         updatedAt: Date? = nil
     ) {
@@ -44,6 +50,8 @@ public struct CredentialDraft: Equatable, Sendable {
         self.apiKeyName = apiKeyName
         self.apiKeyLocation = apiKeyLocation
         self.apiKeyValue = apiKeyValue
+        self.oauth2 = oauth2
+        self.customHTTP = customHTTP
         self.isNew = isNew
         self.updatedAt = updatedAt
     }
@@ -70,6 +78,10 @@ public struct CredentialDraft: Equatable, Sendable {
             self.token = token
         case .apiKey(let key):
             self.apiKeyValue = key
+        case .oauth2(let state):
+            self.oauth2 = state
+        case .customHTTP(let state):
+            self.customHTTP = state
         }
         if let query = StoredCredential.trimmedNonEmpty(credential.queryParamName) {
             self.apiKeyLocation = .query
@@ -111,8 +123,16 @@ public struct CredentialDraft: Equatable, Sendable {
                 return "API Key 的名称（请求头名或 query 参数名）不能为空"
             }
             return nil
-        case .oauth2, .customHTTP:
-            return "暂不支持保存 \(kind.displayName) 凭证（OAuth2 / 自定义 HTTP 留到后续版本）"
+        case .oauth2:
+            if let issue = oauth2.configuration.validationError {
+                return issue
+            }
+            return nil
+        case .customHTTP:
+            if let issue = customHTTP.configuration.validationError {
+                return issue
+            }
+            return nil
         }
     }
 
@@ -150,8 +170,22 @@ public struct CredentialDraft: Equatable, Sendable {
                 queryParamName: apiKeyLocation == .query ? keyName : nil,
                 updatedAt: now
             )
-        case .oauth2, .customHTTP:
-            return nil
+        case .oauth2:
+            return StoredCredential(
+                id: credentialID,
+                name: trimmedName,
+                kind: .oauth2,
+                secret: .oauth2(oauth2),
+                updatedAt: now
+            )
+        case .customHTTP:
+            return StoredCredential(
+                id: credentialID,
+                name: trimmedName,
+                kind: .customHTTP,
+                secret: .customHTTP(customHTTP),
+                updatedAt: now
+            )
         }
     }
 }

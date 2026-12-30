@@ -462,7 +462,7 @@ struct RequestEditorView: View {
                 }
             }
             Section {
-                Text("认证由本机凭证仓库注入：Basic → Authorization: Basic …；Bearer → Authorization: Bearer …；API Key → 自定义请求头或 query 参数。凭证真值加密存在本机（~/Library/Application Support/tRequest/vault/），项目里只记引用 ID；请求里手写了同名请求头 / 参数时以手写的为准。")
+                Text("认证由本机凭证仓库注入：Basic → Authorization: Basic …；Bearer → Authorization: Bearer …；API Key → 自定义请求头或 query 参数；OAuth2 / 自定义 HTTP → Bearer <access_token>（过期自动刷新）。凭证真值加密存在本机（~/Library/Application Support/tRequest/vault/），项目里只记引用 ID；请求里手写了同名请求头 / 参数时以手写的为准。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -482,8 +482,10 @@ struct RequestEditorView: View {
             }
             let header = (summary.headerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return "发送时自动加请求头：\(header.isEmpty ? AuthInjector.defaultAPIKeyHeaderName : header): <key>"
-        case .oauth2, .customHTTP:
-            return "这种凭证类型暂不支持自动注入"
+        case .oauth2:
+            return "发送时自动加请求头：Authorization: Bearer <access_token>（过期前用 refresh_token 自动刷新）"
+        case .customHTTP:
+            return "发送时自动加请求头：<Token 前缀> <token>（可加映射的额外请求头；过期自动重新获取）"
         }
     }
 

@@ -173,14 +173,38 @@ final class AuthInjectorTests: XCTestCase {
         XCTAssertEqual(blank.notes, [])
     }
 
-    func testUnsupportedKindOAuth2IsUnresolvedWithNote() {
-        let oauth = StoredCredential(id: "cred-oauth", name: "OAuth", kind: .oauth2, secret: .bearer(token: "t"))
+    func testOAuth2WithoutTokenIsUnresolvedWithNote() {
+        let state = OAuth2StoredState(configuration: OAuth2Configuration(
+            authorizationEndpoint: "https://auth.example.com/authorize",
+            tokenEndpoint: "https://auth.example.com/token",
+            clientID: "client-1"
+        ), token: nil)
+        let oauth = StoredCredential(id: "cred-oauth", name: "OAuth", kind: .oauth2, secret: .oauth2(state))
         let outcome = AuthInjector.inject(auth: .credentialRef("cred-oauth"), credentials: CredentialTable([oauth]))
         XCTAssertEqual(outcome.unresolvedCredentials, ["cred-oauth"])
         XCTAssertEqual(outcome.headers, [])
         XCTAssertEqual(outcome.notes.count, 1)
         XCTAssertTrue(outcome.notes[0].contains("OAuth2"))
-        XCTAssertTrue(outcome.notes[0].contains("暂不支持"))
+        XCTAssertTrue(outcome.notes[0].contains("尚未完成"))
+    }
+
+    func testOAuth2WithValidTokenInjectsBearer() {
+        let future = Date(timeIntervalSince1970: 2_000_000_000)
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let state = OAuth2StoredState(configuration: OAuth2Configuration(
+            authorizationEndpoint: "https://auth.example.com/authorize",
+            tokenEndpoint: "https://auth.example.com/token",
+            clientID: "client-1"
+        ), token: OAuth2Token(accessToken: "oauth-at", expiresAt: future))
+        let oauth = StoredCredential(id: "cred-oauth", name: "OAuth", kind: .oauth2, secret: .oauth2(state))
+        let outcome = AuthInjector.inject(auth: .credentialRef("cred-oauth"), credentials: CredentialTable([oauth]), now: now)
+        XCTAssertEqual(outcome.unresolvedCredentials, [])
+        XCTAssertEqual(outcome.headers, [HeaderField(name: "Authorization", value: "Bearer oauth-at")])
+
+        // 过期 → unresolved
+        let expired = AuthInjector.inject(auth: .credentialRef("cred-oauth"), credentials: CredentialTable([oauth]), now: future.addingTimeInterval(10))
+        XCTAssertEqual(expired.unresolvedCredentials, ["cred-oauth"])
+        XCTAssertTrue(expired.headers.isEmpty)
     }
 
     func testKindMismatchIsUnresolvedWithNote() {

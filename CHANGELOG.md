@@ -5,6 +5,41 @@
 
 ## [Unreleased]
 
+### 新增（OAuth2 授权码 + PKCE 与自定义 HTTP 凭证提供者，`feat/oauth2-custom-cred`）
+
+**OAuth2 授权码 + PKCE（`TRequestCore/Credentials/`）**
+- `OAuth2Models.swift`（新）：`OAuth2Configuration`（授权端点 / Token 端点 / Client ID / 可选 Client Secret / `redirectURI` 默认 `trequest://oauth/callback` / `scopes` / `extraAuthParams` / `extraTokenParams` / `audience` / `resource` / `clientAuthentication`：`none` / `clientSecretPost` / `clientSecretBasic`；缺字段容忍解码 + `validationError`）、`OAuth2PKCE`（`code_verifier` 43–128 URL-safe 随机，用 `SecRandomCopyBytes`，`code_challenge = BASE64URL(SHA256(verifier))`，method `S256`；含 RFC 7636 测试向量）、`OAuth2Token`（access / refresh / tokenType / expiresAt / scope / updatedAt + `isExpired(now:leeway:)` 提前 60 秒算过期）、`OAuth2StoredState` + `OAuth2Error` + `OAuth2Callback.parse`（校验 state、`error` 拒绝、缺 code）+ `OAuth2Redirect`（自定义 scheme / loopback 判定）。
+- `OAuth2Client.swift`（新）：`authorizationURL`（保留端点已有 query；严格 RFC 3986 percent-encode，空格 `%20`、`+` `%2B`；参数：`response_type=code` / `client_id` / `redirect_uri` / `scope` / `state` / `code_challenge` / `code_challenge_method=S256` / `audience` / `resource` / 额外参数）；`makeExchangeRequest` / `makeRefreshRequest`（POST `application/x-www-form-urlencoded`；`client_secret_post` 放表单、`client_secret_basic` 用 `Authorization: Basic base64(formEncode(id):formEncode(secret))`、无 secret 按公开客户端只带 `client_id`）；`exchangeCode` / `refresh`（`grant_type=authorization_code` + `code` + `redirect_uri` + `code_verifier`；刷新时响应没给新 refresh_token 沿用旧值）；响应解析 `access_token` / `token_type`（默认 Bearer）/ `expires_in`（数字或数字字符串）/ `refresh_token` / `scope`；错误响应只取 `error` / `error_description`（截 300 字符），**不带原始响应体 / token / client_secret**。HTTP 走注入的 `CredentialHTTPTransport`（`CredentialHTTPTransport.swift`，默认 ephemeral URLSession 传输，响应上限 256 KB / 1 MB）。
+- `OAuth2LoopbackServer.swift`（新）：POSIX socket 绑 `127.0.0.1` **随机端口**，只接受一次 `GET <path>?code=&state=` 回调；state 不匹配 → 400 + `.stateMismatch`、带 `error` → `.authorizationDenied`、缺 code → `.missingAuthorizationCode`；成功返回简单 HTML「登录完成，可关闭此窗口」；其他路径 404 继续等；超时 / 取消 / 关停正确结束（continuation + 单次 finish 保证只 resume 一次）。
+- `OAuth2Authorizer.swift`（App 侧，新）：`ASWebAuthenticationSession` 包装，`prefersEphemeralWebBrowserSession = true`，`callbackURLScheme` 取自 `redirectURI` 的自定义 scheme（默认 `trequest`），用户取消 → `.cancelled`。**回调方案选定**：界面授权走 **自定义 scheme**（`trequest://oauth/callback`，`ASWebAuthenticationSession` 能直接截获）；Core 另提供 loopback 服务器（`OAuth2LoopbackServer`，流程：先起服务拿随机端口 → `redirectURI = http://127.0.0.1:<port>/callback` → 授权 URL → `waitForAuthorizationCode`），可单测、供后续 / 非 ASWebAuthenticationSession 场景使用。
+- 存储：`CredentialSecret` 新增 `.oauth2(OAuth2StoredState)`（配置 + 当前令牌整体走 vault AES-256-GCM 密文载荷），`CredentialVault.supportedKind` 认 oauth2，`save` 允许保存（`kind` / `secret` 必须匹配）；`CredentialKind.oauth2` 从占位拒绝变成可保存；项目 `credentials/refs.json` 仍只有 id / name / kind（无明文、无 token）。
+- `AuthInjector`：OAuth2 注入 `Authorization: <token_type> <access_token>`（默认 Bearer）；令牌缺失 / 过期记 `unresolvedCredentials` + notes；`CredentialPlaceholder` 对 OAuth2 / 自定义 HTTP 无 token 时返回 nil（记未解析）；`presence` 不再把这两种类型判为不可注入。
+
+**自定义 HTTP 凭证提供者（`Credentials/CustomHTTPCredential.swift`，新）**
+- `CustomHTTPCredentialConfig`（endpoint / method GET·POST / headers / body（支持 `{{变量}}` 模板）/ variables / `tokenJSONPath` / `expiresAtJSONPath` / `expiresInJSONPath` / `tokenType` 默认 Bearer / `headerName` 默认 Authorization / `extraHeaderMappings`（JSONPath → 额外请求头））+ `CustomHTTPStoredState` + `CustomHTTPCachedToken`。
+- **SSRF 限制**：`LoopbackEndpointPolicy` 只允许 `http` / `https` 且 host 恰为 `127.0.0.1` / `localhost` / `[::1]`（`::1`）；拒绝 `example.com`、`127.0.0.2`、`file:`、`ftp:`、`169.254.169.254` 等；配置校验与 `CustomHTTPCredentialFetcher.makeRequest` 双重校验。
+- `CustomHTTPCredentialFetcher`：5 秒超时、响应体上限 1 MB（默认传输与 fetcher 双重检查）、只接受 2xx、错误文案不含响应体 / token；`JSONPath`（复用已有 `Scripting/JSONPath.swift`）提取 token；**过期规则**：`expiresAtJSONPath` 优先（数值 Unix 秒，`> 1e11` 视为毫秒；字符串 ISO8601 或无小数 ISO 或数字串），其次 `expiresInJSONPath`（秒数，数值或数字字符串，`expiresAt = 抓取时刻 + 秒`），都为空则不过期；额外 header 映射缺失跳过；空 / 非法值报 `invalidExpiry`。
+- 存储：`CredentialSecret` 新增 `.customHTTP(CustomHTTPStoredState)`（含模板变量里的密码等全部密文入 vault）。
+
+**令牌刷新 / 单飞 / 401 重试决策（`CredentialTokenService.swift`，新）**
+- `CredentialTokenService`（actor）：OAuth2 到期前 60 秒（`leeway`）用 `refresh_token` 提前刷新；自定义 HTTP 缓存过期 / 缺失重新抓取；成功写回 vault 密文，失败返回 nil + `lastError`（不含敏感值）。**single-flight**：同一凭证 id 并发 `ensureFresh` 共用一个 in-flight task，只发一次请求。
+- `CredentialCache`：`init(_:tokenService:)` + 异步 `refreshTokens(for:)`（发送前把用到的凭证刷新好，成功写进本次缓存，失败 / 无 token 记 `failedRefreshIDs` → 同步 `credential(id:)` 返回 nil → 注入 / 占位符记未解析）；`forceRefresh(credentialID:)` 供 401 重试用。
+- `CredentialReferenceScanner`：收集 `request.auth` + 所有 `{{cred:<id>}}`（URL / query / headers / body）凭证 id（去重保序）。`CredentialAuthRetry.refreshCandidateIDs(statusCode:alreadyRetried:request:credentialKinds:)`：只有 401、未重试过、且用到的凭证里有 OAuth2 / 自定义 HTTP 时才返回要强制刷新的 id（纯逻辑可测；**App 发送路径本轮未接 401 重试**，已接发送前自动刷新）。
+- `CredentialDraft` 支持两种新类型（配置校验、`makeCredential`、编辑保留已有 token）。
+
+**App 接线（`AppModel` / `CredentialManagerView` / `RequestEditorView` / `OAuth2Authorizer`）**
+- `AppModel`：`credentialHTTPTransport` / `oauth2AuthorizeHandler` / `credentialClock` 三个可注入点（单测不联网、不起 GUI）；`startSend` / `startSSE` 发送前 `await credentials.refreshTokens(for: CredentialReferenceScanner.credentialIDs(in:))`（single-flight 自动刷新）。新方法：`credentialTokenStatus(id:)`（解密读 token 状态摘要，不含明文）、`authorizeOAuth2Credential(id:)`（PKCE + state → 系统登录 / 注入回调 → 校验 state → 换 token → 写 vault）、`refreshOAuth2Credential(id:)`、`clearCredentialToken(id:)`、`testFetchCustomHTTPCredential(id:)`。
+- `CredentialManagerView`：类型下拉加 OAuth2 / 自定义 HTTP；OAuth2 表单（授权端点 / Token 端点 / Client ID / Client Secret（可选）/ Scopes / Redirect URI / 客户端认证 + 保存后「授权登录…」「刷新令牌」「清除令牌」+ 令牌状态行）；自定义 HTTP 表单（端点 / 方法 / 请求头 / 请求体 / 模板变量 / Token JSONPath / 过期时间 JSONPath / 有效秒数 JSONPath / Token 前缀 / 注入请求头 + 「测试获取」「刷新令牌」「清除令牌」+ 状态）；成功 / 失败提示只显示过期时间与错误，不显示 token。
+- `RequestEditorView` 认证 tab 的注入提示文案更新为支持 OAuth2 / 自定义 HTTP。认证 tab 下拉无需改（凭证列表自动包含新类型）。
+
+**测试**（本分支基于 926 基线）：926 → **975**（Core 758 → 798 = +40，App 168 → 177 = +9）。
+- 新 `Tests/TRequestCoreTests/OAuth2Tests.swift` 20 项：PKCE RFC 7636 向量 / 生成与校验 / state 随机性、授权 URL 编码（已有 query、空格、`+`、extra params、显式 redirect、拒绝非 http）、exchange 表单字段（post / basic / 公开客户端）、token 解析（默认值、expires_in 字符串、缺 access_token）、错误响应不泄漏响应体、refresh 沿用旧 refresh_token、过期 + leeway、回调解析（自定义 scheme / loopback / state 不匹配 / error / 缺 code）、redirect 辅助、配置校验、草稿校验与 makeCredential、vault 往返 + 密文无明文。
+- 新 `Tests/TRequestCoreTests/OAuth2LoopbackServerTests.swift` 5 项（真实本地 HTTP 请求）：成功回调 + HTML、state 不匹配 400、404 继续等、超时、取消。
+- 新 `Tests/TRequestCoreTests/CustomHTTPCredentialTests.swift` 14 项：loopback 白名单放行 / 拒绝、真实 `LocalHTTPTestServer` stub 的 POST 模板展开 + 嵌套 JSON 提取 + 额外头映射、过期规则（Unix 秒 / 毫秒 / ISO8601 / 数字串 / expiresIn 字符串 / 非法）、错误（状态码 / 非 JSON / 缺 token / 1 MB 上限 / 非 loopback 二次拦截）不泄漏响应体、缓存命中不重拉 / 到期重拉 / 无过期永不过期、并发 single-flight（自定义 HTTP 与 OAuth2 刷新各一）、刷新失败错误、vault 往返无明文 + Bearer 注入 + 手写优先 + 过期未解析、自定义头名 / 空 tokenType、CredentialCache 刷新成功 / 失败转未解析、OAuth2 service 刷新成功 / 无 refresh_token / 400 失败、凭证引用扫描与 401 重试决策。
+- 新 `Tests/TRequestAppTests/OAuth2CredentialAppModelTests.swift` 9 项：保存 OAuth2 进 vault + refs 无明文 + 状态摘要 + 注入、注入假回调 + 假传输走完整授权流程（校验授权 URL / PKCE verifier 与 challenge 对应 / 表单字段 / 令牌入库无明文）、state 不匹配不换 token、token 端点报错、缺凭证、刷新 + 清除令牌、无 refresh_token 刷新失败、自定义 HTTP 测试获取（过期时间提示不含明文 / 模板头 / 写入 vault / Bearer 注入）、测试获取失败提示干净。
+- 更新既有测试：`CredentialVaultTests`（未知类型改用 `futureKind`；新类型类型错配）、`CredentialDraftTests`（新类型校验与保存）、`AuthInjectorTests`（OAuth2 无 token 未解析 + 新增有 token 注入 Bearer / 过期未解析）、`CredentialCacheTests`（presence 不再把 OAuth2 / 自定义 HTTP 判为不可注入）、`CredentialAppModelTests`（类型错配文案）。
+
+**验证**：`bash scripts/test.sh` **975/975** 全绿（Core 798 + App 177）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-oauth-dd build` BUILD SUCCEEDED 0 warning。**未实机 / 不可测**：`ASWebAuthenticationSession` 真登录（系统登录窗口需要 GUI，本轮禁止启动任何 GUI / 不联网）、真实 OAuth2 服务端点、真实 loopback 浏览器回调（服务器本身用真实本地 HTTP 请求测过）、`CredentialManagerView` 新表单布局与按钮交互未点过（只编译验证）；App 发送路径未接 401 → 刷新 → 重试一次（Core 决策 + `CredentialCache.forceRefresh` 已就绪，留后续）。
 ### Collection Runner 核心（并发执行 + 统计 + JUnit/JSON 报告 + 数据驱动；`feat/runner`，仅 Core 纯逻辑）
 
 **新目录 `Sources/TRequestCore/Runner/`（4 个文件，无 UI / 无 AppKit；未改任何既有 Core 文件、未改 `Sources/TRequestApp/`）**

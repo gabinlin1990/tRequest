@@ -83,7 +83,21 @@ my-project/
 
 **基本模型**：凭证明文只在用户级 vault；项目 `credentials/refs.json` 只留引用元数据（`CredentialRef`：`id` / `name` / `kind` / `headerName` / `queryParamName`，**绝无明文**，随 Git 走）。两边用同一个字符串 ID 关联（`CredentialRef.id` = `StoredCredential.id` = `APIAuthRef.credentialRef(id)` = `{{cred:<id>}}`），所以同一个凭证跨项目共享，改一处（按 ID 查）所有引用自动生效。
 
-**覆盖范围**：M2 第一版只做内置三种——**Basic**（用户名 + 密码）、**Bearer**（token）、**API Key**（key + 注入位置：请求头或 query 参数）。OAuth2 PKCE（`ASWebAuthenticationSession`）与自定义 HTTP 提供者（`127.0.0.1` 端点 + JSONPath 取 token / 过期时间）**留到后续**：`CredentialKind` 里有 `.oauth2` / `.customHTTP` 占位，但 `CredentialVault.save` 拒绝保存，`AuthInjector` 也不会注入它们（记进未解析凭证 + 提示）。
+**覆盖范围**：五种——**Basic**（用户名 + 密码）、**Bearer**（token）、**API Key**（key + 注入位置：请求头或 query 参数）、**OAuth2**（授权码 + PKCE）、**自定义 HTTP**（`127.0.0.1` 端点 + JSONPath 取 token / 过期时间）。后两种的配置与令牌整体加密存在 vault 密文载荷里（`CredentialSecret.oauth2(OAuth2StoredState)` / `.customHTTP(CustomHTTPStoredState)`），项目 `refs.json` 仍只留 id / name / kind；`save` 校验 kind 与 secret 匹配。
+
+**OAuth2 授权码 + PKCE**（`Credentials/OAuth2Models.swift` / `OAuth2Client.swift` / `OAuth2LoopbackServer.swift` + App 侧 `OAuth2Authorizer.swift`）：
+- `OAuth2Configuration`：`authorizationEndpoint` / `tokenEndpoint` / `clientID` / 可选 `clientSecret` / `redirectURI`（默认 **自定义 scheme** `trequest://oauth/callback`）/ `scopes` / `extraAuthParams` / `extraTokenParams` / `audience` / `resource` / `clientAuthentication`（`none` / `clientSecretPost` / `clientSecretBasic`；没填 secret 一律按公开客户端）；校验要求授权 / token 端点 http(s) + Client ID + redirect URI。
+- PKCE（RFC 7636）：`code_verifier` 43–128 URL-safe 随机（`SecRandomCopyBytes`，32 字节 → 43 字符），`code_challenge = BASE64URL(SHA256(verifier))`，`code_challenge_method=S256`；`state` 同样随机 32 字节防 CSRF。
+- **redirect 二选一**：① 默认（App 界面授权）自定义 scheme —— `ASWebAuthenticationSession`（`OAuth2Authorizer`，`prefersEphemeralWebBrowserSession=true`）打开授权 URL，`callbackURLScheme` 从 `redirectURI` 解析（默认 `trequest`），系统截获 `trequest://oauth/callback?code=&state=`；② loopback —— `OAuth2LoopbackServer` 只绑 `127.0.0.1` 随机端口，**流程：先 `start()` 拿到 `redirectURI = http://127.0.0.1:<port>/callback` → 构造授权 URL（`redirectURI:` 覆盖）→ 浏览器授权 → `waitForAuthorizationCode(timeout:)` 等一次回调**；只接受 `GET <path>`，校验 state、返回「登录完成，可关闭此窗口」HTML、state 不匹配 400 并失败、其他路径 404 继续等、超时 / 取消关闭监听。
+- 换 token：POST `application/x-www-form-urlencoded`（`grant_type=authorization_code` + `code` + `redirect_uri` + `code_verifier`；`client_secret_post` 放表单 / `client_secret_basic` 用 Basic 头 / 公开客户端只带 `client_id`）；刷新 `grant_type=refresh_token`（响应没新 refresh_token 沿用旧的）。响应解析 `access_token` / `token_type`（默认 `Bearer`）/ `expires_in`（数字或数字串 → `expiresAt = now + 秒`）/ `refresh_token` / `scope`；错误只解析 `error` / `error_description`（截断 300 字），**错误文案不含 token / secret / 原始响应体**。
+- **令牌刷新**：`CredentialTokenService`（actor）到期前 60 秒内（`CredentialTokenFreshness.defaultLeeway`）用 `refresh_token` 提前刷新；无 refresh_token 且过期 / 尚未授权 → 返回 nil（`CredentialCache` 记失败 → `AuthInjector` 注入时记未解析）；刷新成功写回 vault 密文。**并发 single-flight**：同一个凭证 id 的并发刷新共用一个 in-flight task，只发一次请求；401 重试决策（`CredentialAuthRetry.refreshCandidateIDs` + `CredentialCache.forceRefresh`）已提供、App 发送路径暂未接 401 自动重试。
+
+**自定义 HTTP 凭证提供者**（`Credentials/CustomHTTPCredential.swift`）：
+- `CustomHTTPCredentialConfig`：`endpoint`、`method`（GET/POST）、`headers`、`body`、`variables`（请求头 / 请求体里的 `{{变量}}`）、`tokenJSONPath`、可选 `expiresAtJSONPath` / `expiresInJSONPath`、`tokenType`（默认 `Bearer`；空 = 裸 token）、`headerName`（默认 `Authorization`）、`extraHeaderMappings`（JSONPath → 额外请求头）。
+- **SSRF 限制**：`LoopbackEndpointPolicy` 只允许 `http` / `https` 且 host 恰为 `127.0.0.1` / `localhost` / `[::1]`（配置校验 + 构造请求双重校验），拒绝其他 host / IP / 非 http(s) scheme。
+- `CustomHTTPCredentialFetcher`：超时 5 秒、响应体上限 1 MB、只接受 2xx、JSON 解析失败 / 缺 token / 非法过期字段都有明确错误且不泄漏响应体或 token；提取 token 与过期时间：`expiresAtJSONPath` 优先（Unix 秒，`> 1e11` 视为毫秒；字符串 ISO8601 或数字串），否则 `expiresInJSONPath`（秒数，`expiresAt = now + 秒`），都为空则永不过期；映射的额外请求头随 token 缓存。
+- 缓存：`CredentialTokenService` 用缓存直到过期（提前 60 秒算过期）才重新抓取；`CredentialCache.refreshTokens(for:)` 在发送前把请求用到的凭证（`CredentialReferenceScanner`：`request.auth` + 所有 `{{cred:id}}`）刷新好 / 或标记未解析。
+- 注入：OAuth2 → `Authorization: Bearer <access_token>`；自定义 HTTP → `<headerName ?? Authorization>: <tokenType> <token>` + 额外映射头（都遵守显式手写请求头优先；token 缺失 / 过期记未解析）。
 
 **存储位置与文件格式**：`~/Library/Application Support/tRequest/vault/credentials.json`（`CredentialVault.directoryURL` 可注入，单测用临时目录）。`{ "schemaVersion": 1, "credentials": [ … ] }`，每条：
 

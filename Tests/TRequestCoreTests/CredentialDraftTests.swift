@@ -77,15 +77,32 @@ final class CredentialDraftTests: XCTestCase {
         XCTAssertNil(draft.makeCredential())
     }
 
-    func testUnsupportedKindRejected() {
-        for kind in [CredentialKind.oauth2, .customHTTP] {
-            var draft = CredentialDraft.newDraft()
-            draft.name = "不支持的"
-            draft.kind = kind
-            XCTAssertNotNil(draft.validationMessage)
-            XCTAssertTrue(draft.validationMessage?.contains("暂不支持") == true)
-            XCTAssertNil(draft.makeCredential())
-        }
+    func testOAuth2AndCustomHTTPDraftsRequireValidConfiguration() {
+        var oauthDraft = CredentialDraft.newDraft()
+        oauthDraft.name = "OAuth 登录"
+        oauthDraft.kind = .oauth2
+        XCTAssertNotNil(oauthDraft.validationMessage, "空配置校验不通过")
+        oauthDraft.oauth2.configuration = OAuth2Configuration(
+            authorizationEndpoint: "https://auth.example.com/authorize",
+            tokenEndpoint: "https://auth.example.com/token",
+            clientID: "client-1"
+        )
+        XCTAssertNil(oauthDraft.validationMessage)
+        let oauthCredential = try? XCTUnwrap(oauthDraft.makeCredential())
+        XCTAssertEqual(oauthCredential?.kind, .oauth2)
+
+        var customDraft = CredentialDraft.newDraft()
+        customDraft.name = "本地 SSO"
+        customDraft.kind = .customHTTP
+        XCTAssertNotNil(customDraft.validationMessage, "空端点校验不通过")
+        customDraft.customHTTP.configuration.endpoint = "https://example.com/token"
+        XCTAssertTrue(customDraft.validationMessage?.contains("127.0.0.1") == true, "非 loopback 端点被拒绝")
+        customDraft.customHTTP.configuration = CustomHTTPCredentialConfig(
+            endpoint: "http://127.0.0.1:8080/token",
+            tokenJSONPath: "$.data.token"
+        )
+        XCTAssertNil(customDraft.validationMessage)
+        XCTAssertEqual(customDraft.makeCredential()?.kind, .customHTTP)
     }
 
     func testDraftRoundtripsFromStoredCredential() {
