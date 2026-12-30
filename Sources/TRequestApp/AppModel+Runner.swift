@@ -251,6 +251,13 @@ extension AppModel {
             credentials.credential(id: id)?.secretValue
         }
         let credentialIDs = Array(Set(runnerRequests.flatMap { CredentialReferenceScanner.credentialIDs(in: $0.request) }))
+        // 每请求的集合 / 分组继承信息（变量 / 默认请求头 / 默认认证）：从选中的集合树按请求 id 取。
+        var inheritances: [UUID: RequestInheritance] = [:]
+        for item in runnerRequests {
+            if let inheritance = collection.inheritance(forRequestID: item.id) {
+                inheritances[item.id] = inheritance
+            }
+        }
 
         runnerGeneration &+= 1
         let generation = runnerGeneration
@@ -275,6 +282,7 @@ extension AppModel {
                 configuration: configuration,
                 dataSource: dataSource,
                 initialContext: initialContext,
+                inheritances: inheritances,
                 credentials: credentials,
                 scriptCredentialProvider: scriptCredentialProvider,
                 client: client,

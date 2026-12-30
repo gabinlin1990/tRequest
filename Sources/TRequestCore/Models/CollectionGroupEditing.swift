@@ -63,6 +63,32 @@ extension CollectionGroup {
         return nil
     }
 
+    /// 就地改写匹配的子分组（不含集合自身）的三个默认值字段：变量 / 默认请求头 / 默认认证。
+    /// nil / 空数组 / `.none` 归一成 nil（编码不写键）；返回是否命中。
+    @discardableResult
+    public mutating func updateGroupSettings(
+        id: UUID,
+        variables: [KeyValueItem]?,
+        headers: [KeyValueItem]?,
+        auth: APIAuthRef?
+    ) -> Bool {
+        for index in items.indices {
+            guard case .group(var group) = items[index] else { continue }
+            if group.id == id {
+                group.variables = (variables?.isEmpty ?? true) ? nil : variables
+                group.headers = (headers?.isEmpty ?? true) ? nil : headers
+                group.auth = (auth?.isNone ?? true) ? nil : auth
+                items[index] = .group(group)
+                return true
+            }
+            if group.updateGroupSettings(id: id, variables: variables, headers: headers, auth: auth) {
+                items[index] = .group(group)
+                return true
+            }
+        }
+        return false
+    }
+
     /// 列出所有子分组（深度优先，带名字路径），给菜单用。
     public func groupPaths() -> [GroupPath] {
         var result: [GroupPath] = []

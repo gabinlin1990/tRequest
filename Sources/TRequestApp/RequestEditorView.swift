@@ -1,12 +1,13 @@
 import SwiftUI
 import TRequestCore
 
-/// 请求编辑区的分段：参数 / 请求头 / 请求体 / 认证 / 脚本 / 断言。
+/// 请求编辑区的分段：参数 / 请求头 / 请求体 / 认证 / 变量 / 脚本 / 断言。
 enum RequestTab: String, CaseIterable, Identifiable {
     case params = "参数"
     case headers = "请求头"
     case body = "请求体"
     case auth = "认证"
+    case variables = "变量"
     case scripts = "脚本"
     case assertions = "断言"
 
@@ -18,6 +19,9 @@ struct RequestEditorView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage("editorFontSize") private var editorFontSize: Double = 12
     @State private var tab: RequestTab = .params
+    /// 超时覆盖输入框的文本（nil = 空 = 用全局超时；非法输入不写模型、内联提示）。
+    @State private var timeoutText: String = ""
+    @State private var timeoutError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,6 +46,13 @@ struct RequestEditorView: View {
         .onChange(of: model.draftURL) { _, _ in draftDidChange() }
         .onChange(of: model.draftQueryItems) { _, _ in draftDidChange() }
         .onChange(of: model.draftHeaders) { _, _ in draftDidChange() }
+        .onChange(of: model.draftVariables) { _, _ in draftDidChange() }
+        .onChange(of: model.draftTimeoutOverride) { _, _ in
+            syncTimeoutField()
+            draftDidChange()
+        }
+        .onChange(of: model.draftRedirectPolicyOverride) { _, _ in draftDidChange() }
+        .onChange(of: model.draftID) { _, _ in syncTimeoutField() }
         .onChange(of: model.draftBodyKind) { _, _ in draftDidChange() }
         .onChange(of: model.draftBodyText) { _, _ in draftDidChange() }
         .onChange(of: model.draftTextContentType) { _, _ in draftDidChange() }
@@ -52,6 +63,7 @@ struct RequestEditorView: View {
         .onChange(of: model.draftPreRequestScript) { _, _ in draftDidChange() }
         .onChange(of: model.draftPostResponseScript) { _, _ in draftDidChange() }
         .onChange(of: model.draftAssertions) { _, _ in draftDidChange() }
+        .onAppear { syncTimeoutField() }
     }
 
     /// 草稿字段改动：触发自动保存（0.6s 防抖）与变量提示重算（0.3s 防抖）。
@@ -137,6 +149,9 @@ struct RequestEditorView: View {
             return "请求体"
         case .auth:
             return "认证"
+        case .variables:
+            let count = model.draftVariables.filter(\.isUsable).count
+            return count > 0 ? "变量 \(count)" : "变量"
         case .scripts:
             let count = ScriptEditorSupport.nonEmptyScriptCount(
                 pre: model.draftPreRequestScript,
@@ -238,6 +253,8 @@ struct RequestEditorView: View {
             bodyEditor
         case .auth:
             authEditor
+        case .variables:
+            variablesEditor
         case .scripts:
             ScriptEditorTab()
         case .assertions:
@@ -409,31 +426,162 @@ struct RequestEditorView: View {
         model.draftBodyText = minified
     }
 
-    /// 认证 tab 的选项：本项目 `credentials/refs.json` 里的凭证，加上当前草稿引用但已不在列表里的 id（凭证已删除）。
+    // MARK: - 变量 tab：请求级变量 + 请求级覆盖（超时 / 重定向）
+
+    private var variablesEditor: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            requestOverridesBar
+            Hairline()
+            KeyValueEditor(
+                items: $model.draftVariables,
+                keyTitle: "变量",
+                keyPlaceholder: "变量名",
+                valuePlaceholder: "值",
+                supportsSecret: true
+            )
+            Text("请求级变量优先级最高（覆盖 context / 集合 / 分组 / 环境变量）。勾选「私密」的值只存本机 .trequest/secrets.json，不进 Git（项目文件里该条目值为空）。请求头与认证默认继承所在集合和分组，可在侧栏集合 / 分组右键的「设置…」里配置。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+        }
+    }
+
+    private var requestOverridesBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("请求级覆盖")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Text("超时（秒）")
+                    .font(.caption)
+                    .frame(width: 70, alignment: .leading)
+                TextField("跟随全局", text: timeoutBinding)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(width: 90)
+                    .help(">0 的秒数优先于设置里的全局超时；留空 = 使用全局超时")
+                if let timeoutError {
+                    Text(timeoutError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 10) {
+                Text("重定向")
+                    .font(.caption)
+                    .frame(width: 70, alignment: .leading)
+                Picker("重定向策略", selection: redirectPolicyBinding) {
+                    Text("跟随全局").tag("")
+                    Text("跟随").tag(RedirectPolicyOverride.follow.rawValue)
+                    Text("不跟随").tag(RedirectPolicyOverride.none.rawValue)
+                }
+                .labelsHidden()
+                .frame(width: 150)
+                .help("跟随全局 = 用默认策略（跟随）；不跟随 = 3xx 原样返回，不自动跳转")
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var redirectPolicyBinding: Binding<String> {
+        Binding(
+            get: { model.draftRedirectPolicyOverride?.rawValue ?? "" },
+            set: { raw in
+                model.draftRedirectPolicyOverride = raw.isEmpty ? nil : RedirectPolicyOverride(rawValue: raw)
+            }
+        )
+    }
+
+    private var timeoutBinding: Binding<String> {
+        Binding(
+            get: { timeoutText },
+            set: { newValue in
+                timeoutText = newValue
+                let trimmed = newValue.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty {
+                    timeoutError = nil
+                    if model.draftTimeoutOverride != nil { model.draftTimeoutOverride = nil }
+                    return
+                }
+                if let value = Self.parseTimeoutText(trimmed) {
+                    timeoutError = nil
+                    if model.draftTimeoutOverride != value { model.draftTimeoutOverride = value }
+                } else {
+                    timeoutError = "请输入大于 0 的秒数（留空 = 使用全局超时）"
+                }
+            }
+        )
+    }
+
+    /// 输入框文本 → 有效的超时秒数（>0 且有限）；非法 / 空返回 nil。
+    static func parseTimeoutText(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    /// 超时秒数 → 输入框文本（整数不带 .0）。
+    static func timeoutText(for value: Double?) -> String {
+        guard let value else { return "" }
+        if value == value.rounded(), abs(value) < 1_000_000_000 {
+            return String(Int(value))
+        }
+        return String(value)
+    }
+
+    /// 从模型同步超时输入框（载入请求 / 撤销 / 切换选中后调；输入过程中不打断用户）。
+    private func syncTimeoutField() {
+        let parsed = Self.parseTimeoutText(timeoutText)
+        if parsed != model.draftTimeoutOverride {
+            timeoutText = Self.timeoutText(for: model.draftTimeoutOverride)
+        }
+        timeoutError = nil
+    }
+
     private var authCredentialOptions: [AuthCredentialOption] {
-        var options: [AuthCredentialOption] = []
-        for ref in model.credentialRefs {
-            let summary = model.credentialSummary(id: ref.id)
-            let available = summary != nil
-            let name = summary?.name ?? ref.name
-            let displayName = name.isEmpty ? ref.id : name
-            let kindName = (summary?.kind ?? ref.kind).displayName
-            options.append(AuthCredentialOption(
-                id: ref.id,
-                title: available ? "\(displayName) · \(kindName)" : "\(displayName)（凭证已删除）"
-            ))
+        model.authCredentialOptions(including: model.draftAuth.credentialID)
+    }
+
+    /// 请求自身没有认证时，显示继承自集合 / 分组的认证（一行小字）。
+    @ViewBuilder
+    private var inheritedAuthRow: some View {
+        if model.draftAuth.isNone {
+            if let inherited = model.inheritedAuthSummary(for: model.draftID) {
+                Label(
+                    "继承自\(inherited.isGroup ? "分组" : "集合")「\(inherited.sourceName)」：当前生效 \(inheritedAuthDescription(inherited.auth))",
+                    systemImage: "arrow.down.right.circle"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else {
+                Text("没有继承到认证：当前集合 / 分组未设置默认认证。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
-        if let id = model.draftAuth.credentialID, !id.isEmpty,
-           !options.contains(where: { $0.id == id }) {
-            let name = model.credentialSummary(id: id)?.name ?? id
-            options.append(AuthCredentialOption(id: id, title: "\(name)（凭证已删除）"))
+    }
+
+    private func inheritedAuthDescription(_ auth: APIAuthRef) -> String {
+        guard let id = auth.credentialID, !id.isEmpty else { return "无" }
+        if let summary = model.credentialSummary(id: id) {
+            let name = summary.name.isEmpty ? id : summary.name
+            return "\(summary.kind.displayName) 凭证「\(name)」"
         }
-        return options
+        let refName = model.credentialRef(id: id)?.name ?? id
+        return "凭证「\(refName)」（已删除）"
     }
 
     private var authEditor: some View {
         Form {
             Section("认证") {
+                if model.draftAuth.isNone {
+                    inheritedAuthRow
+                }
                 Picker("使用凭证", selection: authSelectionBinding) {
                     Text("不使用认证").tag("")
                     ForEach(authCredentialOptions) { option in
@@ -503,12 +651,6 @@ struct RequestEditorView: View {
             }
         )
     }
-}
-
-/// 认证 tab 下拉里的一项（引用 id + 显示标题）。
-private struct AuthCredentialOption: Identifiable, Hashable {
-    let id: String
-    let title: String
 }
 
 /// 请求体 JSON 编辑器的校验状态（小工具条上的那行提示）。

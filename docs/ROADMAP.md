@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `c358438` + `feat/runner-ui` 合并后 · 单测：`scripts/test.sh` 1310 项全绿（Core 1083 + App 227）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `b8984e2` + `feat/vars-ui` 合并后 · 单测：`scripts/test.sh` 1369 项全绿（Core 1121 + App 248）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -21,7 +21,7 @@
 
 ### 0.1 发布门槛 checklist（全勾才发 0.1.0）
 
-- [ ] `bash scripts/test.sh` 全绿（按 CHANGELOG 记录 1310；发版前实跑一次）
+- [ ] `bash scripts/test.sh` 全绿（按 CHANGELOG 记录 1369；发版前实跑一次）
 - [ ] §6 真机验收 checklist 全过（含 SSE 行；开发环境无 GUI，必须补）
 - [ ] 沙盒版实机验证：Keychain 主密钥弹授权 / vault 容器路径 / `TREQUEST_PROJECT_PATH` / 文件书签 / 沙盒下 `--self-test`
 - [ ] GUI 基准补齐（`docs/bench/`：锁屏态无窗口部分已测，窗口 / 交互部分待解锁后测）
@@ -33,13 +33,13 @@
 | 项 | 状态 | 优先级 | 来源 |
 |---|---|---|---|
 | **批量 Runner UI + 报告导出**：运行面板 / 表格视图 + 阈值配色 / JUnit + JSON 导出 / 进度与取消已落地（Core `f0f49cf` + App 窗口 `feat/runner-ui`，菜单「运行 → 运行集合…」⇧⌘R / 集合右键）；仍缺配置持久化（草稿只在会话内存） | ✅ / ⬜ | P0（0.2 主线） | PRD §6 · 架构§5 |
-| **多级变量 / secret / 继承的 App 编辑 UI**：集合 / 分组 / 请求级变量编辑、secret 打码显示、继承预览（Core 已在 main `5f6d36b`，App 未接） | ⬜ | P0（0.2 主线） | PRD §8 · 架构§9 |
+| **多级变量 / secret / 继承的 App 编辑 UI**：集合 / 分组 / 请求级变量编辑、secret 打码显示（SecureField + 私密列）、继承预览（认证 tab 继承来源小字 / 发送与 Runner / SSE 都带 inheritance）、环境 / 集合 / 分组 / 请求级 secret 存本机 `.trequest/secrets.json` 并回填（`feat/vars-ui` 已落地） | ✅ | P0（0.2 主线） | PRD §8 · 架构§9 |
 | **GraphQL Core + UI**：query / mutation 编辑 + variables + operationName、响应 `data` / `errors` 分区（Core 分支 `feat/graphql-core` 进行中，schema 内省可后置） | 🚧 | P0（0.2 主线） | PRD §1.1 · 架构§7 |
 | **SSE 收尾**：自动重连（`retry` / `Last-Event-ID`）、后置脚本 / 断言求值、事件搜索 / 过滤 / 另存、响应头 tab（第一版已在 main `ef5ede0`） | ⬜ | P1 | PRD §1 · 架构§13 |
 | **OpenAPI 导入 / 导出 UI 完整化**：覆盖策略、大文件进度、往返提示（Core + App 已在 main `6528f01`） | ⬜ | P1 | PRD §2 · 架构§7 |
 | **Postman 导入完整化 + `pm.*` 垫片**：`pm.environment` / `pm.variables` / `pm.test` 映射到脚本沙箱桥接（导入已在 main `6528f01`） | ⬜ | P1（垫片 P2） | PRD §8 · 竞品调研 |
 | **OAuth2 + 自定义 HTTP 凭证**：已进 main `eb57b2c`，随 0.2 发版；补 401 后自动刷新重试（`CredentialAuthRetry` 已写未接） | ✅ / ⬜ | P1 | PRD §4 · 架构§2 |
-| **网络设置**：已在 main `43e9eb7`，随 0.2 发版；补请求级超时 / 重定向编辑 UI、SOCKS 用户名密码认证 | ✅ / ⬜ | P1（SOCKS P2） | PRD §1 · 架构§4 |
+| **网络设置**：已在 main `43e9eb7`，随 0.2 发版；请求级超时 / 重定向编辑 UI 已落地（请求编辑区「变量」tab 的请求级覆盖，`feat/vars-ui`）；仍缺 SOCKS 用户名密码认证 | ✅ / ⬜ | P1（SOCKS P2） | PRD §1 · 架构§4 |
 | 代码生成：只读预览面板 / 另存为文件（四语言生成已在 main `6528f01`） | ⬜ | P2 | PRD §8 · 竞品调研 |
 | 响应大小上限（安全审计 L5，可配置） | ⬜ | P1 | 审计 |
 | 记住上次打开的项目（重启后要重新选） | ⬜ | P1 | 早期记录 |
@@ -77,7 +77,7 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 35,950 行（`Sources/` 110 个 Swift 文件），1310 个 XCTest（Core 1083 + App 227）。
+代码约 37,000 行（`Sources/` 114 个 Swift 文件），1369 个 XCTest（Core 1121 + App 248）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
@@ -104,6 +104,7 @@
 | OAuth2 + 自定义 HTTP 凭证（**归 0.2**） | `OAuth2PKCE` / `OAuth2Client` / `OAuth2LoopbackServer` / `OAuth2Authorizer`（`ASWebAuthenticationSession`）；`CustomHTTPCredentialFetcher`（只允许 loopback 端点、5 秒超时、1 MB 上限）；`CredentialTokenService`（到期前 60 秒刷新 + single-flight）；凭证窗新增 OAuth2 / 自定义 HTTP 表单与「授权登录 / 刷新 / 清除 / 测试获取」；`CredentialAuthRetry` 401 重试纯逻辑（发送路径尚未接） | `eb57b2c` + `6577ef7` |
 | 多级变量 + secret + 继承（**Core 归 0.2**） | `VariableScope`（请求级 > context > 集合 > 分组（由内向外）> 环境）；`RequestInheritance`（集合 / 分组头与认证继承，请求自身覆盖）；`ProjectSecrets`（`.trequest/secrets.json` 0600，secret 变量真值不进项目 JSON）；`RequestExecution` / `RequestPreparer` 接 `inheritance:`；App 编辑 UI 待接 | `5f6d36b` + `12edc49` |
 | M5 Runner App 接线（批量运行窗口 / 结果表格 / 报告导出，**归 0.2**） | `RunnerView.swift`（独立窗口：配置区 集合 / 环境 / 并发 1–32 / 首错即停 / CSV·JSON 数据源、请求勾选清单 + 全选 / 全不选、运行进度与取消、统计条 + 阈值配色 `Table` + 行详情、清空结果、导出 JUnit XML / JSON）、`AppModel+Runner.swift`（`runnerState` idle / running / finished / cancelled / failed + `runnerProgress` / `runnerReport` / 配置草稿 / 数据源；`Task.detached` 跑 `Runner.execute`、可取消、运行中禁止重复启动；报告只存会话内存、不写项目文件）、`RunnerSupport.swift`（纯逻辑）；入口「运行 → 运行集合…」⇧⌘R 与侧栏集合右键「运行集合…」 | `feat/runner-ui`（见 CHANGELOG） |
+| 变量 / secret / 继承 App 接线 + 请求级覆盖 UI（**归 0.2**） | 发送路径（startSend / startSSE / 历史重放 / Runner / 变量诊断）接 `RequestInheritance`；环境变量表 + 变量 tab（请求级变量含私密）+ 集合 / 分组设置窗口（变量 / 默认请求头 / 默认认证，可撤销 + `ProjectStore` 自动拆 secret）编辑 UI；请求级超时 / 重定向覆盖控件（请求编辑区「变量」tab）；认证 tab 继承来源小字 | `feat/vars-ui`（见 CHANGELOG） |
 | 网络设置（**归 0.2**） | `NetworkSettings` / `NetworkProxyDictionary` / `NetworkChallengeHandler`（手动 HTTP 代理 / SOCKS、p12 客户端证书、`allowInsecureTLS` + 证书指纹白名单、预置 `Proxy-Authorization`）；`NetworkSettingsStore`（非敏感进 UserDefaults、密码进 Keychain）；请求级 `timeoutOverride` / `redirectPolicyOverride`；设置窗「网络」区；`HTTPClient` + `SSEClient` 共用 | `43e9eb7` + `99a76a2` |
 
 > 版本归属：上表从「SSE」到「网络设置」这批（含 OpenAPI / Postman / 代码生成 / Runner Core / OAuth2 / 变量继承 / 网络设置）已在 `main`，但**按 §0 归到 0.2.0 发版**；0.1 只按 §0.1 清单验收。

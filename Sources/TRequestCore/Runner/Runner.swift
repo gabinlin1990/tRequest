@@ -43,6 +43,8 @@ public enum Runner {
     ///   - configuration: 并发、超时、是否跑脚本 / 断言、阈值等。
     ///   - dataSource: 数据源（nil = 单次迭代）；给了就按行迭代。
     ///   - initialContext: 初始运行时上下文（每次迭代的每项都是它的独立副本）。
+    ///   - inheritances: 每请求的集合 / 分组继承信息（`request.id → collection.inheritance(forRequestID:)`）；
+    ///     传给 `RequestExecution.prepare(..., inheritance:)`，不传的请求保持旧行为（不继承）。
     ///   - credentials: 凭证来源（每项包一层 `CredentialCache`，同一项内同 id 只解一次）。
     ///   - scriptCredentialProvider: 脚本 `credential(id)` 回调。
     ///   - client: HTTP 客户端（响应落盘目录、重定向策略等由它决定）。
@@ -55,6 +57,7 @@ public enum Runner {
         configuration: RunnerConfiguration = RunnerConfiguration(),
         dataSource: RunnerDataSource? = nil,
         initialContext: [String: String] = [:],
+        inheritances: [UUID: RequestInheritance] = [:],
         credentials: CredentialProviding? = nil,
         scriptCredentialProvider: (@Sendable (String) -> String?)? = nil,
         client: HTTPClient = HTTPClient(),
@@ -97,6 +100,7 @@ public enum Runner {
                             environment: environment,
                             config: config,
                             initialContext: initialContext,
+                            inheritances: inheritances,
                             credentials: credentials,
                             scriptCredentialProvider: scriptCredentialProvider,
                             client: client,
@@ -144,6 +148,7 @@ public enum Runner {
         environment: APIEnvironment?,
         config: RunnerConfiguration,
         initialContext: [String: String],
+        inheritances: [UUID: RequestInheritance],
         credentials: CredentialProviding?,
         scriptCredentialProvider: (@Sendable (String) -> String?)?,
         client: HTTPClient,
@@ -197,6 +202,7 @@ public enum Runner {
                         environment: environment,
                         configuration: config,
                         initialContext: initialContext,
+                        inheritance: inheritances[request.id],
                         credentials: credentials,
                         scriptCredentialProvider: scriptCredentialProvider,
                         client: client,
@@ -219,6 +225,7 @@ public enum Runner {
         environment: APIEnvironment?,
         configuration: RunnerConfiguration,
         initialContext: [String: String],
+        inheritance: RequestInheritance? = nil,
         credentials: CredentialProviding?,
         scriptCredentialProvider: (@Sendable (String) -> String?)?,
         client: HTTPClient,
@@ -256,6 +263,7 @@ public enum Runner {
                 workingRequest,
                 environment: environment,
                 context: context,
+                inheritance: inheritance,
                 credentials: CredentialCache.wrapping(credentials),
                 scriptCredentialProvider: scriptCredentialProvider,
                 limits: configuration.scriptLimits,
