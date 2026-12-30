@@ -2,10 +2,15 @@ import SwiftUI
 import AppKit
 import TRequestCore
 
-/// 进程入口：先拦截 `--self-test`（无窗口、不激活 App），否则走正常 SwiftUI App。
+/// 进程入口：先拦截命令行子命令（`run` / `--version` / `--help`）与 `--self-test`
+/// （无窗口、不激活 App、不建 NSApplication），否则走正常 SwiftUI App。
 @main
 enum TRequestLauncher {
     static func main() {
+        // 命令行：`trequest run …` / `trequest --version` / `--help`（见 CLIEntry.swift）。
+        if let code = CLIEntry.runIfRequested(arguments: CommandLine.arguments) {
+            exit(code)
+        }
         if let code = SelfTestEntry.runIfRequested(arguments: CommandLine.arguments) {
             exit(code)
         }
