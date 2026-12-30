@@ -253,8 +253,14 @@ public enum RequestPreparer {
     /// 没显式写 `Content-Type` 时补 `application/json`（显式头保留）；`variables` 解析后非法 JSON 抛
     /// `GraphQLPreparationError`。`request.graphQL` 的优先级高于 `requestMode`（`.sse`）与 `body`，App 界面应互斥。
     ///
+    /// WebSocket 模式（`request.requestMode == .websocket`）：URL 额外允许 `ws` / `wss`（`http` / `https` 照样接受，
+    /// 由 `WebSocketClient` 映射成 `ws` / `wss` 再握手）；**请求体一律忽略**（不编码 `request.body` / `graphQL`、
+    /// 不补 `Content-Type`、`externalFilePaths` 为空），方法归一成 `GET`（握手固定 GET）；变量 / 请求头 / 认证注入 /
+    /// 继承 / 请求头校验与 HTTP 流程完全一致（全部进握手请求）。
+    ///
     /// 安全检查（安全审计 M1 / L2 / M3）：
-    /// - URL 只允许 `http` / `https` 协议，其它（`file` / `ftp` / `gopher` / `data` …）抛 `HTTPClientError.unsupportedScheme`；
+    /// - URL 只允许 `http` / `https` 协议（WebSocket 模式另加 `ws` / `wss`），其它（`file` / `ftp` / `gopher` / `data` …）
+    ///   抛 `HTTPClientError.unsupportedScheme`（WebSocket 模式抛 `WebSocketPreparationError.unsupportedScheme`）；
     /// - 解析后的每个请求头（手写头、环境变量 / 脚本 env / `{{cred}}` 展开出来的、认证注入的、编码器补的 Content-Type）
     ///   统一过 `HTTPHeaderValidation`：非法的**跳过**并记进 `RequestPreparation.warnings`，不发送；
     ///   值为历史脱敏占位符（`••••`）的敏感头 / 敏感 query 参数同样跳过并记 warning（重放不带旧凭据也不发占位符）；
@@ -275,9 +281,16 @@ public enum RequestPreparer {
         guard var components = URLComponents(string: rawURLString) else {
             throw HTTPClientError.invalidURL(rawURLString)
         }
-        // L2：URL 协议白名单（只允许 http / https；以后要加 ws / wss 改 `HTTPURLPolicy.allowedSchemes` 一处）。
-        guard HTTPURLPolicy.isAllowedScheme(components.scheme) else {
-            throw HTTPClientError.unsupportedScheme(components.scheme ?? "")
+        // L2：URL 协议白名单。普通 / SSE 模式只允许 http / https；WebSocket 模式额外允许 ws / wss
+        // （http / https 照样接受，`WebSocketClient` 握手前映射成 ws / wss）。
+        if request.requestMode == .websocket {
+            guard HTTPURLPolicy.isAllowedScheme(components.scheme, mode: .websocket) else {
+                throw WebSocketPreparationError.unsupportedScheme(components.scheme ?? "")
+            }
+        } else {
+            guard HTTPURLPolicy.isAllowedScheme(components.scheme) else {
+                throw HTTPClientError.unsupportedScheme(components.scheme ?? "")
+            }
         }
 
         var warnings: [String] = []
@@ -350,10 +363,14 @@ public enum RequestPreparer {
         // 小请求体留在内存；大请求体 / 含文件的 multipart / 大 base64 流式写到临时文件。
         // GraphQL 优先：`request.graphQL != nil` 时走 GraphQL over HTTP 的 JSON body（忽略 `request.body`），
         // query / variables / operationName 同样经 resolver 插值；variables 非法 JSON 直接抛 `GraphQLPreparationError`。
+        // WebSocket 模式：忽略请求体（不发 HTTP body；`request.body` / `graphQL` 都不编码、不补 Content-Type、
+        // 不参与诊断），模型里的 body 原样保留，切回 HTTP / GraphQL 还在。
         var bodyData: Data?
         var bodyFile: RequestBodyFile?
         let bodyDirectory = bodyStorageDirectory ?? RequestBodyFile.defaultDirectory()
-        if let graphQL = request.graphQL {
+        if request.requestMode == .websocket {
+            // 不编码请求体。
+        } else if let graphQL = request.graphQL {
             let built = try GraphQLRequestPreparer.makeBody(graphQL, resolver: resolver)
             bodyData = built.body
             if !hasExplicitContentType {
@@ -391,14 +408,18 @@ public enum RequestPreparer {
             unresolvedCredentials.append(id)
         }
 
-        let externalFilePaths = collectExternalFileReferences(
-            request.body,
-            resolver: resolver,
-            projectDirectory: projectDirectory
-        )
+        // WebSocket 模式忽略请求体：不列 multipart 外部文件（根本没发 body）。
+        let externalFilePaths = request.requestMode == .websocket
+            ? []
+            : collectExternalFileReferences(
+                request.body,
+                resolver: resolver,
+                projectDirectory: projectDirectory
+            )
 
         return RequestPreparation(
-            method: request.method,
+            // WebSocket 握手固定 GET（请求上原来的方法不影响握手；不改模型里的 method）。
+            method: request.requestMode == .websocket ? .get : request.method,
             url: url,
             headers: headers,
             body: bodyData,
@@ -498,7 +519,9 @@ public enum RequestPreparer {
             _ = resolver.resolve(item.key)
             _ = resolver.resolve(item.value)
         }
-        if let graphQL = request.graphQL {
+        if request.requestMode == .websocket {
+            // WebSocket 模式忽略请求体（prepare 不编码 body / graphQL）：诊断也不扫 body，与 prepare 一致。
+        } else if let graphQL = request.graphQL {
             // GraphQL 模式扫描 query / variables / operationName（与 prepare 的解析范围一致）；忽略 request.body。
             _ = resolver.resolve(graphQL.query)
             _ = resolver.resolve(graphQL.variables)

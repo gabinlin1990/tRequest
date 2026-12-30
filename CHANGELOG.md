@@ -5,6 +5,43 @@
 
 ## [Unreleased]
 
+### 新增（0.3 协议：WebSocket Core 第一版 —— 模型 / 请求准备 / 客户端 / 本地 WS 测试服务器，`feat/websocket-core`）
+
+**模型 + 请求准备（Core 小改）**
+- `RequestMode` 增加 `.websocket`（rawValue `"websocket"`、`displayName` "WebSocket"；缺字段 / 未知值仍回退 `.http`；`.http` 不写 `requestMode` 键、`.websocket` 写 `"requestMode": "websocket"`；`.sse` 旧行为不变）。
+- `HTTPURLPolicy`：新增 `webSocketSchemes = ["ws", "wss"]`、`allowedSchemes(for:)`、`isAllowedScheme(_:mode:)`；原有 `allowedSchemes` / `isAllowedScheme(_:)` / `isAllowed(_:)` / `allowedSchemesText` 仍只认 `http` / `https`（`HTTPClient` 未改：`ws://` URL 不会被 HTTP 层发出去，`HTTPClient.send` 仍是 `unsupportedScheme`）。
+- `RequestPreparer.prepare`：`requestMode == .websocket` 时——允许 `ws` / `wss`（`http` / `https` 照样接受，由 `WebSocketClient` 映射成 `ws` / `wss`），其它协议抛新类型 `WebSocketPreparationError.unsupportedScheme`（文案「WebSocket 模式只允许 ws / wss（http / https 会按 ws / wss 处理）」）；**忽略请求体**（`request.body` / `graphQL` 都不编码、不补 `Content-Type`、`externalFilePaths` 为空，模型里的 body 原样保留）；`method` 归一成 `GET`（握手固定 GET，不改模型里的 method）；变量 / 请求头 / 凭证注入 / 继承 / 头校验与 HTTP 流程完全一致（全部进握手请求）。非 websocket 模式（`.http` / `.sse`）仍只允许 `http` / `https`，`ws` / `wss` 抛 `HTTPClientError.unsupportedScheme`（文案不变）。
+- `RequestPreparer.diagnose`：websocket 模式不扫 body / graphQL（只扫 URL / query / 请求头 / 认证引用），与 `prepare` 的解析范围一致。
+- `Runner`：`requestMode == .websocket` 与 SSE 一样记 `skipped`（`Runner.webSocketSkipReason = "WebSocket 请求暂不支持批量运行"`，不占网络）。
+- `NetworkSettings.preemptiveProxyAuthorizationHeader(for:)`：明文 `ws://` 与 `http://` 同理（手动 HTTP 代理 + 有用户名时预置 `Proxy-Authorization`）；`wss://` 仍返回 nil（走 CONNECT 挑战）。
+- App 最小改动（1 个 `case`，编译必需）：`AppModel.dispatchSend` 的 `switch request.requestMode` 补 `.websocket` → 暂走 `startSend`（App 接线前 `HTTPClient` 会以不支持协议报错，不崩、不卡）。**未做 WebSocket UI**。
+
+**`Sources/TRequestCore/WebSocket/`（新）**
+- `WebSocketModels.swift`：
+  - `WebSocketPreparationError.unsupportedScheme(String)`；`WebSocketPayloadKind`（text / binary）；
+  - `WebSocketClientError`：`outgoingMessageTooLarge(kind:byteCount:limit:)`（发送超限，未发送）/ `pingTimeout(seconds:)` / `closed`；
+  - `WebSocketLimits`：默认 `maxIncomingMessageBytes = 1 MB`（1,048,576）、`maxOutgoingTextBytes = 256 KB`（262,144）、`maxOutgoingBinaryBytes = 256 KB`、`binaryPreviewBytes = 64`、`queuedEventLimit = 256`；
+  - `WebSocketCloseInfo(code:reason:wasClean:)`；`WebSocketFailure(kind:message:statusCode:)`（`kind`：`handshakeStatus(Int)` / `timeout` / `messageTooLarge` / `transport`；`isTimeout`）；
+  - `WebSocketEvent`：`.connected(protocolName: String?)` / `.text(String)` / `.binary(byteCount: Int, preview: Data)` / `.pong` / `.closed(WebSocketCloseInfo)` / `.failed(WebSocketFailure)`。
+- `WebSocketClient.swift`：`WebSocketClient(configuration:limits:networkSettings:pingTimeout:)` + `connect(preparation:timeout:cookieJar:) throws -> WebSocketSession`（基于 `URLSessionWebSocketTask`：握手固定 GET / 无 body；`ws` / `wss` 原样、`http` → `ws` / `https` → `wss`；手动代理预置 `Proxy-Authorization`；Cookie Jar 补 `Cookie` 头（手写优先）、关掉 URLSession 自己 cookie、101 响应的 `Set-Cookie` 回存 jar；TLS / 客户端证书 / 代理认证走 `NetworkChallengeHandler`）。
+- `WebSocketSession`：`events: AsyncStream<WebSocketEvent>`（`.bufferingNewest(queuedEventLimit)`）、`send(text:)` / `send(binary:)`（超 256 KB 抛 `outgoingMessageTooLarge` 不发送）、`ping(timeout:)`（成功追加 `.pong`，超时抛 `pingTimeout`）、`close(code:reason:)`（`.closed(code, reason, wasClean: true)` 收尾）、`cancel()`（立即断连、流直接结束、不追加 `.closed` / `.failed`）、`droppedMessageCount` / `deliveredMessageCount` / `bufferOverflowDropCount` / `handshakeStatusCode` / `handshakeHeaders` / `negotiatedProtocolName` / `isConnected`。
+- **实现细节（实测 macOS 27 / Foundation）**：
+  - 连接 / 关闭码用 `URLSessionWebSocketDelegate`：`didOpenWithProtocol` → `.connected(protocolName:)`（`webSocketTask.response` 拿 101 状态与头，`Set-Cookie` 存 jar）；`didCloseWith:reason:` → 关闭码 / 原因（`task.closeCode` 只在缺 didClose 时兜底）；`didCompleteWithError` 定终态。
+  - 握手失败（401 等）：error 是 `NSURLErrorDomain -1011`（带 `_NSURLErrorWebSocketHandshakeFailureReasonKey`，**没有**状态码）→ 状态码从 `task.response`（`HTTPURLResponse`）读；产出 `.failed(.handshakeStatus(status), message 含状态码)`。403 / 500 同。
+  - 连接超时：自有定时器（`connect(timeout:)`）→ `.failed(.timeout, "连接超时（X 秒内未完成 WebSocket 握手）")`；`URLRequest.timeoutInterval` 放大到 ≥ 3600 只做兜底（免得 URLSession 自己的超时文案抢先、也免得长连接被默认 60 秒空闲超时掐断）。
+  - **1 MB 入站上限**：Foundation `URLSessionWebSocketTask` 自己拒绝 > 1 MB 的消息（`NSPOSIXErrorDomain 40 "Message too long"`）并断开连接 → Core 记 `droppedMessageCount += 1` 并产 `.failed(.messageTooLarge)`；把 `limits.maxIncomingMessageBytes` 调小（如 1 KB）时 Foundation 照常交付、Core 丢弃并计数、**连接不断**。
+  - 客户端 `close(code:reason:)`（`task.cancel(with:reason:)`）：本地 didClose 给到 code / reason、流以 `.closed(wasClean: true)` 收尾，但**服务器只收到 TCP FIN、收不到 close 帧**（Foundation 行为；测试断言服务器 `receivedCloses` 为空、`isClientDisconnected` 为 true）。
+  - 取消：`AsyncStream.onTermination`（消费方 break / Task 取消 / 流释放）同样立刻 `task.cancel()`；`WebSocketSession` 释放（deinit）也会关连接。**会话对象要一直持有到连接结束**（丢掉引用会立刻断开）。
+  - 事件顺序：`.connected` 一定在第一条 `.text` / `.binary` 之前（接收循环等 opened 再投递消息）；`.closed` / `.failed` 永远最后一条、之后流结束（接收循环拿到 terminal 结论后统一收尾，最多兜底等 2 秒）。
+- **内存**：消息不缓存于 Core（逐条 yield）；事件流 `bufferingNewest(queuedEventLimit)` 上限 256 条，消费者太慢挤掉最旧并计 `bufferOverflowDropCount`；二进制只留前 64 字节预览 + 总长，不整块留存。App 侧仍需自己限最近 N 条时间线（下轮 UI）。
+
+**测试**（新增 44 项：`Tests/TRequestCoreTests/WebSocketTests.swift`；新 `Tests/TRequestCoreTests/WebSocketTestServer.swift`（原始 socket 本地 WS 服务器：Upgrade 握手 + `Sec-WebSocket-Accept` SHA1、解析客户端 masked frames（text / binary / ping / pong / close）、可脚本化 101 附加头 / 401·403·500 拒绝 / 静默 / autoPong / 发文本 / 发二进制 / 发 ping / 发 close / 直接断 TCP）；`NetworkSettingsTests` 补 ws / wss 预取断言；`RequestModeTests` 未知值样例 `"websocket"` → `"grpc"`）
+- 模型 / 准备 12 项：RequestMode 编解码与显示名 / `.websocket` 往返编码 / 旧 JSON 无键仍 `.http` + `"websocket"` 解码 + 未知值回退 / ws&wss 允许 + 强制 GET + 忽略 body / http(s) 映射 ws&wss / 环境变量给 scheme / 非 websocket 模式仍拒 ws&wss / websocket 模式拒 file&ftp&data / 忽略 body & graphQL 且 diagnose 不扫 / 忽略 multipart 外部文件 / 变量 + 头 + 凭证 + 继承 + 非法头跳过 / diagnose 只扫 URL & 头。
+- 客户端 32 项：连接成功（`.connected`、101、握手 GET + 头）/ 子协议协商（`protocolName` / `negotiatedProtocolName`）/ http URL 映射握手 / 不支持的 scheme 抛错 / URL 映射 helper / 多条文本按序 / `.connected` 先于消息 / 二进制大小 + 16 字节预览 / 发文本服务器收到（含 300 字节长文本）/ 发二进制 / 256 KB 恰好可发 / 超 256 KB 文本&二进制抛错不发送 / ping→pong + 服务器收到 ping / ping 超时 / 服务端 close 1001 + reason → `.closed(wasClean)` / 客户端 close → `.closed(1000, "done")` + 服务器见 EOF / `cancel()` → 流结束无终态事件 + socket 断 + 再发送抛 `.closed` / 服务器直接断 TCP → `.failed(.transport)` / 握手 401 + 403 + 500 → `.failed(.handshakeStatus)` / 连接被拒 / 连接超时文案 / Core 上限（1 KB）丢弃文本 & 二进制并计数且连接不断 / Foundation 1 MB 上限 text & binary → `.failed(.messageTooLarge)` + 计丢弃 / 正好 1 MB 接收成功 / 事件流缓冲上限 + 溢出计数 / 认证头 + 自定义头 + Cookie 进握手 + 101 Set-Cookie 回存 jar / 手写 Cookie 优先 / Runner 跳过 WebSocket。
+- **验证**：分支 `bash scripts/test.sh` **1539/1539** 绿（Core 1250 + App 289；基线 1495 = Core 1206 + App 289 → +44）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-ws-dd build` **BUILD SUCCEEDED**（0 warning）。未启动任何 GUI。
+- **ATS 实测**：xctest 进程（无 Info.plist ATS 配置）连 `ws://127.0.0.1:<port>` 正常握手（探针 + 44 项测试都通）；App 的 `Config/Info.plist` 本来就有 `NSAllowsArbitraryLoads = true`，ws / wss 不需要额外加 `NSAllowsLocalNetworking`。未改 Info.plist。
+- **App 待接线（下一轮 UI）**：`draftRequestMode` / `RequestEditorView` 分段加 WebSocket（隐藏请求体 tab + 模式说明）；请求区 WS 状态机（连接 / 断开 / 连接中 / 已关闭 / 失败）、消息时间线（收发方向、时间、大小；限最近 N 条 + 二进制缩略预览 / 另存）、发送框（文本 / 二进制 / ping）、`startWebSocket` 复用发送编排（CredentialCache / `RequestExecution.prepare` / 历史记录）、`dispatchSend` 的 `.websocket` 分支从临时 `startSend` 换成 `startWebSocket`、`connect(...cookieJar:)` 接 Cookie Jar（Runner 已跳过）。
+
 ### 新增（0.3：Git 集成 Core · status/diff/commit/pull/push/branch/冲突检测，`feat/git-core`）
 
 **新目录 `Sources/TRequestCore/Git/`（纯逻辑，未改 `Sources/TRequestApp/**`、`HTTPClient` / `Cookies` / `Scripting`）**

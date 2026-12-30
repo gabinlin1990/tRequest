@@ -685,6 +685,10 @@ final class AppModel: ObservableObject {
             startSend(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
         case .sse:
             startSSE(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
+        case .websocket:
+            // WebSocket Core 已落地（TRequestCore/WebSocket/），App 接线在下一轮；先走普通发送路径
+            //（HTTPClient 会以不支持的协议报错，不崩、不卡）。
+            startSend(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
         }
     }
 

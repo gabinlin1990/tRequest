@@ -59,7 +59,7 @@ final class RequestModeTests: XCTestCase {
 
     func testUnknownOrMalformedRequestModeFallsBackToHTTP() throws {
         let unknown = """
-        { "name": "未知模式", "method": "GET", "url": "https://example.com", "requestMode": "websocket" }
+        { "name": "未知模式", "method": "GET", "url": "https://example.com", "requestMode": "grpc" }
         """
         XCTAssertEqual(try JSONCoding.decode(APIRequest.self, from: Data(unknown.utf8)).requestMode, .http)
 
