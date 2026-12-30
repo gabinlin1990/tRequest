@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-30（Asia/Shanghai）· 基线：`main`（安全加固 + 质量修复批次 + SSE 请求合入后）· 单测：`scripts/test.sh` 856 项全绿（Core 688 + App 168）
+> 更新：2026-12-30（Asia/Shanghai）· 基线：`main`（安全加固 + 质量修复批次 + SSE 请求 + 代码生成 / Postman 导入合入后）· 单测：`scripts/test.sh` 1070 项全绿（Core 902 + App 168）
 > 用途：一眼看清「做了什么 / 还差什么 / 下一步做什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ 用户。
@@ -9,7 +9,7 @@
 
 ## 1. 已完成（截至 2026-12-30）
 
-代码约 21,800 行（`Sources/` 76 个 Swift 文件），856 个 XCTest（Core 688 + App 168）。
+代码约 25,350 行（`Sources/` 87 个 Swift 文件），1070 个 XCTest（Core 902 + App 168）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
@@ -29,7 +29,9 @@
 | M2 第一版 凭证 | Keychain 主密钥 + AES-256-GCM vault（AAD 绑定凭证 id、0600/0700、原子写）；Basic / Bearer / API Key 注入（显式头优先）；`{{cred:id}}`；凭证管理窗（⇧⌘K）+ 认证 tab 下拉 | `94af314` |
 | M3 第一版 脚本 / 断言内核 | `ScriptEngine`（JavaScriptCore 沙箱：request / response / env / context / assert / console / credential，超时 / 日志 / 响应体前缀上限）、`AssertionEngine`（声明式断言 + 脚本断言共用求值）、`JSONPath`（纯 Core，未接 UI） | `0629606` |
 | M3 接线 脚本 / 断言 UI | 发送流程编排 `RequestExecution`（前置 → 变量解析 → 发送 → 声明式断言 + 后置；context > 环境变量；前置出错中止发送）；`APIRequest` 脚本 / 断言字段 + `ProjectLocalState.contextVariables`（`.trequest/state.json`）；请求编辑区「脚本」「断言」tab，响应区「测试」tab（断言结果 / 脚本错误 / 日志 / 状态行摘要），环境菜单「清空变量上下文」 | `468e926` |
+| M4 OpenAPI Core（导入 / 导出） | `TRequestCore/OpenAPI/`：自写 YAML 子集解析器 `MiniYAML`、`OpenAPIImporter`（3.0 / 3.1 + Swagger 2.0 尽力而为；按 tags 分组、`{id}`→`{{id}}`、`$ref` 环 / 深度保护、`x-` 扩展汇总 warning、security 只提示不写凭证）、`OpenAPIExporter`（3.0.3 子集、敏感头 / 值不导出、可回读往返）；**未接 App** | `feat/openapi` |
 | M1 SSE 请求（第一版） | `APIRequest.requestMode`（`.http` / `.sse`，`.http` 不写键、旧 JSON 字节不变）；`TRequestCore/SSE/`：`SSEParser`（WHATWG 增量解析，CRLF/CR/LF、跨 chunk UTF-8、1 MB 事件 / 256 KB 行上限）、`SSEEventBuffer`（界面留最近 500 条 / 2 MB）、`SSEClient`（`URLSessionDataDelegate` 流式，`AsyncThrowingStream`，非 2xx 读 4 KB 错误体、取消断开、空闲超时、不落盘）；`AppModel` `sseStream` 状态机（连接中 / 在线 / 已结束 / 出错 / 已停止、停止 / 清空、切走取消、历史记一条无预览、重放走 SSE）；`RequestEditorView` HTTP / SSE 分段 + 隐藏请求体 tab；`ResponsePanelView` 换成 `SSEStreamView`（事件列表 / 详情 / 停止 / 清空）；工具条与菜单「连接 / 停止」（⌘↩ / ⌘.） | `feat/sse`（见 CHANGELOG） |
+| M5 Runner 核心（仅 Core 纯逻辑） | `TRequestCore/Runner/`：`Runner.execute`（`TaskGroup` + 共享游标 worker 限并发，默认 4 上限 32；每项走 `RequestExecution.prepare` → `HTTPClient.send` → `RequestExecution.complete`；SSE 跳过；响应体不入结果、临时文件随项释放；每项独立 context 快照不共享；数据驱动 CSV/JSON N×M；取消 / stopOnFirstFailure / 进度回调）、`RunnerStats`（nearest-rank p70/p95、状态码分布、成功率、错误分类、最慢榜）、`RunnerThresholds` 阈值配色、`JUnitReportExporter` + `RunnerJSONExporter`（往返） | `feat/runner`（见 CHANGELOG） |
 
 ---
 
@@ -66,7 +68,7 @@
 | WebSocket（M7）：连接管理、收发文本/二进制帧、消息时间线 | P2 | PRD §1.1 · 架构§7 |
 | gRPC（M7）：`.proto` / 服务端反射一元调用，状态码 + metadata；**需先评估零依赖下自研 HTTP/2 帧的成本** | P2 | PRD §1.1 · 架构§4/§7 |
 
-### 3.3 脚本与断言（差异化重点）——四项已在 M3 落地（见 §1；批量断言套件 / Runner 仍待做）
+### 3.3 脚本与断言（差异化重点）——四项已在 M3 落地（见 §1；Runner 引擎已落地 Core，批量断言套件 / Runner UI 仍待做）
 
 | 项 | 优先级 | 来源 |
 |---|---|---|
@@ -91,17 +93,17 @@
 | 项 | 优先级 | 来源 |
 |---|---|---|
 | 代码生成：cURL 已有（`CurlGenerator`），补 Swift / Python / JavaScript 片段（只读展示 + 复制） | P1 | PRD §8 · 竞品调研 |
-| OpenAPI 3.0 / 3.1 导入：按 `tags` 初始分组、可拖拽重排、非标准字段跳过并给警告 | P1 | PRD §2 · 架构§7（M4） |
-| OpenAPI 导出（项目内集合 → 规范子集） | P2 | PRD §2（M4） |
+| ✅ OpenAPI 3.0 / 3.1 导入 Core（`OpenAPIImporter` + `MiniYAML`，按 tags 初始分组、非标准字段跳过并给警告）；App 导入窗口 / 菜单接线待做 | P1 | PRD §2 · 架构§7（M4） |
+| ✅ OpenAPI 导出 Core（`OpenAPIExporter`，3.0.3 子集，可被自家导入器回读）；App 导出入口待做 | P2 | PRD §2（M4） |
 
 ### 3.6 批量与报告（付费增值项）
 
 | 项 | 优先级 | 来源 |
 |---|---|---|
-| 批量并发运行器（`TaskGroup` + 信号量，默认并发 4，只做集成测试不做压测） | P1 | PRD §6 · 架构§5（M5） |
-| 统计：总数 / 成功数 / 成功率 / 状态码分布 / 平均 / p70 / p95 | P1 | PRD §6 |
-| 内置表格报告 + 阈值配色（超时标红）；原始大响应不嵌报告 | P1 | PRD §6 |
-| Runner 数据驱动（CSV / JSON 数据集）+ JUnit XML 报告导出 | P2 | PRD §8（增值） |
+| ~~批量并发运行器~~ ✅ 核心已落地（`TRequestCore/Runner/Runner.swift`，`feat/runner`）；仍有 UI 接线（运行面板 / 配置持久化） | P1 | PRD §6 · 架构§5（M5） |
+| ~~统计：总数 / 成功数 / 成功率 / 状态码分布 / 平均 / p70 / p95~~ ✅ 已落地（`RunnerStats`） | P1 | PRD §6 |
+| ~~表格报告 + 阈值配色~~ 模型已落地（`RunnerThresholds` / `RunnerCellSeverity` / `RunnerItemResult` 不嵌响应体）；表格视图 UI 待做 | P1 | PRD §6 |
+| ~~Runner 数据驱动（CSV / JSON 数据集）+ JUnit XML 报告导出~~ ✅ Core 已落地（`RunnerDataSource` / `JUnitReportExporter` / `RunnerJSONExporter`） | P2 | PRD §8（增值） |
 | license 校验 / 付费边界 | P2 | PRD §4（发版前再切，现阶段不写 paywall） |
 
 ### 3.7 Git
