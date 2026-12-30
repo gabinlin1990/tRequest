@@ -52,7 +52,7 @@
 |---|---|---|---|
 | **WebSocket**：连接管理、收发文本 / 二进制帧、消息时间线。Core 第一版 `feat/websocket-core` 已落地（`RequestMode.websocket` + `RequestPreparer` 接线 + `TRequestCore/WebSocket/`：`WebSocketClient` / `WebSocketSession`，事件流 / 收发文本 & 二进制 / ping / close / 1 MB 入站上限 / 256 KB 发送上限，44 项测试，见 §1 表）；仍缺 App UI（请求区 WS 模式、消息时间线、发送框、连接 / 断开） | 🚧 Core ✅ / UI ⬜ | P2 | PRD §1.1 · 架构§4/§7 |
 | **gRPC**：先评估零依赖下自研 HTTP/2 帧的成本；一元调用 + 状态码 + metadata；必要时先做 HTTP/2 协商验证 | ⬜ | P2 | PRD §1.1 · 架构§4 |
-| **Git 面板**：status / diff / add / commit / pull / push / 切分支；冲突只列文件，不自动合并 | ⬜ | P1 | PRD §3 · 架构§6 |
+| **Git 面板**：status / diff / add / commit / pull / push / 切分支；冲突只列文件，不自动合并 | ✅ | P1 | PRD §3 · 架构§6 |
 | **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 | ⬜ | P1 | 用户 · PRD §6 |
 | **i18n**：zh-Hans + en 文案抽取、key 一致性测试、语言设置（跟随系统 / 手动） | ⬜ | P1 | 用户 · HIG |
 | **Cookie Jar + 响应 Cookie 查看**：Core `feat/cookie-jar` + App 接线 `feat/cookie-ui` 已落地（项目级 `.trequest/cookies.json`、自动管理 Cookie 开关（默认开）、设置里清空（带确认）、响应头 tab 顶部「Set-Cookie（N 条）」小节、HTTP / SSE / Runner / 历史重放都带 jar；见 §1）。仍缺「管理 Cookie…」窗口（逐条查看 / 删除） | ✅ / ⬜ | P2 | 竞品调研 |
@@ -187,8 +187,8 @@
 
 | 项 | 优先级 | 来源 |
 |---|---|---|
-| 项目内 Git 操作入口：status / diff / add / commit / pull / push / 切换分支；**冲突只提示列文件，不自动合并** | P1 | PRD §3 · 架构§6（M6） |
-| `TRequestCore` 里目前只有 `ProjectStore` 的 `git init`，还没有 `Git/` 模块 | — | 现状 |
+| ~~项目内 Git 操作入口：status / diff / add / commit / pull / push / 切换分支；**冲突只提示列文件，不自动合并**~~ ✅ 已落地（Core `feat/git-core` + App 接线 `feat/git-ui`：菜单「文件 → Git…」⇧⌘G / 侧栏底部 Git 条，独立窗口 `GitPanelView.swift`：顶栏分支 + ↑/↓ + 拉取 ▾（仅快进 / 合并并拉取）/ 获取 / 推送（无上游走 -u）/ 刷新、冲突橙色提示条 + 中止合并、变更列表（U/S/M/? 徽标，行内暂存 / 取消暂存 / 全部暂存）、逐文件 diff（等宽语义色，512 KB 截断）、提交区 + 最近提交、分支切换 / 新建分支） | P1 | PRD §3 · 架构§6（M6） |
+| Git 面板仍缺：合并后的 `git merge --continue`、冲突文件的「标记为已解决（暂存）」按钮、hunk 级暂存、逐文件 A/M/D 细分（`GitStatus` 只有路径列表无 XY 码，已暂存统一显示 `S`）、真机 UI 实测 | P2 | 0.3 接线遗留 |
 
 ### 3.8 凭证
 

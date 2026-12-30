@@ -92,6 +92,14 @@ struct TRequestApp: App {
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil)
 
+            Divider()
+
+            Button("Git…") {
+                GitWindow.show(model: model)
+            }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil)
+
             Button(model.selectedCount > 1 ? "制作 \(model.selectedCount) 项副本" : "制作副本") {
                 model.duplicateRequests(ids: model.selectedRequestIDs)
             }

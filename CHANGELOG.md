@@ -5,6 +5,37 @@
 
 ## [Unreleased]
 
+### 新增（0.3 接线：Git 面板 App 接线 —— 状态 / diff / 暂存 / 提交 / 分支 / 拉取推送 / 冲突提示，`feat/git-ui`）
+
+**Core（小改）**
+- `GitClient.diff(staged:maxBytes:paths:)` 新增可选 `paths: [String]? = nil`：非 nil 时只算这些仓库内相对路径（`--literal-pathspecs` + `--` 分隔，复用 `GitArgumentValidator.validatePaths`，空数组 / `..` 路径直接 `invalidArgument` 不调 git）；`nil` 时与旧行为完全一致。单测 +1（`GitClientTests.testDiffLimitedToPaths`：按路径过滤工作区 / 暂存区 diff + 空路径 / 越界路径被拒）。
+
+**App（`Sources/TRequestApp/`）**
+- 新 `GitSupport.swift`（纯逻辑 + 服务抽象）：
+  - `GitServicing` 协议（`isRepository` / `status` / `branches(includeRemote:)` / `checkoutBranch(name:create:)` / `diff(staged:maxBytes:paths:)` / `stage(paths:)` / `stageAll` / `unstage(paths:)` / `unstageAll` / `commit(message:)` / `recentCommits(limit:)` / `fetch` / `pull(strategy:)` / `abortMerge` / `push(setUpstream:)` / `remotes`），`extension GitClient: GitServicing {}` 直接满足（默认实现 = `GitClient(repositoryURL:)`）；单测注入 `FakeGitService`，不跑真 git。
+  - `GitState`（`idle` / `loading` / `loaded(GitStatus, branches:commits)` / `failed(message)`；`nil` = 没打开项目或不是 Git 仓库）、`GitDiffState`（`none` / `hint` / `loading` / `loaded(path, staged, text)` / `failed`，`matches(path:staged:)`）。
+  - `GitChangeSection`（冲突 U / 已暂存 S / 修改 M / 未跟踪 ?；`canStage` / `canUnstage` / `isStaged`）、`GitChangeRow`、`GitChangeList.rows(from:)`（冲突 → 已暂存 → 修改 → 未跟踪，区内按路径排序；同一路径可同时出现在已暂存和修改两区）、`hasStageableChanges`。注：`GitStatus` 只有四个路径列表、没有逐文件 XY 码，已暂存统一显示 `S`（不细分 A/M/D）。
+  - `GitBranchSupport.checkoutName(for:)`（本地分支原样；远端跟踪分支 `origin/feature/x` → `feature/x`，交给 `git switch` DWIM 建本地跟踪分支）。
+  - `GitErrorText.message(for:)`：`GitError` 15 个 case 的中文提示（见下）；`fileList` 最多列 4 个文件 + 「等 N 个」。
+  - `GitDiffSupport.lines(from:)` / `kind(of:)`（`+` 增 / `-` 删 / `@@` 区块头 / 文件头 / `\` meta / 上下文）、`GitTimeFormat.relative(_:now:)`（刚刚 / N 分钟前 / N 小时前 / N 天前 / 超过 30 天给 yyyy-MM-dd）、`aheadBehind(ahead:behind:hasUpstream:)`（`↑2 ↓1` / `↑3` / `↓4` / 已同步 / 无上游空串）。
+- 新 `AppModel+Git.swift` + `AppModel.swift` 的 Git 状态节：
+  - 注入：`gitServiceFactory: (URL) -> (any GitServicing)?`（默认 `GitClient(repositoryURL:)`；单测换 fake）；`apply(store:)` 里 `resetGitForProjectChange()` → 绑定新项目服务 → `refreshGitStatus()`；`gitGeneration` 换项目 +1，迟到的旧项目结果丢弃；没有项目时 `gitService == nil`，**绝不调 git**。
+  - 刷新：`refreshGitStatus()`（`Task` + `performGitRefresh()`；`Task.detached` 跑 `status` / `branches(includeRemote: true)` / `recentCommits(limit: 8)`，不卡主线程）；**无轮询、无定时器**：项目打开 / 换项目、显式保存 `⌘S`（`persistDraft(announce: true)`，自动保存不刷）、面板打开、每次操作完成后各刷一次。探测到 `notARepository` → `gitEnabled = false` 且 `gitState = nil`（面板显示「当前项目不是 Git 仓库」）；其它错误（如 `gitNotFound`）→ `gitState = .failed(中文提示)`。
+  - 操作（全部 async、后台线程调服务、成功后刷新；同时写 `gitOperationNote`（面板内提示条）与全局 `message`）：`gitStage(paths:)` / `gitStageAll()` / `gitUnstage(paths:)` / `gitUnstageAll()` / `gitCommit(message:)`（trim 后为空前端拦下「提交信息不能为空」不调 git；成功后清空 `gitCommitMessage` + 「已提交 <短 hash>」）/ `gitFetch()` / `gitPush(setUpstream:)` / `gitPushFromPanel()`（无上游自动 `setUpstream: true` → `git push --set-upstream`）/ `gitCheckoutBranch(name:)` / `gitCreateBranch(name:)`（`create: true`）/ `gitSwitch(to:)`（远端分支去远端前缀）。
+  - 拉取 / 冲突：`gitPull(strategy:)` 默认 `.ffOnly`；`fastForwardNotPossible` → `gitPullMergeHint = true`（面板显示「无法快进拉取…可改用合并并拉取」提示条 + 「合并并拉取」按钮）且不清已有状态；`.merge` 冲突 → `GitError.conflict` 映射成「合并冲突（N 个文件）：…未自动解决」，刷新后 `status.conflicted` 列在面板「冲突」区 + 顶部橙色冲突提示条，**不自动解决、不自动 abort**；`gitAbortMerge()` 成功 → 「已中止合并，工作区已恢复」+ 刷新。
+  - diff：`gitSelectedChange`（didSet → `scheduleGitDiffLoad()`）→ 未跟踪给 `.hint` 不调 git；其它 `gitDiff = .loading` → `Task.detached` 调 `diff(staged: row.staged, maxBytes: 512 KB, paths: [path])` → `.loaded` / `.failed`，`gitDiffGeneration` 丢弃迟到结果；暂存后原选中行不在原分区 → 选中与 diff 一起清空（`reconcileGitSelection`）。
+- 新 `GitPanelView.swift`：
+  - `GitWindow`（独立 `NSWindow`，`identifier "tRequest.git"`，1040×680，`AuxiliaryWindowHost` 关窗即释放）；入口：菜单「文件 → Git…」⇧⌘G（`TRequestApp.swift`），侧栏底部 `SidebarGitBar`（分支 + 改动数 / 冲突数 / 干净，点开面板；`SidebarView` `safeAreaInset(.bottom)`，没有项目 / 非仓库时隐藏）。
+  - 顶栏：分支名（detached → 「（detached HEAD）」）+ `↑/↓` + `→ upstream` + 刷新 / 拉取 ▾（仅快进、合并并拉取；无上游禁用）/ 获取 / 推送（无上游显示「推送并设上游」）；`gitBusy` 时进度条 + 按钮禁用。
+  - 冲突提示条（橙）：「存在合并冲突（N 个文件）：文件列表；已保留冲突标记、未自动解决…」+「中止合并」；ffOnly 提示条（橙）：「合并并拉取」+「忽略」。
+  - 左列（滚动）：变更区（按分区折叠标题 + 每行徽标 U/S/M/? + 路径 + 行内「暂存 / 取消暂存」+ 右键菜单 + 全部暂存）→ 提交区（`TextEditor` 多行提交信息 72pt + 「已暂存 N 个文件」+「提交已暂存」，无信息 / 无暂存 / busy 禁用）→ 分支区（当前打勾、远端带「远端」标签，选中后「切换」；「新建分支…」小 sheet 输名字 → `gitCreateBranch`）→ 最近提交（短 hash + subject + 作者 · 相对时间，悬停看完整信息）。
+  - 右列 diff：选中行路径 + 徽标 + 「暂存区 ↔ HEAD / 工作区 ↔ 暂存区」；`ScrollView([.horizontal, .vertical])` 等宽文本（`GitDiffText.attributed`：加行绿 / 减行红 / 区块头青 / 文件头加粗次要色），空 diff 给「没有差异」占位，超 512 KB 由 Core 截断并附提示行。
+  - 空 / 错误状态：「没有打开项目」/「不是 Git 仓库」（带「重新检查」）/ 读取失败（中文提示 + 「重试」）/ 首次加载进度。
+- 菜单 / 帮助：`TRequestApp.swift` 文件菜单 +「Git…」⇧⌘G（无项目禁用）；`HelpView` 快捷键表 + 「Git 面板… ⇧⌘G」，帮助窗高 452 → 474。
+- **错误 → 中文提示**（`GitErrorText.message`）：`authFailed`「需要 Git 凭据 / 账号：tRequest 不会弹交互输入，请先在终端配置 SSH key 或 credential helper…」；`identityMissing`「未配置 git user.name / user.email…」；`noRemote`「仓库没有配置远端…git remote add origin…」；`noUpstream`「分支 X 没有上游分支：首次推送请用「推送并设上游」（git push -u）」；`conflict(files)`「合并冲突（N 个文件）：…已保留冲突标记、未自动解决…或点「中止合并」」；`notARepository`「当前项目不是 Git 仓库」；`gitNotFound`「找不到 git…xcode-select --install」；`fastForwardNotPossible`「无法快进拉取…可改用「合并并拉取」」；`nothingToCommit` / `branchNotFound` / `detachedHEAD` / `noMergeInProgress` / `timeout` / `commandFailed(摘要)` / `invalidArgument` 各有专属文案，未知错误回落「Git 操作失败：…」。
+- **测试**：新 `Tests/TRequestAppTests/GitAppModelTests.swift` **32 项**（`FakeGitService` 注入，不跑真 git）：无项目不调 git（1）、探测 / 非仓库 / git 不可用（3）、暂存 / 全部暂存 / 取消暂存 / 取消全部（2）、提交空信息拦截 / 成功清空 + 刷新 / 缺身份 / 无改动（4）、仅快进失败提示合并 / 合并冲突不自动解决 / 中止合并恢复 / 无合并报错（4）、推送无上游 `-u` / 有上游普通推送 / noUpstream + authFailed 文案 / fetch 成功与无远端（4）、切换分支成功与失败保留数据 / 新建分支 / 远端分支去前缀（3）、选中 diff 加载 + 暂存 / 工作区切换 / 未跟踪提示 / diff 失败 / 暂存后清选中（4）、换项目清状态 + 新服务 / 保存后刷新（2）、错误文案覆盖 15 个 case + 文件列表截断（2）、变更列表排序徽标 / diff 行分类 / 相对时间与 ahead-behind / diff 状态匹配（3）。
+- **验证**：分支 `feat/git-ui` `bash scripts/test.sh` **1577/1577** 绿（Core 1256 = 1255 + 1；App 321 = 289 + 32）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-gitui-dd build` **BUILD SUCCEEDED**（0 warning）；合 main（`e045eff`，WebSocket Core，CHANGELOG 冲突取并集：Git 面板节在前 + WebSocket 节在后）后全量 **1621/1621** 绿（Core 1300 = 1299 + 1；App 321 = 289 + 32）。未启动任何 GUI：面板 / sheet / 菜单 / 侧栏 Git 条 / diff 着色 / 冲突条的实际渲染与交互只编译推断，未实机点过。
+
 ### 新增（0.3 协议：WebSocket Core 第一版 —— 模型 / 请求准备 / 客户端 / 本地 WS 测试服务器，`feat/websocket-core`）
 
 **模型 + 请求准备（Core 小改）**

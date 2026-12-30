@@ -169,6 +169,7 @@ struct HelpView: View {
         ("导入 OpenAPI…", "⇧⌘O"),
         ("导入 Postman…", "⇧⌘P"),
         ("导出 OpenAPI…", "⇧⌘E"),
+        ("Git 面板…", "⇧⌘G"),
         ("复制为 cURL", "⇧⌘C"),
         ("复制为代码（cURL / Swift / Python / JS）", "编辑器按钮 ▾ / 编辑菜单"),
         ("运行集合…", "⇧⌘R"),
@@ -204,6 +205,6 @@ struct HelpView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
-        .frame(width: 440, height: 452, alignment: .topLeading)
+        .frame(width: 440, height: 474, alignment: .topLeading)
     }
 }

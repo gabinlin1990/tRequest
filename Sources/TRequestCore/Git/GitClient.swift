@@ -145,7 +145,13 @@ public struct GitClient: Sendable {
     ///
     /// 输出超过 `maxBytes` 字节时只保留前 `maxBytes` 字节并追加截断提示行。
     /// 关掉外部 diff 驱动与 textconv（`--no-ext-diff --no-textconv`），不执行仓库配置里的外部命令。
-    public func diff(staged: Bool = false, maxBytes: Int = GitClient.defaultDiffMaxBytes) throws -> String {
+    /// `paths` 非 nil 时只算这些仓库内相对路径（`--literal-pathspecs` + `--` 分隔，按字面路径处理）；
+    /// `nil` 时与旧行为一致（整个工作区 / 整个暂存区）。
+    public func diff(
+        staged: Bool = false,
+        maxBytes: Int = GitClient.defaultDiffMaxBytes,
+        paths: [String]? = nil
+    ) throws -> String {
         guard maxBytes > 0 else {
             throw GitError.invalidArgument("maxBytes 必须大于 0")
         }
@@ -153,6 +159,10 @@ public struct GitClient: Sendable {
         var arguments = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"]
         if staged {
             arguments.append("--cached")
+        }
+        if let paths {
+            let validated = try GitArgumentValidator.validatePaths(paths)
+            arguments = ["--literal-pathspecs"] + arguments + ["--"] + validated
         }
         let result = try runner.run(arguments, repository: repositoryURL, stdoutLimit: maxBytes)
         guard result.exitCode == 0 else {

@@ -418,6 +418,40 @@ final class AppModel: ObservableObject {
     /// 批量运行代次：每次开始 +1；迟到的进度 / 结果回调据此丢弃。
     var runnerGeneration = 0
 
+    // MARK: - Git（项目 = Git 仓库；逻辑在 AppModel+Git.swift，界面在 GitPanelView.swift）
+
+    /// 每次绑定项目时建 Git 服务用的工厂（默认包 `GitClient(repositoryURL:)`；单测注入 fake，不碰真实 git）。
+    var gitServiceFactory: (URL) -> (any GitServicing)? = { GitClient(repositoryURL: $0) }
+    /// 当前项目的 Git 服务（`apply(store:)` 时建；没打开项目为 nil）。
+    var gitService: (any GitServicing)?
+    /// 当前项目是不是 Git 仓库（探测成功后为 true；没打开项目 / 不是仓库为 false）。
+    @Published var gitEnabled = false
+    /// Git 面板状态（nil = 没打开项目，或当前项目不是 Git 仓库）。
+    @Published var gitState: GitState?
+    /// 是否有 Git 操作正在进行（面板按钮禁用用）。
+    @Published var gitBusy = false
+    /// Git 面板自己的操作提示（成功 / 错误中文文案；同时写进全局 `message`）。
+    @Published var gitOperationNote: String?
+    /// 「拉取（仅快进）」因分叉失败后置 true：面板显示「合并并拉取」引导。
+    @Published var gitPullMergeHint = false
+    /// 变更列表里选中的行（nil = 未选）；变化时自动加载 diff。
+    @Published var gitSelectedChange: GitChangeRow? {
+        didSet {
+            guard oldValue != gitSelectedChange else { return }
+            scheduleGitDiffLoad()
+        }
+    }
+    /// 选中文件的 diff 状态。
+    @Published var gitDiff: GitDiffState = .none
+    /// 提交信息输入框草稿。
+    @Published var gitCommitMessage: String = ""
+    /// 进行中的后台刷新 / diff 任务。
+    var gitRefreshTask: Task<Void, Never>?
+    var gitDiffTask: Task<Void, Never>?
+    /// 项目代次 / diff 代次：换项目或切换选中时 +1，迟到的后台结果据此丢弃。
+    var gitGeneration = 0
+    var gitDiffGeneration = 0
+
     // MARK: - 内部
 
     private(set) var store: ProjectStore?
@@ -524,6 +558,8 @@ final class AppModel: ObservableObject {
         abortInFlightSend()
         // 换项目：批量运行状态 / 报告 / 配置草稿一起清掉（旧项目的报告不能挂在新项目上）。
         resetRunnerForProjectChange()
+        // 换项目：Git 面板状态清空（旧项目的后台结果按代次丢弃）；新项目的 Git 服务在下面绑定后刷新。
+        resetGitForProjectChange()
         var working = incoming
         projectURL = incoming.rootURL
         warnings = []
@@ -573,6 +609,10 @@ final class AppModel: ObservableObject {
         } else {
             applySelection([], primary: nil)
         }
+
+        // Git：绑定新项目的服务并后台探测 / 刷新（不阻塞主线程；非仓库 → gitState 回到 nil）。
+        bindGitService(for: incoming.rootURL)
+        refreshGitStatus()
     }
 
     // MARK: - 请求操作
@@ -635,6 +675,8 @@ final class AppModel: ObservableObject {
         collections = updated
         rebuildSidebar()
         if announce { message = "已保存「\(request.name)」" }
+        // 显式保存（⌘S）后刷新 Git 状态；自动保存不刷新（避免每次停键都起 git 子进程）。
+        if announce { refreshGitStatus() }
         return true
     }
 

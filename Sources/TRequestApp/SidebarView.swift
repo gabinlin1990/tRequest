@@ -161,6 +161,16 @@ struct SidebarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         )
         .searchable(text: $searchText, placement: .sidebar, prompt: "搜索请求")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // 侧栏底部 Git 状态条（当前分支 + 改动数 / 冲突数，点开 Git 面板）；没有项目 / 非 Git 仓库时不显示。
+            if model.projectURL != nil && model.gitEnabled {
+                VStack(spacing: 0) {
+                    Hairline()
+                    SidebarGitBar()
+                }
+                .background(.bar)
+            }
+        }
         .onDisappear {
             headerClickTask?.cancel()
             headerClickTask = nil
