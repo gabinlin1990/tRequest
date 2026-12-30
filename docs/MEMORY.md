@@ -1,0 +1,264 @@
+# 内存预算与轻量规则
+
+> 相关：[需求](PRD.md) · [架构](ARCHITECTURE.md) · [路线图](ROADMAP.md)
+> 基线：`main` `9a031ad`（2026-12-30）· 本文档只定规则与预算，不改代码；所有数字标了「实测 / 估算 / 待实测」。
+> 审计期间 main 连续合入了两块：图片预览改 ImageIO 下采样（`12dce10`，原 P0-D 已整改）、请求体类型编辑器（`9a031ad`，新增二进制文件 base64 / multipart 整块读文件 → P0-E）。§6 按 `9a031ad` 的代码与行号写。
+> 定位：tRequest 是要常驻的本地 API 调试工具，走**轻量极端优化**风。核心一句：**响应体不是必须整块进内存的东西——能落盘就落盘，能按需读片段就按需读，用户不看的就不算。**
+
+本页是写死的预算 + 评审 checklist：以后每加功能按 §3 自查；超过 §2 硬线 = 回归。
+
+---
+
+## 1. 口径（先对齐）
+
+- **footprint = 「活动监视器内存」**：`phys_footprint`（来自 `proc_pid_rusage` / `task_vm_info`），预算只用这个数。
+- **RSS 只做参考**：`ps -o rss` 把共享框架的 clean 页也算进来，通常比 footprint 高很多，**不能拿来当预算**。
+- **单位**：MB（1 MB = 1024×1024 字节），写「~」是估算。
+- **场景定义**（测量时必须按这个来，否则不可比）：
+  - **冷启空载**：全新进程启动 → 主窗出现 → 不打开项目 → 静置 ≥10 秒（跳过启动 +1.5s 的自动更新检查）。
+  - **打开项目**：打开演示项目（~8 个请求、无响应体），选中第一个请求。
+  - **稳态基线 B**：上面这个「打开项目」静置后的 footprint。后面所有「B + x」都是相对它。
+  - 每个场景换一个**全新进程**测（同进程复测的结果会偏低，因为首次缓存已经落了）。
+
+### 1.1 命令（只读，随时可跑）
+
+```bash
+footprint -p <pid>          # 全量内存画像：看 phys_footprint 那一行（附录里有按区拆分）
+vmmap -summary <pid>        # 看 Malloc / Malloc Large (empty) / dirty；判断有没有大块残留在堆上
+ps -o pid,rss,vsz,comm -p <pid>   # RSS 参考值（不是预算口径）
+```
+
+- 找 pid：`pgrep -x tRequest`。
+- `footprint` 输出里的 `phys_footprint`（或 `Footprint`）就是口径值；其它行（MALLOC / ABM / TXT）只用来定性。
+
+### 1.2 已知事实（本机实测，2026-12-30，macOS 27.3.1 arm64）
+
+- **`URLSessionConfiguration.ephemeral` 不是「零缓存」**：实测 `requestCachePolicy = useProtocolCachePolicy`、`urlCache = URLCache(memory 500 KB, disk 0)`；系统共享 `URLCache.shared` 是 500 KB 内存 + 20 MB 磁盘。→ 规则 §3.1 R1 / §3.2 N1：显式 `urlCache = nil` + `.reloadIgnoringLocalCacheData`。
+- **`--self-test` 不测内存**：`SelfTestEntry.swift` / `SelfTestRunner.swift` 只跑功能自检，没有任何 `footprint`/`rusage` 采集。见 §5.5 待做 `--memory-probe`。
+- **唯一一条真实内存线索**：2026-12-30 15:12 启动演示项目（~8 请求）之后，另一线程记到 **RSS ≈ 150 MB**（只采了一次 `ps`，不是 footprint）。**footprint 至今没有实测过**（本轮按用户要求不起 GUI）。
+- 没有常驻 Timer / 轮询：`AppUpdater` 只有启动 +1.5s 的一次 `Task.sleep` 自动检查；其余都是 `[weak self]` 的短命 `Task`（autosave 0.6s / 环境 0.5s）与 `DispatchWorkItem`（高亮 0.12s，可 cancel）。
+
+---
+
+## 2. 预算表（写死的硬数字）
+
+**基线 B** = 打开演示项目后的稳态 footprint（见 §1）。目标 = 设计追求；**硬线 = 超过就要停下来查/修**，不能默认放过。
+
+| # | 阶段 / 场景 | 目标 footprint | 硬线 | 备注 |
+|---|---|---:|---:|---|
+| 1 | 冷启空载（未打开项目） | ≤ 50 MB | **70 MB** | SwiftUI 壳 + AppModel + AppUpdater（静态链接） |
+| 2 | 打开项目（演示项目，~8 请求，无响应）→ 基线 B | ≤ 65 MB | **85 MB** | 含 project.json / 历史 / 环境 / 凭证元数据 |
+| 3 | 发请求中峰值（响应 ≤ 1 MB） | ≤ B + 15 MB | **B + 30 MB** | 请求准备 + URLSession；不含超 1 MB 响应体 |
+| 4 | 打开 200 KB JSON 响应（Pretty + 高亮 + 行号） | ≤ B + 20 MB | **B + 40 MB** | 现状预计算会接近硬线（§6 P0-A/B） |
+| 5 | 同一响应切到 Raw / Text | ≤ B + 12 MB | **B + 25 MB** | 目标做法（懒解析）应更低 |
+| 6 | 图片响应预览（ImageIO 下采样缩略图，长边 ≤ 2048） | ≤ B + 20 MB | **B + 35 MB** | 缩略图位图最坏 2048×2048×4 ≈ 16 MB；长边按容器算可到 +4–8 MB。`12dce10` 已改下采样 |
+| 7 | 第一次开历史窗（200 条满载） | ≤ B + 15 MB | **B + 25 MB** | 关窗后应回落；不回落也要在硬线内 |
+| 8 | 第一次开凭证窗（10 条凭证） | ≤ B + 15 MB | **B + 25 MB** | 同上 |
+| 9 | 常驻 30 分钟静置 / 连续发 200 次小请求 | 相对 5 分钟时 ≤ +3 MB | **+8 MB** | 不允许单调上涨 |
+| 10 | 长跑 8 小时（开关窗口、上千次请求） | ≤ B + 15 MB | **B + 30 MB** | 看是否线性上涨 |
+| 11 | 大响应（30 MB 文本 / 大图，目标做法：落盘 + 读片段） | ≤ B + 10 MB | **B + 25 MB** | 规则 §3.1 落地后按此验；落地前单独记峰值 |
+
+### 2.1 估算（未实测，只是首次校准的参照）
+
+| 场景 | 估算 footprint | 依据 |
+|---|---:|---|
+| 冷启空载 | 30–50 MB | 经验：最小 SwiftUI macOS 壳 + 一个主窗（SwiftUI/AttributeGraph/CoreAnimation/字体首次缓存都算进去） |
+| 打开演示项目 | 60–110 MB | 只有 RSS ≈150 MB 这条线索；footprint 通常低于 RSS（RSS 含共享框架 clean 页），粗估为 RSS 的 0.5–0.75 |
+| 打开 200 KB JSON 响应 | 比 B + 8–18 MB | body Data 0.2 + 截断文本 0.2 + pretty 0.35 + NSTextView 文本存储/属性 run/布局 + tokenize 临时峰值 |
+| 历史 200 条满载 | 比 B + 10–20 MB | 模型数据 2–3 MB + 每次 append 重读重编码的临时对象图 |
+
+**结论提前说**：如果首次实测落在估算上沿（比如打开项目就 90–110 MB），说明现实比 §2 的目标高，**先按 §6 的 P0/P1 整改**，再回来把「待实测」改成实测值；硬线允许按实测放宽一次，但必须在这一页写明理由与数据。
+
+### 2.2 校准规则
+
+- 只能往**严**了改：实测比目标低 → 把目标/硬线下调到实测 +10% 左右。
+- 要**放宽**：必须在 PR/commit message 里写「场景 + 实测数字 + 为什么不是回归 + 打算怎么补」，并把那一行的备注改成旧值；口头说「电脑忙」不算。
+- 没实测就动硬线 ≈ 没改。
+
+---
+
+## 3. 硬规则（评审 checklist）
+
+> 写法：**必须 / 禁止 / 不做**。违反的标 **[P0]**（本轮用户明确点名的原则）或 **[P1]**（会累计成长跑泄漏/峰值）。
+
+### 3.1 响应体铁律（[P0]，用户 2026-12-30 明确要求）
+
+- **R1 响应体不整块进内存（目标做法）**：下载即流式落盘到临时文件（`URLSessionDownloadTask` 写 `.trequest/cache/` 或 `FileManager.default.temporaryDirectory`），`HTTPResponse` 只持「文件 URL + 大小 + 状态 + 头」，**不要常驻完整 `Data`**。
+  - 过渡期（落地前）：`dataTask` 收的 body 超过阈值（建议 **8 MB**）就落盘、内存里只留预览；阈值写在 `HTTPClient` 一处。
+- **R2 只读需要的片段 / 范围**：响应查看器从文件按需读（`FileHandle.read` / `mmap`），视口要多少读多少；`Raw` / `Text` 只是按需读文本片段，**不做 JSON 解析**、不整段解码。`200,000` 字符（`ResponseBodyDisplay.defaultCharacterLimit`）只是「显示前缀」上限，不是「先解码整段再截断」的许可。
+- **R3 懒解析：默认不解析 JSON**：`validateJSON` / `prettyJSON` / `tokenize` **只在用户切到 Pretty 或点「格式化」时**对该段文本做；结果只缓存在当前显示片段上，切走 / 换响应 / 关响应即丢。加载完不能「顺手先 validate 一下」。
+- **R4 禁止在 `response.didSet` 里预计算 `responseDisplay` / pretty / token**：派生展示数据要**按需**（视图真的显示哪个 tab / 哪个模式才算）。`kind` 分类应只靠 Content-Type + 头几个字节嗅探，不解码整段。
+- **R5 图片预览用下采样缩略图**：`CGImageSourceCreateThumbnailAtIndex` + `kCGImageSourceThumbnailMaxPixelSize`（长边 = min(2048, 视图容器最大边 × 屏 scale)，别固定拉满 2048）；尺寸用 `CGImageSourceCopyPropertiesAtIndex` 读像素宽高，**不要**为拿尺寸去 `NSImage.cgImage` / `NSImage(data:)` 整图解码。**禁止** `NSImage(data:)` 直接预览；同一张图按响应标识只解一次并复用（不要在每次 SwiftUI `body` 重建 / 每帧重新 decode）。现状：ImageIO 下采样已落地（`ResponseImageView.makePreview`，`12dce10`）；「每次 body 重建重新解」还没解决（§6 P0-D 遗留）。
+- **R6 大文件上传走文件 / 流式**：`uploadTask(with:fromFile:)` 或 `InputStream`；**禁止**把选中文件整份读成 `Data` 进内存再拼 multipart（multipart 流式拼装或写临时文件）。
+- **R7 大响应不 pretty、不整段高亮**（已实现，保留）：截断的 JSON 不给 Pretty；超过 `CodeTextLimits.highlightCharacterLimit`（200,000 UTF-16 码元）只显示纯文本不高亮。
+- **R8 一份 body 只留一份**：同一份响应体不允许同时被 3 处引用/复制（body Data + 全文解码 String + pretty String 是现状的反例，见 §6 P0-A/B）。「完整响应用户要留」一律走「另存为…」原始字节（已有）或落盘缓存引用。
+
+### 3.2 网络与凭证
+
+- **N1** `URLSessionConfiguration`：`.ephemeral` + 显式 `urlCache = nil` + `requestCachePolicy = .reloadIgnoringLocalCacheData`；不用 `URLCache.shared`；每次请求的 session 用完 `finishTasksAndInvalidate()`（现状已做）。
+- **N2** 不发「顺手预热/预取」请求；启动自动检查更新只在 +1.5s 一次、24h 最多一次（现状）。
+- **N3** 凭证 vault：**只在需要时解密**（发送时按 id、编辑时单条）；元数据列表走 `snapshot()`（不碰主密钥）；主密钥只缓存在进程内 32 字节（可接受）；`{{cred:id}}` 一次发送里同一 id 只解一次，发送完即丢；**禁止**把明文 secret / 解出的 `StoredCredential` 存进 `@Published`、历史、日志、错误文案。
+- **N4** 历史：单条只存「请求快照 + ≤4096 字符响应预览 + 元数据」（现状）；**最多 200 条**（`RequestHistoryStore.defaultLimit`）；不存响应头 / 完整 body；追加**不得**每次 `load()` 整文件重读（内存里已有 `historyEntries`）；写盘可合并防抖（0.5s 内连发只写一次）。
+
+### 3.3 文本 / 编辑器 / JSON
+
+- **T1 不在 SwiftUI `body` 里做大文本计算**：`String(data:)` / `tokenize` / `validateJSON` / `prettyJSON` / `ResponseBodyDisplay.make` 一律不进 `var body`；派生值在事件回调里算一次、按 key（响应标识）缓存。
+- **T2 高亮**：只在阈值内（已做 200k）、防抖（已做 0.12s）、只改 `textStorage` attributes（已做）；**不要**为高亮造一堆临时 `String`（`JSONToken.text` 高亮路径用不到，建议 `tokenize` 加 `includeText: false`）；高亮/行号在视口外不做也行，别做「整段 + 每次按键」。
+- **T3 行号尺**：`refreshLineCount` 要和防抖合并（现状每键同步 O(全文)，见 §6 H3）；长文本只在滚动/停顿时刷新。
+- **T4 解码只看需要的字节**：`decodeText` 不要「先整段 `String(data:)` 再 `prefix(limit)`」；先按字节上限（`limit × 4` UTF-8 上界）取前缀再解码，控制字符检查也只看前缀 + 前 4 KB 判二进制。
+- **T5 格式化/压缩/校验**只在用户点了之后做（⌘⇧F / 按钮），不随输入自动跑；现状合规。
+
+### 3.4 窗口 / 生命周期 / 任务
+
+- **W1** 辅助窗口（历史 / 凭证 / 环境 / 导入 cURL / 帮助）**关闭要释放**：不要把 `NSWindow` 永久放在 `static var` 里（`isReleasedWhenClosed = false`）；用 `NSWindowDelegate.windowWillClose` 清引用，或 `isReleasedWhenClosed = true` + 弱引用重新创建；关窗时清掉其中的大字符串/文本存储（如 `CurlImportView.commandText`）。现状违反 → §6 H5。
+- **W2** 换项目 / 换请求 / 新发送 / 清空：`response = nil`、`responseError = nil`，派生缓存一起清（现状多处已做）。
+- **W3** `Task` 一律 `[weak self]`，并在 deinit / 视图消失时 `cancel()`；**禁止**常驻 `Timer.scheduledTimer` / `DispatchSourceTimer` / 轮询；`DispatchWorkItem`（如高亮）必须能在下一次触发时 cancel（现状）。
+- **W4** `NotificationCenter` block-based observer 在 `deinit` 移除；观察者数不能随打开次数增长。
+- **W5** 撤销栈要有上限：`UndoManager.levelsOfUndo` 设 50（现状未设 = 无限，见 §6 H6）；每次编辑的自动保存（0.6s 防抖）不进撤销栈（现状合规）；撤销/重做快照只存 collections（COW 共享未改部分）。
+
+### 3.5 通用
+
+- **G1** 循环里逐条 `JSONSerialization` / 逐条解码 → 包 `autoreleasepool { }`（历史解码、批量执行）。
+- **G2** 批量并发（待做）：默认并发 ≤ 4、上限 ≤ 8；每个结果只留摘要（状态 / 耗时 / 预览），不把 N 份完整 body 留在内存；每批结束 `autoreleasepool`。
+- **G3** 不新增第三方运行时依赖；引入前说明内存代价（AppUpdater 已确认静态链接、无 dylib）。
+- **G4** 不往 `@Published` 放大文本（`draftBodyText` 现状每键触发整个 view 树刷新，已知可接受；别再加第二个）。
+- **G5** `Data(contentsOf:)` 读大文件一律 `.mappedIfSafe`；不用 `JSONSerialization` 处理大响应（ObjC 对象图是原文的 3–10 倍）。
+
+---
+
+## 4. 反模式（别这么做）
+
+| 反模式 | 为什么不行 |
+|---|---|
+| 在 `response.didSet` 里算 `responseDisplay` / pretty / validate | 每次响应到达都整段解码 + 校验 + 格式化；违反 §3.1 R2–R4（现状反例） |
+| `String(data: body)` 全文解码再 `prefix(limit)` 截断 | 大响应的临时峰值 = 2× body；截断没省到内存 |
+| 在 SwiftUI `body` 里调用 `ResponseBodyDisplay.make` / `JSONTools.tokenize` | 每次重绘都重算，输入/滚动时反复分配 |
+| 持有 `HTTPResponse` 在历史 / 上次响应 / 缓存里 | body 整块留在内存，且躲过大响应策略 |
+| `NSImage(data:)` 预览、`cgImage(forProposedRect:)` 取尺寸 | 整图解码进 RGBA 位图（8000×8000 = 256 MB）；SwiftUI 每次重建都再解一遍 |
+| `NSImage` / 大字符串 / NSTextView 放在 `static` 单例里 | 关窗也不释放，长跑越攒越多 |
+| 关窗只 `orderOut`、`isReleasedWhenClosed = false` + static var | 窗口 + hosting view + 文本存储常驻 |
+| `Timer.scheduledTimer` / `DispatchSourceTimer` 常驻轮询 | 后台不休眠、CPU/内存都涨 |
+| 每次 append 都 `load()` 整文件 + `JSONSerialization` + 全量编码 | N 条历史 → 每次请求 O(文件)，临时对象图是文件的 3–5 倍 |
+| `JSONSerialization` 解析大响应 / 大历史 | ObjC 对象图比原文大好几倍，且不在 Swift ARC 下及时放 |
+| 把整份历史 / 整个集合深拷贝给视图层 | SwiftUI 每帧复制；只传 id / 引用 |
+| `UndoManager` 不设 `levelsOfUndo` | 无限快照，长会话线性增长 |
+| 把凭证明文塞进 `@Published` / 历史 / 日志 | 既违反安全约束也增加常驻内存 |
+| 用 `Data(contentsOf:)` 读大文件（不带 `.mappedIfSafe`）或整份读进堆再上传 | 整份进内存，上传 1 GB 就要 1 GB 堆 |
+
+---
+
+## 5. 测量与回归
+
+### 5.1 何时测
+
+- 改到内存相关代码（响应查看器 / 编辑器 / 历史 / 凭证 / 图片预览 / 网络层 / 窗口生命周期）时：`scripts/test.sh` 之外，**必须**在真机按 §2 的场景表量一遍。
+- 发版前：全表量一遍，更新 §5.3 记录。
+- 大改动：改前一条干净基线、改后同条件 A/B（同构建方式、同项目、同场景），不跨机器比较。
+
+### 5.2 步骤（每个场景一个全新进程）
+
+```bash
+# 1. 构建（Release 口径；开发包 Debug 也行，但同场景要同一种构建）
+bash scripts/build-app.sh
+# 2. 全新启动；需要项目的场景用环境变量指到演示项目
+TREQUEST_PROJECT_PATH=<演示项目目录> build/tRequest.app/Contents/MacOS/tRequest &
+PID=$!
+# 3. 静置 ≥10 秒（跳过 +1.5s 的自动检查更新），再量
+sleep 10
+footprint -p "$PID" | grep -E "phys_footprint|Footprint"   # 记 footprint
+ps -o rss= -p "$PID"                                       # 记 RSS（只参考）
+vmmap -summary "$PID" | head -40                           # 异常时定性
+kill "$PID"
+```
+
+- 要量「打开 200 KB JSON 响应」「开历史窗」「开凭证窗」这类交互场景：真机点（或后续的测试钩子），到状态后采样；量 3 次取中位，误差 ±2–3 MB 内算一致。
+- 每次测完把 `footprint` 原始那一行留档（可贴到 PR 描述）。
+
+### 5.3 实测记录（待填 — 首次实测后把估算换成这里的数字）
+
+| 日期 | commit | 场景 | footprint (MB) | RSS (MB, 参考) | 环境 / 备注 |
+|---|---|---|---:|---:|---|
+| — | `9a031ad` | 冷启空载 | **待实测**（估 30–50） | 待实测 | macOS 27.3.1 arm64，Release |
+| — | `9a031ad` | 打开演示项目（8 请求）→ B | **待实测**（估 60–110） | 150（15:12 的一次 `ps`） | 同上 |
+| — | `9a031ad` | 发请求中峰值（≤1 MB） | 待实测 | 待实测 | |
+| — | `9a031ad` | 200 KB JSON 响应（Pretty） | 待实测（估 B+8–18） | 待实测 | |
+| — | `9a031ad` | 开历史窗（200 条满载） | 待实测（估 B+10–20） | 待实测 | |
+| — | `9a031ad` | 开凭证窗（10 条） | 待实测 | 待实测 | |
+| — | `9a031ad` | 常驻 30 分钟 + 200 请求 | 待实测 | 待实测 | |
+| — | `9a031ad` | 长跑 8 小时 | 待实测 | 待实测 | |
+
+### 5.4 PR 前自查（5 步）
+
+1. 这次改动碰没碰 §3 里的任何一条规则？碰了就在 PR 里写「按 R?/T?/W? 实现」。
+2. 有没有在 SwiftUI `body`、`didSet`、或每次按键里新增「整段文本 / JSON / 图片」的计算？（grep：`tokenize`、`validateJSON`、`prettyJSON`、`ResponseBodyDisplay.make`、`NSImage(data:`、`String(data:`）
+3. 新增的窗口 / 任务 / 定时器 / 观察者，关闭/结束时释放了吗？（`static var`、`isReleasedWhenClosed`、`Timer`、`asyncAfter`、`addObserver`）
+4. 跑 §5.2 里涉及的场景，没有超 §2 的硬线；超了就修或按 §2.2 写理由。
+5. 结果填进 §5.3 表格（没实测就留「待实测」，不要编数字）。
+
+### 5.5 待做：`--memory-probe`
+
+- 目前 `--self-test` 完全不量内存（`SelfTestEntry.swift`）。建议加一个 `--memory-probe`（或 `--self-test --memory-probe`）：
+  - 无窗口模式：在每个自检步骤打 `proc_pid_rusage(RUSAGE_INFO_V4).ri_phys_footprint` + `ri_resident_size`，输出 `MEM <step> footprint=… rss=…`，便于 CI 抓回归；
+  - GUI 模式（可选，需用户同意）：启动后按定时打点、退出前 dump。
+  - 不实现，只登记为待做。
+
+---
+
+## 6. 现有实现审计（只读代码，`main` `9a031ad`；未起 GUI、未改代码）
+
+### 6.1 [P0] 违反 §3.1 响应体铁律的几处（本轮用户点名）
+
+| # | 位置 | 现在做了什么 | 违反 | 整改方向 |
+|---|---|---|---|---|
+| **P0-A** | `Sources/TRequestApp/AppModel.swift:142-154`（`response.didSet`，第 147 行调 `ResponseBodyDisplay.make`） | 每次响应到达就整段分类 + 截断解码 + `validateJSON` + `prettyJSON`，把 `text` 和 `prettyText` 两份都算出来放 `@Published responseDisplay` | R2 / R3 / R4 | `response` 只存 body 引用（或落盘路径）；`responseDisplay` 改成按需：切到 Pretty 才解析该段；分类只看 Content-Type + 头 4 KB |
+| **P0-B** | `Sources/TRequestCore/JSON/ResponseBodyDisplay.swift:115-190`，`decodeText` 在 `:209-218` | `decodeText` 先全量 `String(data: body)` 再 `prefix(limit)`；`make` 里同时跑 `validateJSON(shown)`（:168）和 `prettyJSON(shown)`（:178），并把 `text` + `prettyText` 两份都留着（:149） | R1 / R2 / R3 / R8 | 只解前 `limit` 字符对应的字节前缀；`pretty`/`validate` 从 `make` 里拿出来，改成用户切 Pretty 才做；`text` 与 `prettyText` 不要同时常驻 |
+| **P0-C** | `Sources/TRequestCore/HTTP/HTTPClient.swift:115-141, 160-180`（`session.dataTask`） | 整个响应体收进内存 `Data` → `HTTPResponse.body`，无大小上限、无落盘、无流式 | R1 | `downloadTask` 落临时文件 / 超阈值（8 MB）切落盘；`HTTPResponse` 改持文件 URL + byteCount；大文件另存直接搬文件 |
+| **P0-D** | `Sources/TRequestApp/ResponseImageView.swift:32-63`（`init` / `makePreview`）、`ResponsePanelView.swift:293` 调用点 | **已整改（`12dce10`）**：改 `CGImageSourceCreateThumbnailAtIndex` 下采样（长边 ≤ 2048）+ 元数据读原图尺寸；`isImageCopyable`（`ResponsePanelView.swift:371`）只判格式 + 大小不再解码；`copyImage` 直接写原始字节。**遗留**：`ResponseImageView.init` 仍每次 `bodyContent` 重建都 `makePreview` 一次（无按响应/字节标识缓存）→ 面板可见期间任何刷新都会重新解一张缩略图（最坏 2048² RGBA ≈ 16 MB 临时） | R5 | 按 `response` 标识（如 body 哈希 / `byteCount + 首 64 字节`）缓存缩略图；或把预览对象挂到响应派生缓存里只在响应变化时生成；长边按容器 × scale 算（不必 2048） |
+| **P0-E** | 上传路径（`9a031ad` 请求体类型编辑器刚落地）：`Sources/TRequestApp/BodyEditorSupport.swift:110,136-156`（`loadBinaryFile`：`Data(contentsOf:)` 整份读，上限 20 MB → `base64EncodedString()`）；`Sources/TRequestCore/Models/RequestBody.swift:61`（`.binary(base64: String)`：文件以 base64 文本存在请求 JSON 里）；`Sources/TRequestCore/HTTP/BodyEncoder.swift:70-75`（发送时 `Data(base64Encoded:)` 解回整块 Data）、`:65-68, 134-141`（multipart 每个文件 `Data(contentsOf:)` 进内存，全部 part 拼成一个 `Data`） | 20 MB 文件 → 20 MB `Data` + 26.7 MB base64 字符串（还写进项目 JSON / 草稿 / 撤销快照）；multipart N 个文件 → 全部读进内存再拼成完整 body；发送时再复制一次解码后的 Data | R6 / R1 / R8 | 二进制/文件 part 只存**路径**（不 base64 内嵌）；上传走 `uploadTask(with:fromFile:)` 或把 multipart 流式写到临时文件再 `fromFile:`；发完删临时文件；`loadBinaryFile` 只读大小不再读内容 |
+
+### 6.2 其它热点（按影响排序；与 §6.1 的 P0 一起挑 top5）
+
+| # | 位置 | 现状 | 影响（估算） | 建议 |
+|---|---|---|---|---|
+| **H1** | `Sources/TRequestCore/JSON/JSONScanner.swift:38-48` | `tokenize` 先 `Array(text.utf16)`（200k 文本 400 KB），每个 token 再 `ns.substring` 造一份 `String`（:48）；20 万字符 JSON 约 5–7 万 token | 一次高亮的临时峰值 ~5–7 MB（token 数组 ~2.5 MB + 短串堆分配 2–3 MB + units 0.4 MB），释放后留在 `Malloc Large (empty)` | 高亮路径用 `includeText: false` 的轻量 token（只 range + kind）；`units` 改成直接读 NSString 的 `character(at:)` 或不留整份数组 |
+| **H2** | `Sources/TRequestApp/CodeTextEditor.swift:294-319`（`highlightNow`），阈值 `:47` | 防抖 0.12s 后**整段**（≤200k）tokenize + `setAttributes` 全 range（:309-316） | 配合 H1，每次停顿 ~5 MB 临时；只读响应体每次换模式也会再跑一次 | 先保持阈值；大文本优先只染可见区；配合 §6.1 P0-A/B 把 Pretty 变成按需 |
+| **H3** | `Sources/TRequestApp/CodeTextEditor.swift:232, 392-400`（`refreshLineCount`） | **每次按键同步** O(全文) 扫行（`string.lineRange(for:)` 逐行），比 0.12s 高亮防抖早 | 200 KB / 5k 行文本每次按键 ~5k 次 lineRange（CPU + 临时 NSString）；未造成内存泄漏但拖输入 | 行号重算并入同一防抖（或 > 50k 文本延迟到停顿/滚动） |
+| **H4** | `Sources/TRequestCore/History/RequestHistoryStore.swift:77-88`（`append` → `load()` :68 → `decodeEntries` :131-150） | 每发一条历史：整文件 `JSONSerialization` 成 ObjC 图 → 每条再 `data(withJSONObject:)` → `JSONDecoder` → 全量 `JSONCoding.encode`（pretty + sortedKeys）写盘；`AppModel.swift:311/519` 明明已持 `historyEntries` | 200 条 × ~4 KB 预览 ≈ 文件 ~1 MB；单次 append 的临时对象图/再编码 ~3–5 MB，且每次请求都来一遍 | append 直接用内存数组裁剪后 `save`（不重读）；写盘防抖合并；后续换 JSONL / 单条文件 |
+| **H5** | `HistoryView.swift:14,28`、`CredentialManagerView.swift:15,29`、`EnvironmentManagerView.swift:14,28`、`CurlImportView.swift:10,24`、`AppWindows.swift:62,70` | 五个辅助窗口都是 `private static var window` + `isReleasedWhenClosed = false`，关闭后 window / hosting controller / SwiftUI 视图 / NSTextView 全留在内存 | 每个窗口首次打开后常驻（未实测；估各 3–10 MB + 字体/布局缓存）；违反 W1 | 关窗清 `static var`（`NSWindowDelegate.windowWillClose`）或 `isReleasedWhenClosed = true` + weak |
+| **H6** | `Sources/TRequestCore/Undo/WorkspaceUndoHistory.swift:34-42` | `UndoManager()` 没设 `levelsOfUndo`（默认 0 = 不限），每次结构变更留一份 `collections` 快照（COW 共享未改部分，改动集合整份留在栈里） | 大集合 + 长会话线性增长；违反 W5 | `undoManager.levelsOfUndo = 50` |
+| **H7** | `Sources/TRequestCore/Credentials/CredentialVault.swift:285-300, 485`；`AppModel.swift:1462`；`AuthInjector.swift:51,124` | 每次 `credential(id:)` / `loadCredential` 都 `readFile()` 整文件解析；`AppModel.credentialVault` 每次 new；一次发送里每个 `{{cred:id}}` / 认证注入各解一次 | 单次 KB 级、无泄露；但高频发送/多引用是隐性重复 I/O + 临时对象 | prepare 阶段一次性取本请求用到的凭证（用完即丢，不进 `@Published`）；不长期缓存明文 |
+| **H8** | `Sources/TRequestCore/HTTP/HTTPClient.swift:76, 115-116` | `.ephemeral` 默认仍带 500 KB 内存 URL cache（§1.2 实测）；每请求新建 session 并 `finishTasksAndInvalidate`（不泄漏） | ≤ 500 KB / session（随 session 释放）；`useProtocolCachePolicy` 还可能导致重复请求读到缓存 | 显式 `urlCache = nil` + `.reloadIgnoringLocalCacheData` |
+| **H9** | `Sources/TRequestApp/ResponsePanelView.swift:315-343` | 只读展示也把整段 `display.text` / `prettyText` 喂给 `CodeTextEditor`（NSTextView），200k 上限内 | 文本存储 + 属性 run + 布局，属于「200 KB 响应」那一档的主要开销（在 §2 第 4 行的预算内） | 配合 P0-A/B：展示层只拿当前段；超过阈值只给可见窗口 |
+| **H10** | `Sources/TRequestApp/RequestEditorView.swift:36` → `AppModel.swift:406-414`；环境保存 `:1655-1663` | 草稿 0.6s 防抖、环境 0.5s 防抖 | 合规（不构成热点），列为「已做对的样板」 | 保持；新增写盘路径照抄 |
+
+**Top 5**（汇报口径，按影响）：P0-A（`AppModel.swift:142-154` `didSet` 预计算 display/pretty）、P0-C（`HTTPClient.swift:115-180` 整块 body 进内存、无流式落盘）、P0-B（`ResponseBodyDisplay.swift:115-190, 209` 全量解码再截断 + make 里做 validate/pretty）、P0-E（`BodyEditorSupport.swift:136-156` + `RequestBody.swift:61` + `BodyEncoder.swift:65-75,134` 二进制/multipart 文件整块进内存 + base64 进项目 JSON）、H4（`RequestHistoryStore.swift:77-88` 每次请求整文件重读重写）。第 6：H1（`JSONScanner.swift:38-48` tokenize 全量造 String）。图片整图解码原为 P0-D，审计期间已由 `12dce10` 整改成 ImageIO 缩略图（留「每次 body 重建重解」一项）。
+
+### 6.3 已经做对、别改坏的
+
+- 响应体显示上限 200,000 字符 + 截断提示 + 被截断不 pretty（`ResponseBodyDisplay.swift:69`, `ResponsePanelView.swift` footer）。
+- 高亮 200,000 UTF-16 阈值、0.12s 防抖、只改 attributes（`CodeTextEditor.swift:47, 286-319`）。
+- 响应到达时算一次而不是每个 SwiftUI body 重算（**方向对，但触发点放错了**：应改成按需而不是 `didSet`，见 P0-A）。
+- 历史只存快照 + ≤4096 预览、200 条上限、不进 Git（`RequestHistoryEntry.swift:12`, `RequestHistoryStore.swift:39`）。
+- 凭证元数据明文、密文分开；列表走 `snapshot()` 不解密（`CredentialVault.swift:249`）；`InMemoryMasterKeyProvider` 只给测试。
+- autosave / 环境保存防抖、换项目 flush、撤销栈换项目清空。
+- `--self-test` 不启动 SwiftUI（`TRequestApp.swift:5-12`）。
+- 图片预览已走 ImageIO 下采样缩略图（`ResponseImageView.makePreview`，`12dce10`；原图尺寸只读元数据）；`isImageCopyable` 不解码、`copyImage` 优先写原始字节（`ResponsePanelView.swift:371-392`）。
+
+### 6.4 未来功能落地的内存约定（还没做，先写这里）
+
+- **流式下载 / 大响应缓存**：`downloadTask` 写 `.trequest/cache/<sha>`（或 `tmp`），`HTTPResponse` 持文件 URL；查看器 `mmap` 或按 range 读；退出/换项目清缓存目录（`.gitignore` 已有 `.trequest/`）。
+- **SSE**：逐事件处理，不累积整段流；只保留最近 N 条事件在视图里。
+- **WebSocket**：消息时间线只留最近 N 条 + 元数据；二进制帧预览走缩略图/前 N 字节。
+- **GraphQL**：不要为了「自动补全」把 schema 全量常驻（按需加载，限制大小）。
+- **脚本沙箱（JavaScriptCore）**：每个 `JSContext` 用完即弃，不常驻多份；响应对象按引用传，不整份复制进 JS 字符串。
+- **批量并发 / Runner**：并发 ≤4（上限 8），每个结果只留摘要 + 预览；结果表不嵌完整响应体（PRD 已有要求）；每批 `autoreleasepool`。
+- **OpenAPI 导入**：大 spec 流式/分块解析，不 `JSONSerialization` 整份成 ObjC 图后再转模型（或至少分阶段释放）。
+- **图片预览**：见 R5；缩略图 + 按需解码原图（用户点开才解）。
+
+---
+
+## 7. 一句话总结
+
+- 冷启空载 **≤ 50 MB（硬线 70）**；打开演示项目 **≤ 65 MB（硬线 85，记为 B）**；响应 / 发请求 / 开窗都按「**B + 硬线**」看（§2）。
+- 最该先修的 5 件：响应 `didSet` 预计算 → 改按需（P0-A）；响应整块进内存 → 流式落盘 + 读片段（P0-C / P0-B）；二进制/multipart 文件整块进内存 + base64 进项目 JSON → 存路径 + 流式上传（P0-E）；历史每次整文件重读重写（H4）；tokenize 全量造 String（H1）。其它：图片缩略图（原 P0-D）已在本轮合入 `12dce10`，剩「每次 body 重建重解」待缓存；行号尺每键 O(全文)（H3）。
+- 所有数字目前除 RSS ≈150 MB 外都是**估算 / 待实测**（§5.3）——第一次真机 `footprint` 采样后回来填表并据此校准硬线。
