@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`chore/audit-quality-p2` 合入后，`0887299`；0.3 文档收尾 `docs/closeout`）· 单测：`scripts/test.sh` 1799 项全绿（Core 1394 + App 405）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/saved-examples` 合入后：保存响应示例 0.3 已落地）· 单测：`scripts/test.sh` 1838 项全绿（Core 1414 + App 424）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`，手动验收清单见 [MANUAL-QA.md](MANUAL-QA.md)，gRPC / 公证评估见 [GRPC.md](GRPC.md) / [NOTARIZATION.md](NOTARIZATION.md)。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -56,7 +56,7 @@
 | **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 —— 已落地（`TRequestCore/CLI/` + `TRequestApp/CLIEntry.swift` 入口拦截，见 CHANGELOG）；仍缺「命令行带 Cookie Jar（opt-in）」与真实打包二进制实机跑一遍 | ✅ / ⬜ | P1 | 用户 · PRD §6 |
 | **i18n**：App 层界面文案 zh-Hans + en 双语（`L10n.swift`：`L10n.t("中文", "English")` 调用点即表；`appLanguage` 设置 + 设置窗「语言」Picker：跟随系统 / 简体中文 / English；全 App 约 1250 处 `L10n.t`；`L10nTests` 21 项）；规则 / 英文术语表 / 未抽部分（Core 错误文案、AppUpdaterUI）见 `docs/I18N.md`、§ARCHITECTURE §15 | ✅ | P1 | 用户 · HIG |
 | **Cookie Jar + 响应 Cookie 查看**：Core `feat/cookie-jar` + App 接线 `feat/cookie-ui` 已落地（项目级 `.trequest/cookies.json`、自动管理 Cookie 开关（默认开）、设置里清空（带确认）、响应头 tab 顶部「Set-Cookie（N 条）」小节、HTTP / SSE / Runner / 历史重放都带 jar；见 §1）。仍缺「管理 Cookie…」窗口（逐条查看 / 删除） | ✅ / ⬜ | P2 | 竞品调研 |
-| 保存响应示例（响应快照 / example 存取） | ⬜ | P2 | 竞品调研 · PRD §7 |
+| **保存响应示例**（响应快照 / example 存取）：`APIRequest.examples`（随 `collections/<id>.json` 进 Git；旧 JSON 不写键、坏条目跳过）；`ResponseExampleBuilder`（正文 ≤ 16 KB UTF-8 前缀不劈字符、二进制 / 图片只存元信息、敏感响应头整条丢弃 + `omittedSensitiveHeaderCount`、请求 URL 脱敏）；`ResponseExampleManager`（单请求 20 条 / 100 KB，超限淘汰最旧、新增永不淘汰）；响应区「保存为示例」+「示例」tab（列表 / 等宽只读正文 / 复制 / 重命名 / 删除，撤销可回退）；OpenAPI 导出首条 2xx 文本示例 → `responses[code].content.example`；历史快照不带示例。见 `docs/ARCHITECTURE.md` §16 | ✅ | P2 | 竞品调研 · PRD §7 |
 | CI：GitHub Actions（`.github/workflows/ci.yml`：`test` job = `scripts/test.sh` + `scripts/lint.sh` + 非阻塞 `scripts/coverage.sh`；`app-build` job = `scripts/build-app.sh` + artifact；`docs/CI.md`） | ✅ / ⬜（**2026-12-31 GitHub 首次真跑绿**：runner `macos-15-intel`（Xcode 16.4）；main push 自动触发的最终绿 run `52852425243`（`a1a7196`）：`test` 12m27s + `app-build` 2m41s、1799 项全绿、artifact 已上传；已修的 CI 兼容项：`onChange` 链拆分、两处环境相关测试断言、`NetworkTLSTests` 去 `waitUntilExit`（超时 + 轮询）、job timeout 45→25 分钟；仍缺无窗口 bench job） | P1 | 用户 · 工程化 |
 | 覆盖率统计（`scripts/coverage.sh`：`swift test --enable-code-coverage` + `llvm-cov`，基线行 57.21% / 区域 67.24% / 函数 60.02–60.06%）+ 静态检查脚本（`scripts/lint.sh`，零依赖，基线 0 失败 0 告警） | ✅ | P2 | 工程化 |
 | 记忆 / 性能收尾：P0-E 残留（binary 只存文件路径，去掉 base64 内嵌 JSON）✅（`perf/body-storage`：≥16 KB 外置 `.trequest/files/<sha256>.bin` + `binaryFile` 引用，旧内联兼容 / 再保存迁移，sha256 校验，孤儿清理；`schemaVersion` 不变——纯追加字段；内存仍读回 base64）；历史大 body 快照 ✅（`RequestHistorySlimming`：raw/GraphQL 4 KB、form/multipart 8 KB、binary 不存数据、单条 64 KB；截断条目禁重放）；辅助窗复用削峰 ✅（H5）；行号尺 / tokenize 热点 ✅（H3/H1）；仍余：`AppModel` 拆分 ⬜、撤销内存快照仍带大 base64（不落盘）⬜ | ✅ / ⬜ | P1 | `docs/MEMORY.md` §6 |
@@ -78,10 +78,11 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 47,500 行（`Sources/` 143 个 Swift 文件），1797 个 XCTest（Core 1392 + App 405）。
+代码约 48,700 行（`Sources/` 147 个 Swift 文件），1838 个 XCTest（Core 1414 + App 424）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
+| 保存响应示例（0.3） | `TRequestCore/Examples/`（`ResponseExample` / `ResponseExampleBuilder` / `ResponseExampleManager`）+ App「保存为示例」按钮与「示例」tab（`ResponseExampleSupport.swift`）+ OpenAPI 导出响应示例；详见 `docs/ARCHITECTURE.md` §16 | `feat/saved-examples` |
 | M0 工程与核心 | SwiftPM 包（`TRequestCore` 纯逻辑 + `TRequestApp` 壳）；`ProjectStore` 原子写 + 自动 `.gitignore` + `project.json`；`{{var}}` 插值；`URLSession` HTTP 发送、body 编码（raw / form / multipart / binary）、重定向策略模型 | `2b1ae31` |
 | Xcode 直跑 | `-sectcreate __TEXT __info_plist` 内嵌 Info.plist，⌘R 直接出正常 app 窗口 | `96d91a7` |
 | mac 原生 UI 重排 | unified toolbar + 分段 tab + 侧栏搜索/右键/拖拽 + 设置窗（⌘,）+ 帮助/快捷键表 | `3c1519e` |
@@ -297,8 +298,8 @@
    理由：所有单测都是纯逻辑，**唯一没验证过的是界面本身**（开发环境无 GUI 权限）；越晚实机验收，越可能一次性爆出一堆交互问题；App Sandbox / Keychain / 文件选择这些只有真机能暴露。验收发现的坑优先级高于任何新功能。
 2. **确认发不发 0.1.0（§0.1 发布门槛 + §3.11 决策清单：版本号、Gitee 镜像、是否公证），然后发首版。**
    理由：`AppIcon.icns`、README（中英）、发版说明、更新器配置、发布管线都已就绪；更新器（appcast + Ed25519）与真实 `make-release.sh` 产物只有存在第一个 Release 之后才真正能被验证。
-3. **按需求排 0.4 候选：保存响应示例、无障碍完善、首次引导 / 空状态、gRPC-Web / Connect 一元调用（可选，见 `docs/GRPC.md`）。**
-   理由：这些是 0.3 清单里剩下的 `⬜` 项；其中 gRPC 路线与是否破例引入依赖要先看 §3.11 的决定。
+3. **按需求排 0.4 候选：无障碍完善、首次引导 / 空状态、gRPC-Web / Connect 一元调用（可选，见 `docs/GRPC.md`）。**
+   理由：这些是 0.3 清单里剩下的 `⬜` 项（保存响应示例已在 0.3 落地）；其中 gRPC 路线与是否破例引入依赖要先看 §3.11 的决定。
 
 > 如果时间只够做一件事：**先做第 1 步**——走真机验收。功能再多，界面没点过就不能算完成。
 

@@ -24,6 +24,7 @@ Sources/
     Models/              请求 / 集合 / 环境 / 凭证引用 / 用例 / 报告（Codable）
     Store/               ProjectStore：项目目录、project.json、.gitignore 模板、读写与迁移
     History/            请求历史：RequestHistoryEntry（请求快照 + 结果摘要 + 响应预览）、RequestHistoryStore（.trequest/history/history.json）
+    Examples/           保存的响应示例：ResponseExample（文本快照模型）、ResponseExampleBuilder（从 HTTPResponse 构造 + 截断 / 敏感头剔除）、ResponseExampleManager（条数 / 总字节上限 + 增删改）
     HTTP/                HTTPClient（URLSession）、body 编码器（json/form/multipart/binary）、重定向/代理/证书
     SSE/                 SSE 客户端与解析器：SSEClient（URLSessionDataDelegate 流式）、SSEParser（WHATWG 增量解析 + 上限）、SSEEventBuffer（界面保留最近 N 条）
     Curl/                cURL 导入（CurlParser：shell 词法 + 选项解析 → APIRequest 草稿 + 警告/错误）与复制为 cURL（CurlGenerator：单引号转义、环境解析、multipart/form/binary）
@@ -313,7 +314,7 @@ my-project/
 **格式**：单个 JSON 文件 `{ "schemaVersion": 1, "entries": [RequestHistoryEntry, ...] }`，条目按时间倒序（新 → 旧）；编码沿用 `JSONCoding`（格式化、键排序、ISO8601 日期、不转义斜杠）。每条 `RequestHistoryEntry`：
 
 - `id`、`timestamp`、`method`、`url`（发送时的原 URL，可能含 `{{变量}}`）、`finalURL`（变量解析 + query 合并后实际发出的 URL；准备失败为 nil）；
-- `request`：**发送那一刻的 `APIRequest` 快照**（URL / 参数 / 请求头 / 请求体 / 认证引用）——「载入到编辑器」与「重新发送」都用它，不是编辑中草稿的后续状态；
+- `request`：**发送那一刻的 `APIRequest` 快照**（URL / 参数 / 请求头 / 请求体 / 认证引用）——「载入到编辑器」与「重新发送」都用它，不是编辑中草稿的后续状态；**不含保存的响应示例**（`examples` 在构造 / 解码时清空，见 §16）；
 - `environmentID` / `environmentName`、`statusCode`、`durationMs`、`byteCount`、`errorMessage`；
 - `responsePreview`（响应文本预览，最多 **4096** 字符）+ `responseContentType`；
 - `requestBodyInfo`（可选新键，旧条目没有 → nil）：请求体快照瘦身标记——`truncated`（快照不完整）、`bodyByteCount`（原始字节数）、`binaryStripped`、`binarySHA256`、`fieldsTrimmed`（64 KB 上限触发时其它字段被裁）。
@@ -441,3 +442,29 @@ my-project/
 - **约定**：新增 / 修改面向用户的文案必须 `L10n.t(zh, en)` 双参齐全（不得裸写中文）；中文参数保持原文；`request` / `collection` / `environment` / `credential` / `history` / `runner` 等术语按 `docs/I18N.md` §4 统一。
 - **测试**：`Tests/TRequestAppTests/L10nTests.swift`（解析 / override / 缓存 / 通知 / 格式化 / 设置读写 / AppModel 联动）；会断言界面文案的 App 测试在 `setUp` 里 `L10n.setLanguageOverride(.simplifiedChinese)` 固定中文（不依赖宿主语言）。
 - **未抽**：`TRequestCore` 的错误 / 警告 / 校验文案（App 层 `describe(error)` 落回 Core 的中文 `localizedDescription`）、`AppUpdaterUI` 的更新区文案——后续单独做。
+
+## 16. 保存响应示例（saved examples，0.3 已落地）
+
+类似 Postman 的 saved example：把一次真实 HTTP 响应存成**文本快照**，跟着请求写进 `collections/<id>.json`（随项目 Git 同步），用于 API 文档 / 回归对照 / 离线查看。Core 在 `Sources/TRequestCore/Examples/`，App 侧 `ResponseExampleSupport.swift` + `AppModel.swift` 的「保存的响应示例」小节 + `ResponsePanelView.swift` 的「示例」tab。
+
+**模型**：`APIRequest.examples: [ResponseExample]`（非可选数组、默认空；空数组编码不写 `examples` 键 → 旧项目 JSON 字节不变；解码缺字段 / 类型不对 → 空数组，坏条目逐条跳过——`LossyResponseExample`：不是对象、或既没有 `name` 也没有 `savedAt` 的对象丢掉，其它缺字段回退默认值）。`ResponseExample`（`Codable` / `Equatable` / `Hashable` / `Sendable`）：`id`、`name`（可重复、不强制唯一；默认名「示例 N」/「Example N」由 App 的 `ResponseExampleSupport.defaultExampleName` 取最小未占用编号）、`savedAt`、`statusCode`、`statusText?`（常见码英文原因短语）、`headers: [ResponseExampleHeader]`（只留非敏感头，按名字不区分大小写排序）、`omittedSensitiveHeaderCount`、`contentType?`、`bodyKind: ResponseBodyKind`（`.text` / `.json` / `.html` / `.xml` / `.image` / `.binary`；`ResponseBodyKind` 为此加了容忍解码的 `Codable`）、`bodyText`、`bodyTruncated`、`bodyByteCount`、`durationMs?`、`requestMethod?`、`requestURL?`（经 `HistoryRedaction.maskURL` 脱敏）。写盘只写有意义的键（nil / 0 / 空数组 / false 不写）。
+
+**构造**（`ResponseExampleBuilder.make(from:name:requestMethod:requestURL:savedAt:id:display:limits:)`，纯逻辑）：
+- **正文只存文本前缀**：文本类（text / json / html / xml）用 `ResponseBody.readPrefix(maxBytes: maxBodyBytes)` 只读前 16 KB（不整份进内存，`totalBytesRead` 可验证），`ResponseBodyDisplay.decodeUTF8Prefix` 去掉末尾不完整 UTF-8 序列再解码（不劈中文）；`bodyByteCount` = 原始响应体总字节数，`bodyTruncated = 存的字节 < 原始字节`；前缀不是合法 UTF-8 → 按二进制占位。
+- **二进制 / 图片只存元信息**：`bodyText = ""`、`bodyKind` 保留 `.image` / `.binary`、`bodyByteCount` 记原大小，不存字节。
+- **敏感响应头不存**：头名命中 `HistoryRedaction.isSensitiveName`（`Set-Cookie` / `Authorization` / `X-Api-Key` / `X-Auth-Token` / `Cookie` …）**整条丢弃**（名字和值都不写），只记 `omittedSensitiveHeaderCount`；其余头保存原值。
+- **请求快照**：`requestMethod` + `requestURL`（`maskURL`：敏感 query 值、userinfo 密码 → `••••`）。
+
+**上限**（`ResponseExampleLimits`，阈值写死一处）：`maxBodyBytes` 16 KB、`maxExamplesPerRequest` 20 条、`maxTotalBytesPerRequest` 100 KB（按 `JSONCoding.encode(examples)` 的项目 JSON 字节数算，含缩进）。**超限策略：淘汰最旧的**（`ResponseExampleManager.add`：先把新示例正文按 16 KB 收口（截了标 `bodyTruncated`、`bodyByteCount` 至少记截前大小），追加到末尾，然后按 `savedAt` 升序（相同按下标靠前先淘汰）删到条数与总字节都合规；**刚新增的那条永不淘汰**，即使它自己就超 100 KB；撞 id 时给新示例换新 id）。返回 `ResponseExampleAddOutcome`（新数组 / `added` / `evictedCount` / `totalBytes`），App 据此提示「已自动淘汰最旧的 N 条」。`remove(id:)`（不存在原样返回）、`rename(id:name:)`（去空白后空名 / 不存在返回 nil，允许重名）。
+
+**历史不带示例**：`RequestHistoryEntry` 的请求快照构造与解码都把 `examples` 清空（示例不是重放快照的一部分，也不计入历史条目 64 KB 上限）。
+
+**App 接线**：
+- `AppModel.draftExamples`（草稿副本，与 `draftRequest()` / `loadDraftFromSelection()` / `resetDraft()` 同步）、`selectedResponseExampleID`。
+- `responseExampleBlockReason`：nil = 可保存；否则给原因（SSE / WebSocket 模式、请求进行中、失败无响应、还没响应、草稿未保存）。`saveDraftResponseExample(name:)` 只在普通 HTTP 响应（含 GraphQL：HTTP + JSON）时可用：用 `response.body` 按需读前缀（不依赖界面已加载的响应文本），`ResponseExampleManager.add` 后经 `applyCollectionChange`（落盘 + 记撤销 + 刷新侧栏）写进请求，`message` 反馈「已保存为示例：名称」；`deleteResponseExample(id:)` / `renameResponseExample(id:name:)` / `selectResponseExample(id:)` 同样走 `applyCollectionChange`；`restore()`（撤销 / 重做）把 `draftExamples` 与集合树同步并清掉失效的选中。
+- UI：`ResponsePanelView` 状态行右侧「保存为示例」按钮（`disabled(model.responseExampleBlockReason != nil)` + 悬停原因）；响应区新增「示例」tab（`ResponseTab.examples`）：左侧 `List`（状态码 + 名称 + 大小 · 时间，右键复制正文 / 重命名 / 删除），右侧详情（名称 / 状态 / Content-Type / 大小 / 时间 / 请求行 + 复制正文 / 重命名 / 删除 + 截断与敏感头提示条 + 等宽只读正文或占位 + 可展开响应头）；没响应但存了示例时切到该请求直接落在「示例」tab，新响应到达切回「响应体」；空状态提示「收到响应后可点『保存为示例』」。
+- 展示模型 `ResponseExamplePresentation`（`ResponseExampleSupport.swift`，纯逻辑）：`defaultExampleName`、`resolve(examples:selectedID:now:)`（选中缺失回退第一条）、`present(_:now:)`（`statusText` / `sizeText` / `savedAtText` / `requestLine` / 占位与截断 / 敏感头提示），文案全部 `L10n.t` 双语。
+
+**OpenAPI 导出**：`OpenAPIExporter` 的 `responses` 在请求有示例时取**第一条** 2xx、未截断、`bodyKind` 为 `.json` 或 `.text` 且正文非空的示例，写成 `responses[<状态码>] = { description: <示例名>, content: { <application/json|text/plain>: { schema, example } } }`（JSON 示例解析后连同推导出的 schema 一起写，解析失败按字符串写）；其它情况（没有可导出示例 / 被截断 / 非 2xx / 二进制图片 / 空正文）保持原来的 `{"200": {"description": "OK"}}`。OpenAPI 导入器不读响应示例（只做导出展示）。
+
+**测试**：`Tests/TRequestCoreTests/ResponseExampleTests.swift`（20 项：构造 / 16 KB 截断不劈中文 / 只读前缀 / 二进制图片占位 / 敏感头剔除 + URL 脱敏 / 条数・总字节淘汰 / 正文收口 / 重名与撞 id / Codable 容错 / 旧 JSON 字节稳定 / ProjectStore 往返 / 历史剥离 / OpenAPI 导出）；`Tests/TRequestAppTests/ResponseExampleAppModelTests.swift`（19 项：保存成功落盘 + 重开 / 默认命名 / 无响应・发送中・失败・SSE・WebSocket・草稿不在集合 / 20 条淘汰 / 二进制占位 / GraphQL 可保存 / 删除・重命名・选中・撤销重做 / 换请求各自示例 / 展示模型与英文文案）。

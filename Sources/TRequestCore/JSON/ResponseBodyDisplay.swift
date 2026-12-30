@@ -25,6 +25,20 @@ public enum ResponseBodyKind: String, Sendable, Equatable {
     case binary
 }
 
+/// `Codable`（`ResponseExample.bodyKind` 落盘用）：未知字符串 / 非字符串一律回退 `.text`，不抛错。
+extension ResponseBodyKind: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        self = ResponseBodyKind(rawValue: raw) ?? .text
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 /// 已知可交给 `NSImage` 预览的栅格图片格式（`image/svg+xml` 不算：按 XML 文本处理，不做图片预览）。
 public enum ResponseImageFormat: String, Sendable, Equatable, CaseIterable {
     case png

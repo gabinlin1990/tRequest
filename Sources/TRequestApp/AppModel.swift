@@ -201,6 +201,10 @@ final class AppModel: ObservableObject {
     @Published var draftPostResponseScript: String = ""
     /// 声明式断言规则（顺序即执行顺序）。
     @Published var draftAssertions: [AssertionRule] = []
+    /// 当前草稿请求保存的响应示例（`APIRequest.examples` 的草稿副本；增删改走 `applyCollectionChange`，可撤销 + 落盘）。
+    @Published var draftExamples: [ResponseExample] = []
+    /// 响应区「示例」里当前选中的示例 id（nil = 没选，展示时回退到第一条）。
+    @Published var selectedResponseExampleID: UUID?
 
     /// 当前草稿是否对应项目里的某条已保存请求。
     @Published private(set) var draftIsPersisted: Bool = false
@@ -1568,6 +1572,167 @@ final class AppModel: ObservableObject {
         )
     }
 
+    // MARK: - 保存的响应示例（`APIRequest.examples`）
+
+    /// 当前草稿是不是 SSE / WebSocket 长连接模式（这些模式的响应不落盘成 HTTPResponse，不能保存为示例）。
+    /// GraphQL 走普通 HTTP，不算（仍然可以保存）。
+    private var draftIsStreamingMode: Bool {
+        guard !draftGraphQLEnabled else { return false }
+        return draftRequestMode == .sse || draftRequestMode == .websocket
+    }
+
+    /// 当前能不能把响应保存为示例：nil = 可以；非 nil = 不能的原因（按钮禁用提示 / 直接调用时的反馈）。
+    var responseExampleBlockReason: String? {
+        if draftIsStreamingMode {
+            return draftRequestMode == .sse
+                ? L10n.t("SSE 事件流不能保存为响应示例", "SSE event streams can't be saved as response examples")
+                : L10n.t("WebSocket 消息不能保存为响应示例", "WebSocket messages can't be saved as response examples")
+        }
+        if isSending {
+            return L10n.t("请求进行中，等响应完成后再保存示例", "A request is in flight; wait for the response before saving an example")
+        }
+        if responseError != nil {
+            return L10n.t("请求没有成功，没有可保存的响应", "The request did not succeed, so there is no response to save")
+        }
+        if response == nil {
+            return L10n.t("还没有响应，先发送一次请求", "No response yet — send the request first")
+        }
+        if !draftIsPersisted {
+            return L10n.t("请先保存请求，再保存响应示例", "Save the request before saving a response example")
+        }
+        return nil
+    }
+
+    /// 响应区「示例」tab 当前要展示的示例（没选 / 选中的已删 → 回退第一条；没有示例 → nil）。
+    var responseExamplePresentation: ResponseExamplePresentation? {
+        ResponseExampleSupport.resolve(examples: draftExamples, selectedID: selectedResponseExampleID)
+    }
+
+    /// 把当前响应保存为示例（保存到当前草稿请求的 `APIRequest.examples`，走 `applyCollectionChange` 落盘 + 记撤销）。
+    ///
+    /// - 只对普通 HTTP 响应（含 GraphQL：它就是 HTTP + JSON）生效；SSE / WebSocket / 发送中 / 失败 / 没有响应 → 拒绝并写 `message`；
+    /// - 响应体从 `response.body` 按需读前缀（最多 16 KB，不依赖界面已加载的响应文本）；敏感响应头不存、二进制只存元信息；
+    /// - 单请求最多 20 条 / 100 KB：超了自动淘汰最旧的，`message` 里说明淘汰条数。
+    @discardableResult
+    func saveDraftResponseExample(name: String? = nil) -> Bool {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return false
+        }
+        if let reason = responseExampleBlockReason {
+            message = reason
+            return false
+        }
+        guard let response else {
+            message = L10n.t("还没有响应，先发送一次请求", "No response yet — send the request first")
+            return false
+        }
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let exampleName = trimmedName.isEmpty ? ResponseExampleSupport.defaultExampleName(existing: draftExamples) : trimmedName
+        let built = ResponseExampleBuilder.make(
+            from: response,
+            name: exampleName,
+            requestMethod: draftMethod.rawValue,
+            requestURL: response.finalURL?.absoluteString ?? draftURL,
+            display: responseDisplay
+        )
+        let outcome = ResponseExampleManager.add(built, to: draftExamples)
+        let updated = outcome.examples
+        guard commitDraftExamples(updated, actionName: L10n.t("保存响应示例", "Save Response Example")) else { return false }
+        draftExamples = updated
+        selectedResponseExampleID = outcome.added.id
+        if outcome.evictedCount > 0 {
+            message = L10n.t(
+                "已保存为示例：\(outcome.added.name)（超出上限，已自动淘汰最旧的 \(outcome.evictedCount) 条）",
+                "Saved as example: \(outcome.added.name) (over the limit, so \(outcome.evictedCount) oldest example(s) were dropped)"
+            )
+        } else {
+            message = L10n.t("已保存为示例：\(outcome.added.name)", "Saved as example: \(outcome.added.name)")
+        }
+        return true
+    }
+
+    /// 删除一条示例（可撤销 + 落盘）。
+    @discardableResult
+    func deleteResponseExample(id: UUID) -> Bool {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return false
+        }
+        guard draftIsPersisted else {
+            message = L10n.t("当前没有选中已保存的请求", "No saved request is selected")
+            return false
+        }
+        guard let target = draftExamples.first(where: { $0.id == id }) else {
+            message = L10n.t("这条示例已经不在了", "That example no longer exists")
+            return false
+        }
+        let updated = ResponseExampleManager.remove(id: id, from: draftExamples)
+        guard commitDraftExamples(updated, actionName: L10n.t("删除响应示例", "Delete Response Example")) else { return false }
+        draftExamples = updated
+        if selectedResponseExampleID == id {
+            selectedResponseExampleID = updated.first?.id
+        }
+        message = L10n.t("已删除示例「\(target.name)」", "Deleted example “\(target.name)”")
+        return true
+    }
+
+    /// 重命名示例（可撤销 + 落盘；名字去首尾空白后为空拒绝，允许与其它示例重名）。
+    @discardableResult
+    func renameResponseExample(id: UUID, name: String) -> Bool {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return false
+        }
+        guard draftIsPersisted else {
+            message = L10n.t("当前没有选中已保存的请求", "No saved request is selected")
+            return false
+        }
+        guard draftExamples.contains(where: { $0.id == id }) else {
+            message = L10n.t("这条示例已经不在了", "That example no longer exists")
+            return false
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            message = L10n.t("示例名不能为空", "Example name cannot be empty")
+            return false
+        }
+        guard let updated = ResponseExampleManager.rename(id: id, name: trimmed, in: draftExamples) else { return false }
+        guard updated != draftExamples else { return true }
+        guard commitDraftExamples(updated, actionName: L10n.t("重命名响应示例", "Rename Response Example")) else { return false }
+        draftExamples = updated
+        message = L10n.t("已重命名为「\(trimmed)」", "Renamed to “\(trimmed)”")
+        return true
+    }
+
+    /// 选中要查看的示例（nil = 取消选中，展示回退到第一条；不存在的 id 忽略）。
+    func selectResponseExample(id: UUID?) {
+        guard let id else {
+            selectedResponseExampleID = nil
+            return
+        }
+        guard draftExamples.contains(where: { $0.id == id }) else { return }
+        selectedResponseExampleID = id
+    }
+
+    /// 把草稿示例列表写进当前请求（`applyCollectionChange`：落盘 + 记撤销 + 刷新侧栏）；不成功时保持原状。
+    private func commitDraftExamples(_ updated: [ResponseExample], actionName: String) -> Bool {
+        var request = draftRequest()
+        request.examples = updated
+        let messageBefore = message
+        let ok = applyCollectionChange(named: actionName) { collections in
+            var touched = false
+            for index in collections.indices where collections[index].updateRequest(request) {
+                touched = true
+            }
+            return touched
+        }
+        if !ok, message == messageBefore {
+            message = L10n.t("当前请求不在任何集合里，未能保存示例", "This request is not in any collection, so the example could not be saved")
+        }
+        return ok
+    }
+
     // MARK: - 请求历史（记录 / 重放 / 载入 / 删除 / 清空）
 
     /// 把一条记录追加进历史并落盘（`.trequest/history/history.json`）。写失败只更新 `message`，不打断调用方。
@@ -1715,6 +1880,8 @@ final class AppModel: ObservableObject {
         draftPreRequestScript = ""
         draftPostResponseScript = ""
         draftAssertions = []
+        draftExamples = []
+        selectedResponseExampleID = nil
         draftIsPersisted = false
         refreshVariableHintNow()
     }
@@ -1883,7 +2050,8 @@ final class AppModel: ObservableObject {
             timeoutOverride: draftTimeoutOverride,
             redirectPolicyOverride: draftRedirectPolicyOverride,
             variables: draftVariables,
-            graphQL: graphQL
+            graphQL: graphQL,
+            examples: draftExamples
         )
     }
 
@@ -1918,6 +2086,8 @@ final class AppModel: ObservableObject {
         draftPreRequestScript = request.preRequestScript
         draftPostResponseScript = request.postResponseScript
         draftAssertions = request.assertions
+        draftExamples = request.examples
+        selectedResponseExampleID = nil
         resetDraftBodyBuffers()
         draftBodyKind = BodyEditorSupport.kind(for: request.body)
         switch request.body {
@@ -2651,6 +2821,11 @@ final class AppModel: ObservableObject {
         } else if let restoredPrimary, let restored = request(withID: restoredPrimary) {
             if draftID == restoredPrimary, draftIsPersisted {
                 if draftName != restored.name { draftName = restored.name }
+                // 撤销 / 重做可能把示例改回去了（保存 / 删除 / 重命名示例都记撤销）：草稿的示例列表跟着集合树同步。
+                if draftExamples != restored.examples { draftExamples = restored.examples }
+                if let selected = selectedResponseExampleID, !draftExamples.contains(where: { $0.id == selected }) {
+                    selectedResponseExampleID = nil
+                }
             } else {
                 loadDraftFromSelection()
             }

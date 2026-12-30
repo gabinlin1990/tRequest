@@ -22,6 +22,7 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
     public var url: String
     /// 请求快照：发送那一刻的 `APIRequest`（方法 / 原 URL / 参数 / 头 / 请求体 / 认证引用）。
     /// 「载入到编辑器」与「重新发送」都用它，不是编辑中草稿的后续状态。
+    /// 不含保存的响应示例（`examples` 恒为空数组，历史不存示例）。
     public var request: APIRequest
     /// 实际发出的最终 URL（`{{变量}}` 解析 + query 合并后）；请求准备失败时为 nil。
     public var finalURL: String?
@@ -66,7 +67,10 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
         self.method = method ?? request.method
         // 脱敏在这里统一做（构造 → 落盘 / 内存里都是脱敏后的值；幂等）。
         self.url = HistoryRedaction.maskURL(url ?? request.url)
-        self.request = HistoryRedaction.redact(request)
+        // 请求快照不带保存的响应示例（示例是单独一份响应快照，不属于重放快照；否则历史条目会成倍膨胀）。
+        var snapshot = HistoryRedaction.redact(request)
+        snapshot.examples = []
+        self.request = snapshot
         self.finalURL = finalURL.map { HistoryRedaction.maskURL($0) }
         self.environmentID = environmentID
         self.environmentName = environmentName
@@ -106,6 +110,7 @@ public struct RequestHistoryEntry: Codable, Identifiable, Hashable, Sendable {
         self.timestamp = (try? container.decodeIfPresent(Date.self, forKey: .timestamp)) ?? .distantPast
         self.method = (try? container.decodeIfPresent(HTTPMethod.self, forKey: .method)) ?? request.method
         self.url = (url ?? request.url)
+        request.examples = []
         self.request = request
         self.finalURL = finalURL
         self.environmentID = try? container.decodeIfPresent(UUID.self, forKey: .environmentID)
