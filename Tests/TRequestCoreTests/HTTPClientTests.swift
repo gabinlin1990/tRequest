@@ -248,4 +248,36 @@ final class HTTPClientTests: XCTestCase {
         XCTAssertEqual(query.first(where: { $0.name == "added" })?.value, "2")
         XCTAssertEqual(urlRequest.timeoutInterval, 60)
     }
+
+    // MARK: - send(RequestPreparation)
+
+    func testSendPreparedRequestSendsResolvedFields() async throws {
+        MockURLProtocol.reset(stub: .init(statusCode: 200, headers: ["Content-Type": "text/plain"], body: Data("ok".utf8)))
+        let request = APIRequest(
+            method: .post,
+            url: "{{baseUrl}}/items",
+            headers: [KeyValueItem(key: "X-Trace", value: "{{trace}}")],
+            body: .rawText("hello {{name}}")
+        )
+        let environment = APIEnvironment(
+            name: "E",
+            variables: [
+                KeyValueItem(key: "baseUrl", value: "https://api.test"),
+                KeyValueItem(key: "trace", value: "t-1"),
+                KeyValueItem(key: "name", value: "张三")
+            ]
+        )
+        let preparation = try RequestPreparer.prepare(request, environment: environment)
+        XCTAssertTrue(preparation.unresolved.isEmpty)
+
+        let response = try await makeClient().send(preparation, timeout: 10)
+        XCTAssertEqual(response.statusCode, 200)
+
+        let sent = try XCTUnwrap(MockURLProtocol.requests.first)
+        XCTAssertEqual(sent.httpMethod, "POST")
+        XCTAssertEqual(sent.url?.absoluteString, "https://api.test/items")
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "X-Trace"), "t-1")
+        let body = try XCTUnwrap(MockURLProtocol.bodies.first ?? nil)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), "hello 张三")
+    }
 }

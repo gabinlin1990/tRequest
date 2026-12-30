@@ -107,7 +107,7 @@ my-project/
 ## 7. 里程碑
 
 - **M0 骨架**（已落地）：SwiftPM 工程 + 核心模型 + `ProjectStore` + `.gitignore` 模板 + GET/POST 发送 + 最小 SwiftUI 窗口，能跑能测。落地时的两点偏差：`.trequest/certs` 目录留到 M2 客户端证书一起建；M0 未注入鉴权头（`APIAuthRef` 只做存取）。
-- **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。
+- **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。（环境切换 / 变量解析 / 环境编辑器 / 未定义变量提示已落地，实现见 §9；集合/全局变量、secret 变量、自动补全仍待做。）
 - **M2 凭证仓库**：Keychain + 加密 vault、Basic/API Key/Bearer、凭证引用解析、鉴权头注入。
 - **M2.5 GraphQL**：GraphQL 请求编辑（query/mutation + variables + operationName，复用 HTTP 层）、响应 `data` / `errors` 分区展示、schema 内省与补全（可后置）。订阅（subscription）依赖 WebSocket，随后期里程碑。
 - **M3 脚本 + 断言**：JSC 沙箱、前置/后置、断言套件、上下文链式传递。
@@ -119,3 +119,40 @@ my-project/
 ## 8. 明确不做的
 
 见 `docs/PRD.md` 第三节（不做 RPA 录制、云同步/协作、压测、复杂大盘、跨平台、自动合并 Git 冲突、凭证上第三方服务器）。协议范围不在此列：HTTP/REST、GraphQL、SSE、WebSocket、gRPC 都在范围内，按 §7 里程碑分阶段落地。
+
+## 9. 变量与环境（M1 落地）
+
+**写法**：请求的 URL / query 的 key、value / 请求头的 key、value / 请求体里会被替换的文本（raw 正文、form-urlencoded 的 key、value、multipart 的 text 的 name、value 与 file 的 name、path；binary 的 base64 不替换、multipart 的 contentType 不替换——与 `BodyEncoder` 一致）里写 `{{变量名}}`。
+
+**变量作用域与优先级**（就近覆盖，`RequestPreparer.prepare` 合并成一张变量表）：
+
+1. `overrides`（最高，`prepare(..., overrides:)` 传入；这是给请求级 / 脚本级覆盖留的扩展点，目前请求模型里还没有独立变量表）；
+2. 环境变量（`APIEnvironment.variableContext`：启用且 key 非空的条目；同名 key 后写的覆盖先写的）；
+3. 以后要加的集合 / 项目 / 全局级变量：在 `RequestPreparer.mergedContext` 里往 `context` 合并即可（优先级排在 overrides 之下、环境变量之上或之下按届时的 PRD 定），`VariableResolver` 和调用方都不用改。
+
+**占位符边界**（`VariableResolver`）：
+
+- 两端空白裁掉：`{{ var }}` 等同 `{{var}}`；变量名区分大小写。
+- 环境变量值为空 / 纯空白算「已定义」，替换成空串；`enabled = false` 等于没定义。
+- 未定义的普通变量：原样保留 `{{xxx}}`（不删、不报错、不拦发送），并收进诊断 `missingVariables`。
+- `{{cred:<id>}}`：凭证命名空间，**绝不**从普通变量上下文取（环境里手写 `cred:xxx` 也没用），只交给 `extraProvider`（M2 凭证仓库）。没 provider 或 provider 返回 nil → 原样保留，收进 `missingCredentials`（记 id）。
+- 空占位符 `{{}}` 仍按老规矩查 `context[""]`，查不到就原样保留、不报未定义（没名字）。
+- 没有闭口的 `{{`、嵌套 `{{a{{b}}}}` 行为同 M0（见 `VariableResolverTests`）。
+- 单遍替换：环境值里再出现 `{{...}}` 不会二次解析（例如变量 `token = {{cred:x}}` 引用后得到字面量 `{{cred:x}}`，M2 定是否递归）。
+
+**请求准备**（`RequestPreparer` → `RequestPreparation`）：
+
+- `prepare`：解析出最终 method / URL（含合并后的 query）/ 请求头 `[HeaderField]`（同名头不区分大小写后者覆盖前者，含编码器补的 Content-Type）/ 请求体字节 / `unresolved: UnresolvedPlaceholders`（`variables` + `credentials`，按 URL → query → headers → body 出现顺序去重）。
+- `unresolved.hint`：给界面的一句话提示，如「未定义变量：userId、query；未解析凭证：sso」。
+- `diagnose`：只扫占位符字符串，不编码 body、不读 multipart 文件、不发请求——App 请求区顶部的小字提示条实时用它（`AppModel.draftVariableHint`）。
+- `HTTPClient.buildURLRequest` 与 `send(_:variables:...)` 都走 `prepare`（行为与 M0 一致）；新增 `send(_ preparation:, timeout:)` 直接发 `RequestPreparation`，App 的 `send()` 用这条。
+
+**环境存储**：
+
+- `environments/<id>.json`（进 Git，可合并）：`APIEnvironment` 容忍解码；`ProjectStore.listEnvironments / save(environment:) / delete(environmentID:)`。改名不换文件（id 是文件名）。
+- `EnvironmentEditing`：纯逻辑增删改——重名自动加「 2」「 3」、空名忽略、id 保留、按名称本地化排序、`restoredSelection`。
+- 当前选中的环境：**按项目**存在 `.trequest/state.json`（`ProjectLocalState.selectedEnvironmentID`，`.trequest/` 已 gitignore，不进 Git）；没有记录或存着的环境已被删 → 「无环境」（不自动改选别的环境）。App 切换环境即写盘，打开项目时恢复。
+- 环境编辑器：菜单「环境 → 管理环境…」打开独立窗口（`EnvironmentManagerView`）；左侧环境列表 + 新建 / 重命名（alert 输入）/ 删除（先确认），右侧复用 `KeyValueEditor` 编辑变量表；结构操作立即写盘，变量表编辑 0.5s 防抖写盘（关窗 / 换项目时 `flushEnvironmentSaves()` 立刻落盘）。
+- 菜单「环境」：`无环境` + 动态环境列表（Toggle 打勾当前环境）+「管理环境…」。
+
+**留给后续**：M2 凭证仓库通过 `credentialProvider` / `extraProvider` 接上 `{{cred:id}}`；secret 变量（值存 vault、打码显示）与变量自动补全尚未做；集合 / 请求级作用域预留了 `overrides` 入口。

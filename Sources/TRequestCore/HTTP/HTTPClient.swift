@@ -80,8 +80,11 @@ public struct HTTPClient: @unchecked Sendable {
 
     /// 发送请求。
     ///
+    /// 内部走 `RequestPreparer.prepare`（URL / 头 / query / body 都会做 `{{变量}}` 插值；
+    /// 未定义变量原样保留，这里不拦发送——要提示用户请先自己 `prepare` 再发 `send(_:timeout:)`）。
+    ///
     /// - Parameters:
-    ///   - request: 请求定义（URL / 头 / query / body 都会做 `{{变量}}` 插值）。
+    ///   - request: 请求定义。
     ///   - variables: 变量上下文（环境变量）。
     ///   - timeout: 单请求超时秒数。
     ///   - redirectPolicy: 覆盖实例默认重定向策略。
@@ -92,9 +95,19 @@ public struct HTTPClient: @unchecked Sendable {
         redirectPolicy: HTTPRedirectPolicy? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
+        let preparation = try RequestPreparer.prepare(request, variables: variables)
+        return try await send(preparation, timeout: timeout, redirectPolicy: redirectPolicy)
+    }
 
-        let resolver = VariableResolver(context: variables)
-        let urlRequest = try buildURLRequest(request, resolver: resolver, timeout: timeout)
+    /// 直接发送已经准备好的请求（变量已解析，见 `RequestPreparer.prepare`）。
+    public func send(
+        _ preparation: RequestPreparation,
+        timeout: TimeInterval = 60,
+        redirectPolicy: HTTPRedirectPolicy? = nil
+    ) async throws -> HTTPResponse {
+        try Task.checkCancellation()
+
+        let urlRequest = preparation.makeURLRequest(timeout: timeout)
         let policy = redirectPolicy ?? self.redirectPolicy
         let delegate = RedirectPolicyDelegate(policy: policy)
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
@@ -131,56 +144,13 @@ public struct HTTPClient: @unchecked Sendable {
     // MARK: - 构造请求
 
     /// 组装 `URLRequest`（变量插值 + 头 + 请求体）。也可单独调用做测试。
+    /// 逻辑都在 `RequestPreparer` 里，这里只是把准备好的请求变成 `URLRequest`。
     public func buildURLRequest(
         _ request: APIRequest,
         resolver: VariableResolver,
         timeout: TimeInterval = 60
     ) throws -> URLRequest {
-        let rawURLString = resolver.resolve(request.url).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard var components = URLComponents(string: rawURLString) else {
-            throw HTTPClientError.invalidURL(rawURLString)
-        }
-
-        // 追加 query 参数（保留 URL 里已经写死的参数）。
-        let extraQueryItems = request.queryItems.compactMap { item -> URLQueryItem? in
-            guard item.isUsable else { return nil }
-            let key = resolver.resolve(item.key)
-            let value = resolver.resolve(item.value)
-            return URLQueryItem(name: key, value: value)
-        }
-        if !extraQueryItems.isEmpty {
-            components.queryItems = (components.queryItems ?? []) + extraQueryItems
-        }
-
-        guard let url = components.url else {
-            throw HTTPClientError.invalidURL(rawURLString)
-        }
-
-        var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = request.method.rawValue
-        urlRequest.timeoutInterval = timeout
-        urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
-
-        // 请求头（后写的覆盖先写的）。
-        var hasExplicitContentType = false
-        for item in request.headers where item.isUsable {
-            let key = resolver.resolve(item.key).trimmingCharacters(in: .whitespaces)
-            let value = resolver.resolve(item.value)
-            if key.caseInsensitiveCompare("Content-Type") == .orderedSame {
-                hasExplicitContentType = true
-            }
-            urlRequest.setValue(value, forHTTPHeaderField: key)
-        }
-
-        // 请求体。
-        if let encoded = try BodyEncoder.encode(request.body, resolver: resolver) {
-            urlRequest.httpBody = encoded.data
-            if !hasExplicitContentType, let contentType = encoded.contentType {
-                urlRequest.setValue(contentType, forHTTPHeaderField: "Content-Type")
-            }
-        }
-
-        return urlRequest
+        try RequestPreparer.prepare(request, resolver: resolver).makeURLRequest(timeout: timeout)
     }
 
     // MARK: - 发送（支持取消）

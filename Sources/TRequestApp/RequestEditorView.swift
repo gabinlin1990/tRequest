@@ -21,6 +21,7 @@ struct RequestEditorView: View {
         VStack(spacing: 0) {
             nameBar
             tabBar
+            variableHintBar
             Hairline()
             tabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -85,6 +86,28 @@ struct RequestEditorView: View {
             return "请求体"
         case .auth:
             return "认证"
+        }
+    }
+
+    // MARK: - 未解析占位符提示（一条小字，不打扰、不弹窗）
+
+    @ViewBuilder
+    private var variableHintBar: some View {
+        if let hint = model.draftVariableHint {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .help("在环境里补上这些变量，或检查拼写。没解析的占位符会原样保留并发出去。")
         }
     }
 
