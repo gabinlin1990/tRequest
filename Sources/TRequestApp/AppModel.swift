@@ -47,6 +47,19 @@ enum CurlImportOutcome: Equatable {
     case failed([String])
 }
 
+/// 响应体文本区当前显示的一份状态（Raw/Text 原文或 Pretty 后的文本，只保留一份）。
+struct ResponseTextViewState: Equatable {
+    var text: String
+    /// 当前 `text` 是否是 Pretty 格式化后的结果。
+    var isPretty: Bool
+    /// 是否因为超过 `bodyPreviewLimit` 只读/显示了前缀。
+    var isTruncated: Bool
+    /// 响应体完整字节数（footer 提示用）。
+    var totalByteCount: Int
+    /// 用户切到 Pretty，但响应声明 JSON 却解析失败（界面按原文显示并给提示）。
+    var prettyFailed: Bool
+}
+
 /// 界面状态（全部在 MainActor 上）。所有错误只提示，不崩。
 @MainActor
 final class AppModel: ObservableObject {
@@ -142,20 +155,23 @@ final class AppModel: ObservableObject {
     @Published var response: HTTPResponse? {
         didSet {
             guard response != oldValue else { return }
-            // 响应体分类 / 截断 / Pretty 文本在响应到达时算一次（大文本不在视图 body 里反复扫描）
-            responseDisplay = response.map {
-                ResponseBodyDisplay.make(
-                    contentType: $0.contentType,
-                    body: $0.body,
-                    characterLimit: AppModel.bodyPreviewLimit
-                )
-            }
+            // 只清派生缓存（不预计算）：分类 / 文本 / Pretty 都由视图按需触发。
+            clearResponseDerivedState()
         }
     }
-    /// 响应体查看器的派生数据（跟着 `response` 一起更新）。
+    /// 响应体分类（Content-Type + 头 4 KB 嗅探；视图需要时由 `ensureResponseDisplayLoaded()` 按需算）。
     @Published private(set) var responseDisplay: ResponseBodyDisplay?
+    /// 当前显示的一份响应文本（Raw/Text 原文或 Pretty 结果；同一时间只留一份）。
+    @Published private(set) var responseTextView: ResponseTextViewState?
+    /// 下载进度（`isSending` 时由进度回调驱动；完成 / 失败 / 取消清空）。
+    @Published var downloadProgress: HTTPDownloadProgress?
     @Published var responseError: String?
     @Published var isSending: Bool = false
+
+    /// 响应体分类缓存对应的响应体文件（换响应即失效）。
+    private var responseDisplayForFile: URL?
+    /// 发送代次：每次开始 / 取消 / 结束 +1，迟到的进度回调据此丢弃。
+    private var sendGeneration = 0
 
     // MARK: - 请求历史（`.trequest/history/history.json`，不进 Git）
 
@@ -436,6 +452,9 @@ final class AppModel: ObservableObject {
     private func startSend(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
         responseError = nil
         response = nil
+        downloadProgress = nil
+        sendGeneration &+= 1
+        let generation = sendGeneration
 
         // 超时秒数在「设置」里改（@AppStorage 键 requestTimeoutSeconds）。
         let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
@@ -462,11 +481,21 @@ final class AppModel: ObservableObject {
         }
 
         isSending = true
-        let client = HTTPClient(configuration: urlSessionConfiguration)
+        // 响应体流式落盘到项目 `.trequest/cache/`（没打开项目时落系统临时目录）。
+        let client = HTTPClient(configuration: urlSessionConfiguration, storageDirectory: responseCacheDirectory())
         sendTask = Task { [weak self] in
             do {
-                let result = try await client.send(preparation, timeout: timeout)
+                let result = try await client.send(preparation, timeout: timeout) { [weak self] bytesReceived, expectedBytes in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isSending, self.sendGeneration == generation else { return }
+                        self.downloadProgress = HTTPDownloadProgress(
+                            bytesReceived: bytesReceived,
+                            expectedBytes: expectedBytes
+                        )
+                    }
+                }
                 guard let self else { return }
+                self.finishSendGeneration()
                 self.response = result
                 self.responseError = nil
                 self.isSending = false
@@ -483,11 +512,13 @@ final class AppModel: ObservableObject {
             } catch is CancellationError {
                 guard let self else { return }
                 // 取消不记历史（没有结果的半次请求，留着只会污染列表）。
+                self.finishSendGeneration()
                 self.responseError = "请求已取消"
                 self.isSending = false
             } catch {
                 guard let self else { return }
                 let errorText = "请求失败：\(self.describe(error))"
+                self.finishSendGeneration()
                 self.responseError = errorText
                 self.isSending = false
                 let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
@@ -502,11 +533,103 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 结束一次发送：代次 +1（丢弃迟到的进度回调）并清空进度条。
+    private func finishSendGeneration() {
+        sendGeneration &+= 1
+        downloadProgress = nil
+    }
+
     /// 取消进行中的请求。
     func cancel() {
         sendTask?.cancel()
         sendTask = nil
         isSending = false
+        finishSendGeneration()
+    }
+
+    // MARK: - 响应体按需读取（懒分类 / 懒文本 / 懒解析）
+
+    /// 当前项目的响应体缓存目录（`.trequest/cache/`；没打开项目时为 nil → HTTPClient 用系统临时目录）。
+    private func responseCacheDirectory() -> URL? {
+        store?.cacheDirectoryURL
+    }
+
+    private func clearResponseDerivedState() {
+        responseDisplay = nil
+        responseDisplayForFile = nil
+        responseTextView = nil
+    }
+
+    /// 按需分类当前响应体：只读开头最多 4 KB（Content-Type + 魔数 / 控制字节），
+    /// 不解码整段、不解析 JSON。视图在响应变化 / 响应体 tab 出现时调用。
+    func ensureResponseDisplayLoaded() {
+        guard let response else { return }
+        _ = ensureDisplay(for: response)
+    }
+
+    @discardableResult
+    private func ensureDisplay(for response: HTTPResponse) -> ResponseBodyDisplay {
+        if let responseDisplay, responseDisplayForFile == response.body.fileURL { return responseDisplay }
+        let display = ResponseBodyDisplay.classify(contentType: response.contentType, body: response.body)
+        responseDisplay = display
+        responseDisplayForFile = response.body.fileURL
+        return display
+    }
+
+    /// 按需加载响应体显示文本（同一时间只保留当前模式的一份）：
+    /// - `pretty == false`：只从文件读文本前缀（不解析 JSON）；
+    /// - `pretty == true`：才对该片段跑 `JSONTools.prettyJSON`（只有 JSON、未截断、且解析成功才用格式化结果；
+    ///   否则回退原文并标记 `prettyFailed`）。
+    func loadResponseText(pretty: Bool) {
+        guard let response else { return }
+        let display = ensureDisplay(for: response)
+        guard !display.isBinary, !display.isImage else { return }
+
+        if pretty {
+            if let state = responseTextView, state.isPretty || state.prettyFailed { return }
+            let rawText: String
+            let truncated: Bool
+            let totalBytes: Int
+            if let state = responseTextView, !state.isPretty {
+                rawText = state.text
+                truncated = state.isTruncated
+                totalBytes = state.totalByteCount
+            } else {
+                let slice = ResponseTextSlice.read(from: response.body, characterLimit: Self.bodyPreviewLimit)
+                rawText = slice.text
+                truncated = slice.isTruncated
+                totalBytes = slice.totalByteCount
+            }
+            if display.isJSON, !truncated, let pretty = JSONTools.prettyJSON(rawText) {
+                responseTextView = ResponseTextViewState(
+                    text: pretty,
+                    isPretty: true,
+                    isTruncated: false,
+                    totalByteCount: totalBytes,
+                    prettyFailed: false
+                )
+            } else {
+                responseTextView = ResponseTextViewState(
+                    text: rawText,
+                    isPretty: false,
+                    isTruncated: truncated,
+                    totalByteCount: totalBytes,
+                    prettyFailed: display.isJSON && !truncated
+                )
+            }
+            return
+        }
+
+        // Raw / Text：已经有一份非 Pretty 的文本就直接用。
+        if let state = responseTextView, !state.isPretty { return }
+        let slice = ResponseTextSlice.read(from: response.body, characterLimit: Self.bodyPreviewLimit)
+        responseTextView = ResponseTextViewState(
+            text: slice.text,
+            isPretty: false,
+            isTruncated: slice.isTruncated,
+            totalByteCount: slice.totalByteCount,
+            prettyFailed: false
+        )
     }
 
     // MARK: - 请求历史（记录 / 重放 / 载入 / 删除 / 清空）

@@ -44,7 +44,7 @@ docs/
 
 UI 选 SwiftUI 的理由：表单/列表/导航这类界面用 SwiftUI 代码量最小、原生控件天然合规；性能敏感的编辑器（JSON 正文、响应体）用 `NSViewRepresentable` 包 `NSTextView`。tShot 用 AppKit 是因为满是自绘窗口，这里不是同类问题。
 
-代码编辑器 / 只读代码查看器统一走组件 `TRequestApp/CodeTextEditor.swift`（`NSTextView` 包在 `NSScrollView` 里：等宽字体、行号尺、关智能替换、Tab 插空格、系统查找条 `usesFindBar`、系统语义色 JSON 高亮、自带撤销栈；`Components.swift` 的 `CodeEditor` 是它的 SwiftUI 便利包装，请求体与响应体共用）。JSON 的容错词法扫描、校验（行列）、保序 2 空格格式化 / 压缩在 `TRequestCore/JSON/`（自写扫描 + 递归下降，不走 `JSONSerialization`，键序 / 数字原文 / 转义逐字保留）；响应体分类（JSON / HTML / XML / 文本 / 二进制）、200,000 字符截断与 Pretty 文本派生在 `ResponseBodyDisplay.swift`，响应到达时算一次。
+代码编辑器 / 只读代码查看器统一走组件 `TRequestApp/CodeTextEditor.swift`（`NSTextView` 包在 `NSScrollView` 里：等宽字体、行号尺、关智能替换、Tab 插空格、系统查找条 `usesFindBar`、系统语义色 JSON 高亮、自带撤销栈；`Components.swift` 的 `CodeEditor` 是它的 SwiftUI 便利包装，请求体与响应体共用）。JSON 的容错词法扫描、校验（行列）、保序 2 空格格式化 / 压缩在 `TRequestCore/JSON/`（自写扫描 + 递归下降，不走 `JSONSerialization`，键序 / 数字原文 / 转义逐字保留）；响应体分类（JSON / HTML / XML / 文本 / 图片 / 二进制）在 `ResponseBodyDisplay.swift`（只看 Content-Type + 前 4 KB，不解码整段、不解析 JSON）；文本显示片段在 `ResponseTextSlice.swift`（按 `limit × 4` 字节前缀解码、按 Character 截断）；Pretty 格式化只在用户切到 Pretty 时按需对该片段跑 `JSONTools.prettyJSON`（默认 Raw 不解析），显示文本同一时间只留一份（`AppModel.responseTextView`）。
 
 ## 1. 项目目录模型（Git 为单元）
 
@@ -121,9 +121,9 @@ my-project/
 
 ## 4. HTTP 层
 
-- `URLSession` + 自定义 `URLSessionDelegate`（证书校验、客户端证书、重定向策略），`URLSessionConfiguration` 承担超时与代理；上传/下载用 `URLSessionDownloadTask` / `uploadTask` 支持流式与进度；取消即 `task.cancel()`。
-- 请求体编码器各自独立可测：raw(JSON/XML/text)、`application/x-www-form-urlencoded`、`multipart/form-data`（文件流式读）、binary。
-- 响应体超过阈值不落内存大块，落 `.trequest/cache/`，界面拿引用。
+- `URLSession` + 自定义 `URLSessionDelegate`（证书校验、客户端证书、重定向策略），`URLSessionConfiguration` 承担超时与代理；**下载**用 `URLSessionDataDelegate` 流式把响应体写到落盘文件（`<项目>/.trequest/cache/response-<uuid>.body`，无项目时系统临时目录 `tRequest-response-cache/`），进度经节流回调（`HTTPDownloadProgress`）推到 `AppModel.downloadProgress`，取消即 `task.cancel()` 并删除写了一半的临时文件；**上传**流式（`uploadTask(fromFile:)` / multipart 文件分片落盘拼装）尚未做，见 `docs/MEMORY.md` §6.1 P0-E。
+- 请求体编码器各自独立可测：raw(JSON/XML/text)、`application/x-www-form-urlencoded`、`multipart/form-data`、binary（当前仍整块在内存编码，上传流式待做）。
+- 响应体不常驻内存：`HTTPResponse` 只持 `ResponseBody`（文件 URL + 字节数，`deinit` 删临时文件）；按需读 API `readPrefix` / `read(range:)` / `readRange`；分类读前 4 KB、文本片段读 `limit × 4` 字节前缀、历史预览读前 4 KB、「另存为…」直接 `copyItem` 拷文件、图片预览 `CGImageSourceCreateWithURL` 从文件下采样；新响应替换旧响应时旧文件随 `ResponseBody` 释放删除，缓存目录首次使用扫掉 24 小时以上遗留文件。
 - **SSE** 归这一层顺带做：`URLSession` 的 `AsyncBytes` 逐行解析 `text/event-stream`，界面增量展示事件、可取消。
 - **其他协议**（各自独立模块，不污染 REST 的 `HTTPClient`）：GraphQL 复用 HTTP 层，只是请求体/响应体结构化（`GraphQL/`）；WebSocket 走 `URLSessionWebSocketTask`（`WebSocket/`，后期）；gRPC 走 HTTP/2（后期，需评估零第三方依赖下自研 HTTP/2 帧的成本，必要时发版前单独评审是否引入依赖）。
 
@@ -201,7 +201,7 @@ my-project/
 - `environmentID` / `environmentName`、`statusCode`、`durationMs`、`byteCount`、`errorMessage`；
 - `responsePreview`（响应文本预览，最多 **4096** 字符）+ `responseContentType`。
 
-**不存完整响应体，也不存响应头**：`responsePreview` 由 `RequestHistoryPreview.make` 生成——空 body / 二进制（NUL / 控制字符）/ 非法 UTF-8 一律 nil，文本只在最多 `limit × 4` 字节的前缀上解码再按 `Character` 截断到 4096 字符（大响应体不会被整段拷成字符串）。
+**不存完整响应体，也不存响应头**：`responsePreview` 由 `RequestHistoryPreview.make` 从落盘文件生成——只读前 4 KB（`previewByteLimit`）；空 body / 二进制（NUL / 控制字符）/ 非法 UTF-8 一律 nil，文本在 4 KB 前缀上解码再按 `Character` 截断到 4096 字符（大响应体不会被整段读进内存）。
 
 **上限与文件大小**：`RequestHistoryStore` 默认最多保留最近 **200** 条（`defaultLimit`），`append` / `save` 超出丢最旧。因为每条只有请求快照 + ≤ 4 KB 预览 + 元数据，文件大小有上界（一般几百 KB 量级），不会随响应体大小或使用时长无限增长。
 

@@ -60,36 +60,31 @@ public enum ResponseImageFormat: String, Sendable, Equatable, CaseIterable {
     }
 }
 
-/// 响应体查看器要显示的派生数据：分类、截断后的文本、Pretty 文本。
+/// 响应体分类结果：只看 Content-Type + 开头几 KB（魔数 / 控制字节），**不解码整段、不解析 JSON**。
 ///
-/// 在响应到达时算一次（`AppModel.responseDisplay`），视图渲染时不再重复扫描 / 校验大文本。
+/// 文本显示 / Pretty 格式化是分开的按需步骤（见 `ResponseTextSlice` 与 `AppModel.loadResponseText`）：
+/// 分类不触发 `validateJSON` / `prettyJSON` / `tokenize`（`docs/MEMORY.md` §3.1 R3 / R4）。
 public struct ResponseBodyDisplay: Equatable, Sendable {
     /// 展示截断阈值（按 `Character` 计）：超过就只显示前这么多字符。
     /// 200,000 个字符对纯 ASCII 响应约 200 KB。
     public static let defaultCharacterLimit = 200_000
+    /// 分类嗅探最多读的字节数（Content-Type 之外只看开头 4 KB）。
+    public static let sniffByteLimit = 4096
 
     public let kind: ResponseBodyKind
     /// 工具条上的小标签：JSON / HTML / XML / Text / Binary / 图片（image/png）。
     public let label: String
     /// 原始 Content-Type 头（可能带 charset 等参数；没有就是 nil）。
     public let contentType: String?
-    /// 解码后的文本（截断到 `characterLimit`）；图片 / 二进制响应为 nil。
-    public let text: String?
-    /// 解码后整段文本的字符数（未截断前）。
-    public let totalCharacterCount: Int
-    /// 是否因为超过 `characterLimit` 被截断。
-    public let isTruncated: Bool
-    /// 是否按 JSON 展示（Content-Type 含 json，或内容本身校验通过）。
-    public let isJSON: Bool
-    /// 只有「是 JSON + 没被截断 + 校验通过」才有：2 空格缩进、保序的格式化文本。
-    public let prettyText: String?
-    /// 图片格式：只有 `.image` 且是已知可预览栅格格式（png/jpeg/gif/webp/heic/heif/tiff/bmp/ico）时有值；
+    /// 图片格式：只有 `.image` 且是已知可预览栅格格式时有值；
     /// 未知的 `image/x-foo` 仍归 `.image`，但这里为 nil（App 回退「无法解码 / 无法预览」）。
     public let imageFormat: ResponseImageFormat?
 
     public var isBinary: Bool { kind == .binary }
     public var isImage: Bool { kind == .image }
-    /// 是否是可直接交给 `NSImage(data:)` 尝试解码的图片（`.image` + 已知栅格格式）。
+    /// 是否按 JSON 展示（Content-Type 含 json，或开头像 JSON；不看校验结果）。
+    public var isJSON: Bool { kind == .json }
+    /// 是否是可直接解码预览的图片（`.image` + 已知栅格格式）。
     public var isImagePreviewable: Bool { kind == .image && imageFormat != nil }
 
     /// 图片响应展示用的 MIME：优先响应头声明的 essence，其次由魔数识别的格式推出。
@@ -100,121 +95,152 @@ public struct ResponseBodyDisplay: Equatable, Sendable {
         return imageFormat?.mimeType
     }
 
-    /// 从响应原始字节 + Content-Type 派生展示数据。
+    /// 从响应体文件分类：最多读前 `sniffByteLimit` 字节（不解码整份、不解析 JSON）。
+    public static func classify(contentType: String?, body: ResponseBody) -> ResponseBodyDisplay {
+        let prefix = (try? body.readPrefix(maxBytes: sniffByteLimit)) ?? Data()
+        return classify(contentType: contentType, prefix: prefix, byteCount: body.byteCount)
+    }
+
+    /// 用开头一段字节分类（调用方已读了前缀时用；不读文件）。
     ///
     /// 判定顺序：
-    /// 1. Content-Type 的 essence 是 `image/*` 且不是 SVG（`image/svg+xml` 按 XML 文本处理）→ 图片：
-    ///    `text == nil`（不生成乱码），标签「图片（<essence>）」。
-    /// 2. 否则按 UTF-8 解码：能解码且没有控制字符（`\t \n \r \f` 除外）→ 文本；
-    ///    不能解码时若字节是 PNG / JPEG / GIF / WebP 魔数 → 图片（按魔数识别格式）；
-    ///    否则二进制（`text == nil`，不显示乱码）。
-    /// 3. 空 body → 当普通文本（`text == ""`），不算 JSON。
-    /// 4. Content-Type 含 `json`，或显示片段本身 `validateJSON` 通过 → JSON。
+    /// 1. Content-Type 的 essence 是 `image/*` 且不是 SVG（`image/svg+xml` 按 XML 文本处理）→ 图片；
+    /// 2. 前缀含 NUL / 控制字符或不是合法 UTF-8（允许末尾切在多字节字符中间）→
+    ///    若魔数是 PNG / JPEG / GIF / WebP → 图片，否则二进制；
+    /// 3. 空 / 纯空白 → 文本；
+    /// 4. Content-Type 含 `json`，或（不是 html/xml 声明且）前缀去空白后以 `{` 或 `[` 开头 → JSON（不校验）；
     /// 5. 其余按 Content-Type 归 HTML / XML / 文本。
-    /// 6. Pretty 文本只对「JSON + 未截断 + 校验通过」生成；截断的 JSON 不给 Pretty（前缀一般不是合法 JSON）。
-    public static func make(
-        contentType: String?,
-        body: Data,
-        characterLimit: Int = ResponseBodyDisplay.defaultCharacterLimit
-    ) -> ResponseBodyDisplay {
+    public static func classify(contentType: String?, prefix: Data, byteCount: Int? = nil) -> ResponseBodyDisplay {
         let essence = mediaEssence(contentType)
 
-        // 1. 响应头声明是图片（排除 SVG：它当 XML 文本）
         if isImageEssence(essence) {
             let subtype = String(essence.dropFirst("image/".count))
             return makeImage(essence: essence, format: ResponseImageFormat(mimeSubtype: subtype), contentType: contentType)
         }
 
-        guard let decoded = decodeText(body) else {
-            // 2. 非文本：能认出图片魔数就归图片，否则二进制
-            if let format = sniffImageFormat(body) {
+        guard let decoded = decodeTextPrefix(prefix) else {
+            if let format = sniffImageFormat(prefix) {
                 return makeImage(essence: nil, format: format, contentType: contentType)
             }
-            return ResponseBodyDisplay(
-                kind: .binary,
-                label: "Binary",
-                contentType: contentType,
-                text: nil,
-                totalCharacterCount: 0,
-                isTruncated: false,
-                isJSON: false,
-                prettyText: nil,
-                imageFormat: nil
-            )
+            return ResponseBodyDisplay(kind: .binary, label: "Binary", contentType: contentType, imageFormat: nil)
         }
 
-        let limit = max(characterLimit, 0)
-        let total = decoded.count
-        let truncated = total > limit
-        let shown = truncated ? String(decoded.prefix(limit)) : decoded
-        let trimmed = shown.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if trimmed.isEmpty {
+        let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        let totalBytes = byteCount ?? prefix.count
+        if trimmed.isEmpty, totalBytes <= prefix.count {
             // 空 body / 纯空白：当普通文本，不做 JSON 判定
-            return ResponseBodyDisplay(
-                kind: .text,
-                label: "Text",
-                contentType: contentType,
-                text: shown,
-                totalCharacterCount: total,
-                isTruncated: truncated,
-                isJSON: false,
-                prettyText: nil,
-                imageFormat: nil
-            )
+            return ResponseBodyDisplay(kind: .text, label: "Text", contentType: contentType, imageFormat: nil)
         }
 
         let declaredJSON = JSONTools.isJSONContentType(contentType)
-        let validates = JSONTools.validateJSON(shown).isValid
-        let isJSON = declaredJSON || validates
+        let declaredMarkup = isMarkupEssence(essence)
         let kind: ResponseBodyKind
-        if isJSON {
+        if declaredJSON || (!declaredMarkup && looksLikeJSON(trimmed)) {
             kind = .json
         } else {
             kind = mediaKind(contentType)
         }
-        var pretty: String?
-        if kind == .json, !truncated, validates {
-            pretty = JSONTools.prettyJSON(shown)
-        }
-        return ResponseBodyDisplay(
-            kind: kind,
-            label: label(for: kind),
-            contentType: contentType,
-            text: shown,
-            totalCharacterCount: total,
-            isTruncated: truncated,
-            isJSON: kind == .json,
-            prettyText: pretty,
-            imageFormat: nil
-        )
+        return ResponseBodyDisplay(kind: kind, label: label(for: kind), contentType: contentType, imageFormat: nil)
     }
 
-    /// 图片展示数据：不产出文本（即使字节碰巧是合法 UTF-8），标签「图片（<MIME>）」。
+    /// 魔数嗅探（读前 12 字节即可）。
+    static func sniffImageFormat(_ bytes: Data) -> ResponseImageFormat? {
+        let head = [UInt8](bytes.prefix(12))
+        if head.count >= 8,
+           head[0] == 0x89, head[1] == 0x50, head[2] == 0x4E, head[3] == 0x47,
+           head[4] == 0x0D, head[5] == 0x0A, head[6] == 0x1A, head[7] == 0x0A {
+            return .png
+        }
+        if head.count >= 3, head[0] == 0xFF, head[1] == 0xD8, head[2] == 0xFF {
+            return .jpeg
+        }
+        if head.count >= 6 {
+            let header = Array(head[0..<6])
+            if header == Array("GIF87a".utf8) || header == Array("GIF89a".utf8) {
+                return .gif
+            }
+        }
+        if head.count >= 12,
+           Array(head[0..<4]) == Array("RIFF".utf8),
+           Array(head[8..<12]) == Array("WEBP".utf8) {
+            return .webp
+        }
+        return nil
+    }
+
+    // MARK: - 文本判定工具（ResponseTextSlice / RequestHistoryPreview 共用）
+
+    /// 是否含二进制控制字节（NUL / 除 `\t \n \f \r` 外的控制字符 / DEL）。
+    static func containsBinaryControlBytes(_ data: Data) -> Bool {
+        for byte in data {
+            if byte < 0x09 || (byte > 0x0D && byte < 0x20) || byte == 0x7F {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 解码一段字节前缀为文本（不看控制字符）。
+    /// 允许末尾切在 UTF-8 多字节字符中间：把不完整的尾部字节去掉再解；不是合法 UTF-8 返回 nil。
+    static func decodeUTF8Prefix(_ data: Data) -> String? {
+        if data.isEmpty { return "" }
+        if let text = String(data: data, encoding: .utf8) { return text }
+        guard let trimmed = droppingIncompleteTrailingUTF8(data) else { return nil }
+        return String(data: trimmed, encoding: .utf8)
+    }
+
+    /// 分类用：先看控制字节，再解码 UTF-8 前缀。
+    static func decodeTextPrefix(_ data: Data) -> String? {
+        if containsBinaryControlBytes(data) { return nil }
+        return decodeUTF8Prefix(data)
+    }
+
+    /// 末尾若是不完整的 UTF-8 多字节序列，返回去掉它之后的字节；否则 nil。
+    private static func droppingIncompleteTrailingUTF8(_ data: Data) -> Data? {
+        let bytes = [UInt8](data)
+        guard !bytes.isEmpty else { return data }
+        var index = bytes.count - 1
+        var continuationCount = 0
+        while index >= 0, continuationCount < 3, (bytes[index] & 0xC0) == 0x80 {
+            index -= 1
+            continuationCount += 1
+        }
+        guard index >= 0 else { return nil }
+        let lead = bytes[index]
+        let expected: Int
+        switch lead {
+        case 0x00...0x7F: expected = 1
+        case 0xC2...0xDF: expected = 2
+        case 0xE0...0xEF: expected = 3
+        case 0xF0...0xF4: expected = 4
+        default: return nil
+        }
+        let actual = bytes.count - index
+        if expected > actual {
+            return data.prefix(index)
+        }
+        return nil
+    }
+
+    // MARK: - 内部
+
     private static func makeImage(essence: String?, format: ResponseImageFormat?, contentType: String?) -> ResponseBodyDisplay {
         let mime = essence.flatMap { $0.isEmpty ? nil : $0 } ?? format?.mimeType ?? "image"
         return ResponseBodyDisplay(
             kind: .image,
             label: "图片（\(mime)）",
             contentType: contentType,
-            text: nil,
-            totalCharacterCount: 0,
-            isTruncated: false,
-            isJSON: false,
-            prettyText: nil,
             imageFormat: format
         )
     }
 
-    private static func decodeText(_ body: Data) -> String? {
-        if body.isEmpty { return "" }
-        // 二进制特征：NUL / 控制字符（保留 \t 0x09、\n 0x0A、\f 0x0C、\r 0x0D）
-        for byte in body {
-            if byte < 0x09 || (byte > 0x0D && byte < 0x20) || byte == 0x7F {
-                return nil
-            }
-        }
-        return String(data: body, encoding: .utf8)
+    private static func looksLikeJSON(_ trimmed: String) -> Bool {
+        guard let first = trimmed.first else { return false }
+        return first == "{" || first == "["
+    }
+
+    private static func isMarkupEssence(_ essence: String) -> Bool {
+        essence.contains("html") || essence.contains("xml")
     }
 
     private static func mediaEssence(_ contentType: String?) -> String {
@@ -226,31 +252,6 @@ public struct ResponseBodyDisplay: Equatable, Sendable {
     /// `image/*` 且不是 SVG（`image/svg+xml` 当 XML 文本）。
     private static func isImageEssence(_ essence: String) -> Bool {
         essence.hasPrefix("image/") && !essence.contains("svg")
-    }
-
-    /// 按字节魔数识别 PNG / JPEG / GIF / WebP（仅在按文本解码失败时作为兜底）。
-    static func sniffImageFormat(_ body: Data) -> ResponseImageFormat? {
-        let bytes = [UInt8](body.prefix(12))
-        if bytes.count >= 8,
-           bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47,
-           bytes[4] == 0x0D, bytes[5] == 0x0A, bytes[6] == 0x1A, bytes[7] == 0x0A {
-            return .png
-        }
-        if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
-            return .jpeg
-        }
-        if bytes.count >= 6 {
-            let header = Array(bytes[0..<6])
-            if header == Array("GIF87a".utf8) || header == Array("GIF89a".utf8) {
-                return .gif
-            }
-        }
-        if bytes.count >= 12,
-           Array(bytes[0..<4]) == Array("RIFF".utf8),
-           Array(bytes[8..<12]) == Array("WEBP".utf8) {
-            return .webp
-        }
-        return nil
     }
 
     private static func mediaKind(_ contentType: String?) -> ResponseBodyKind {

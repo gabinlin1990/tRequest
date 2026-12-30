@@ -338,7 +338,7 @@ final class RequestHistoryStoreTests: XCTestCase {
     }
 
     func testPerformanceFriendlyOnHugeBody() {
-        // 20MB 文本 body：预览只解前 16KB，结果仍 ≤ 4096 字符
+        // 20MB 文本 body：预览只读前 4KB，结果仍 ≤ 4096 字符
         let body = Data(String(repeating: "x", count: 20 * 1024 * 1024).utf8)
         let started = Date()
         let preview = RequestHistoryPreview.make(contentType: "text/plain", body: body)
@@ -356,7 +356,7 @@ final class RequestHistoryStoreTests: XCTestCase {
         let response = HTTPResponse(
             statusCode: 200,
             headers: ["Content-Type": "text/plain"],
-            body: bigBody,
+            body: try ResponseBody(data: bigBody),
             durationMs: 88.8,
             byteCount: 50_000,
             finalURL: URL(string: "https://api.test/data?page=2")
@@ -387,12 +387,12 @@ final class RequestHistoryStoreTests: XCTestCase {
         XCTAssertLessThan(fileSize, 20_000, "50KB 响应体不应进历史文件（\(fileSize) 字节）")
     }
 
-    func testSuccessFactoryWithBinaryOr4xxResponse() {
+    func testSuccessFactoryWithBinaryOr4xxResponse() throws {
         let request = APIRequest(name: "错", method: .post, url: "https://api.test/bad")
         let binary = HTTPResponse(
             statusCode: 404,
             headers: ["Content-Type": "image/png"],
-            body: Data([0x89, 0x50, 0x00, 0x01]),
+            body: try ResponseBody(data: Data([0x89, 0x50, 0x00, 0x01])),
             durationMs: 10,
             byteCount: 4,
             finalURL: nil

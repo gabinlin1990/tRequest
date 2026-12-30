@@ -12,8 +12,11 @@ struct ResponseImagePreview {
 }
 
 /// 响应体是图片（`.image`）时的预览区：
-/// - 用 ImageIO 按需下采样（`CGImageSourceCreateThumbnailAtIndex`，长边最多 `maxThumbnailPixelSize`），
-///   不把大图整张解码进内存；原图像素宽高只读元数据属性（不解码像素）。
+/// - 直接用 ImageIO 从落盘文件（`CGImageSourceCreateWithURL`）按需下采样
+///   （`CGImageSourceCreateThumbnailAtIndex`，长边最多 `maxThumbnailPixelSize`），
+///   **不把响应体读成 `Data`**，也不把大图整张解码进内存；原图像素宽高只读元数据属性。
+/// - 是否跳过预览按 `body.byteCount` 判断（不读文件）。
+/// - 缩略图在 `.task(id: body.fileURL)` 里解一次并存在 `@State`：同一响应重建视图不重复解码，换响应才重解。
 /// - 成功显示「信息行 + 棋盘格底的自适应预览」；
 /// - 解码失败 / 格式不在预览支持范围 / 图片过大（不解码）时显示占位说明（仍可「另存为…」）。
 ///
@@ -25,24 +28,27 @@ struct ResponseImageView: View {
     /// 下采样上限：缩略图长边最多这么多像素（RGBA 最坏约 2048×2048×4 ≈ 16 MB，与原图尺寸无关）。
     static let maxThumbnailPixelSize = 2048
 
-    let data: Data
+    let responseBody: ResponseBody
     let display: ResponseBodyDisplay
-    private let preview: ResponseImagePreview?
+    @State private var preview: ResponseImagePreview?
+    @State private var didAttempt = false
 
-    init(data: Data, display: ResponseBodyDisplay) {
-        self.data = data
+    init(body: ResponseBody, display: ResponseBodyDisplay) {
+        self.responseBody = body
         self.display = display
-        self.preview = Self.makePreview(from: data, display: display)
     }
 
-    /// ImageIO 下采样解码：长边限制在 `maxPixelSize`，带 EXIF 方向校正；失败返回 nil。
+    /// ImageIO 从文件下采样解码：长边限制在 `maxPixelSize`，带 EXIF 方向校正；失败返回 nil。
+    /// 只按文件 URL 打开，不读整份 `Data`。
     static func makePreview(
-        from data: Data,
+        from body: ResponseBody,
         display: ResponseBodyDisplay,
         maxPixelSize: Int = maxThumbnailPixelSize
     ) -> ResponseImagePreview? {
-        guard display.isImagePreviewable, data.count <= previewByteLimit, !data.isEmpty else { return nil }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        guard display.isImagePreviewable,
+              body.byteCount > 0,
+              body.byteCount <= previewByteLimit else { return nil }
+        guard let source = CGImageSourceCreateWithURL(body.fileURL as CFURL, nil),
               CGImageSourceGetCount(source) > 0 else { return nil }
         let originalPixelSize = sourcePixelSize(source)
         let cap = max(maxPixelSize, 1)
@@ -97,14 +103,29 @@ struct ResponseImageView: View {
     }
 
     var body: some View {
-        if let preview {
-            VStack(alignment: .leading, spacing: 0) {
-                infoRow(preview: preview)
-                Hairline()
-                imagePreview(preview: preview)
+        Group {
+            if didAttempt {
+                if let preview {
+                    VStack(alignment: .leading, spacing: 0) {
+                        infoRow(preview: preview)
+                        Hairline()
+                        imagePreview(preview: preview)
+                    }
+                } else {
+                    placeholder
+                }
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        } else {
-            placeholder
+        }
+        .task(id: responseBody.fileURL) {
+            // 同一响应只解一次；换响应（fileURL 变）才重新下采样。
+            preview = nil
+            didAttempt = false
+            let decoded = Self.makePreview(from: responseBody, display: display)
+            preview = decoded
+            didAttempt = true
         }
     }
 
@@ -113,7 +134,7 @@ struct ResponseImageView: View {
             Image(systemName: "photo")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(Self.infoText(pixelSize: preview.pixelSize, byteCount: data.count, mime: mime))
+            Text(Self.infoText(pixelSize: preview.pixelSize, byteCount: responseBody.byteCount, mime: mime))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -166,14 +187,14 @@ struct ResponseImageView: View {
     }
 
     private var isOverPreviewLimit: Bool {
-        data.count > Self.previewByteLimit
+        responseBody.byteCount > Self.previewByteLimit
     }
 
     private var placeholderTitle: String {
         if isOverPreviewLimit {
-            return "图片较大（\(Self.byteText(data.count))），已跳过预览"
+            return "图片较大（\(Self.byteText(responseBody.byteCount))），已跳过预览"
         }
-        return "无法解码这张图片（\(mime)，\(Self.byteText(data.count))）"
+        return "无法解码这张图片（\(mime)，\(Self.byteText(responseBody.byteCount))）"
     }
 
     private var placeholderHint: String {

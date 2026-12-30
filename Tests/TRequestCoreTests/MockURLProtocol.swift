@@ -10,6 +10,10 @@ final class MockURLProtocol: URLProtocol {
         var body: Data = Data()
         var delay: TimeInterval = 0
         var error: Error?
+        /// 分块下发（覆盖 `body`）：用于进度回调 / 取消半截文件测试。
+        var chunks: [Data] = []
+        /// 分块之间的间隔（秒）。
+        var chunkInterval: TimeInterval = 0
     }
 
     private static let lock = NSLock()
@@ -92,14 +96,36 @@ final class MockURLProtocol: URLProtocol {
                 return
             }
             self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            if !stub.body.isEmpty {
-                self.client?.urlProtocol(self, didLoad: stub.body)
+            if !stub.chunks.isEmpty {
+                self.deliverChunks(stub.chunks, index: 0, interval: stub.chunkInterval)
+            } else {
+                if !stub.body.isEmpty {
+                    self.client?.urlProtocol(self, didLoad: stub.body)
+                }
+                self.client?.urlProtocolDidFinishLoading(self)
             }
-            self.client?.urlProtocolDidFinishLoading(self)
         }
 
         if stub.delay > 0 {
             DispatchQueue.global().asyncAfter(deadline: .now() + stub.delay, execute: deliver)
+        } else {
+            // 异步投递：URLSession 委托式回调在 startLoading 同步投递时可能被丢弃
+            DispatchQueue.global().async(execute: deliver)
+        }
+    }
+
+    private func deliverChunks(_ chunks: [Data], index: Int, interval: TimeInterval) {
+        guard index < chunks.count else {
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let deliver: () -> Void = { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.client?.urlProtocol(self, didLoad: chunks[index])
+            self.deliverChunks(chunks, index: index + 1, interval: interval)
+        }
+        if interval > 0 && index > 0 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + interval, execute: deliver)
         } else {
             deliver()
         }

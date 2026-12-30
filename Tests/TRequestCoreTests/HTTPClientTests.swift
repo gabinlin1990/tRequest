@@ -61,7 +61,7 @@ final class HTTPClientTests: XCTestCase {
 
         // 响应
         XCTAssertEqual(response.statusCode, 201)
-        XCTAssertEqual(response.body, payload)
+        XCTAssertEqual(try response.body.readAll(), payload, "响应体落盘文件内容应与响应一致")
         XCTAssertEqual(response.byteCount, payload.count)
         XCTAssertEqual(response.headers["X-Server"], "tRequest-tests")
         XCTAssertEqual(response.headers["Content-Type"], "application/json")

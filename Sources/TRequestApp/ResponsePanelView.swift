@@ -21,7 +21,8 @@ struct ResponsePanelView: View {
     @AppStorage("editorFontSize") private var editorFontSize: Double = 12
     @AppStorage("showLineNumbers") private var showLineNumbers: Bool = true
     @State private var tab: ResponseTab = .body
-    @State private var bodyMode: ResponseBodyMode = .pretty
+    /// 默认不解析 JSON：JSON 响应默认 Raw，其它默认 Text；Pretty 由用户主动切换后才解析。
+    @State private var bodyMode: ResponseBodyMode = .raw
 
     enum ResponseTab: String, CaseIterable, Identifiable {
         case body = "响应体"
@@ -40,9 +41,10 @@ struct ResponsePanelView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // 新响应到达：JSON 默认 Pretty，其它默认 Text（用户手动切到 Raw 的，换响应时重置回默认）
+        // 新响应到达：按需分类（只读头 4 KB，不解析 JSON），默认不解析——JSON 选 Raw，其它选 Text。
         .onChange(of: model.response, initial: true) { _, _ in
-            bodyMode = (model.responseDisplay?.isJSON ?? false) ? .pretty : .text
+            model.ensureResponseDisplayLoaded()
+            bodyMode = (model.responseDisplay?.isJSON ?? false) ? .raw : .text
         }
     }
 
@@ -75,9 +77,19 @@ struct ResponsePanelView: View {
             } else if model.isSending {
                 ProgressView()
                     .controlSize(.small)
-                Text("等待响应…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                if let progress = model.downloadProgress {
+                    if let fraction = progress.fraction {
+                        ProgressView(value: fraction)
+                            .frame(width: 110)
+                    }
+                    Text(Self.downloadProgressText(progress))
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("等待响应…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             } else {
                 Text("还没有响应")
                     .font(.callout)
@@ -149,9 +161,19 @@ struct ResponsePanelView: View {
                 timingTab(response)
             }
         } else if model.isSending {
-            VStack {
+            VStack(spacing: 8) {
                 Spacer()
-                ProgressView()
+                if let progress = model.downloadProgress, let fraction = progress.fraction {
+                    ProgressView(value: fraction)
+                        .frame(width: 180)
+                } else {
+                    ProgressView()
+                }
+                if let progress = model.downloadProgress {
+                    Text(Self.downloadProgressText(progress))
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
             }
         } else {
@@ -175,37 +197,50 @@ struct ResponsePanelView: View {
     }
 
     private func bodyTab(_ response: HTTPResponse) -> some View {
-        let display = model.responseDisplay ?? ResponseBodyDisplay.make(
-            contentType: response.contentType,
-            body: response.body,
-            characterLimit: AppModel.bodyPreviewLimit
-        )
-        let mode = effectiveMode(display)
-        return VStack(alignment: .leading, spacing: 0) {
-            bodyToolbar(display, mode: mode)
-            Hairline()
-            bodyContent(response, display: display, mode: mode)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            if let note = bodyFooterNote(display, mode: mode) {
-                Hairline()
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+        Group {
+            if let display = model.responseDisplay {
+                let mode = effectiveMode(display)
+                let state = model.responseTextView
+                VStack(alignment: .leading, spacing: 0) {
+                    bodyToolbar(display, mode: mode, text: state?.text ?? "")
+                    Hairline()
+                    bodyContent(response, display: display, mode: mode, state: state)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    if let note = bodyFooterNote(display, mode: mode, state: state) {
+                        Hairline()
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
+                .background(Color(nsColor: .textBackgroundColor))
+                // 显示模式变化（切 Pretty / Raw / Text）或换响应时按需读文本；
+                // Pretty 才解析 JSON，Raw / Text 只读文件前缀。
+                .task(id: ResponseTextLoadKey(fileURL: response.body.fileURL, mode: mode)) {
+                    guard !display.isBinary, !display.isImage else { return }
+                    model.loadResponseText(pretty: mode == .pretty)
+                }
+            } else {
+                // 首次进入 / 新响应：先按需分类（只读头 4 KB），不解析 JSON。
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .task(id: response.body.fileURL) {
+                        model.ensureResponseDisplayLoaded()
+                    }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
     }
 
-    private func bodyToolbar(_ display: ResponseBodyDisplay, mode: ResponseBodyMode) -> some View {
+    private func bodyToolbar(_ display: ResponseBodyDisplay, mode: ResponseBodyMode, text: String) -> some View {
         HStack(spacing: 10) {
             // 图片响应只有「预览」一种展示方式，不显示 Pretty / Raw / Text 分段
             if !display.isImage {
@@ -220,7 +255,7 @@ struct ResponsePanelView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 140)
-                .help("Pretty：格式化 + 高亮；Raw：原始文本")
+                .help("Raw：原始文本（不解析）；Text：纯文本折行；Pretty：按需格式化 + 高亮（JSON）")
             }
 
             // Content-Type 小标签（短标签 + 悬停看完整头）
@@ -244,7 +279,7 @@ struct ResponsePanelView: View {
                     Label("复制", systemImage: "doc.on.doc")
                 }
                 .controlSize(.small)
-                .disabled(!isImageCopyable(display, data: model.response?.body))
+                .disabled(!isImageCopyable(display, response: model.response))
                 .help("复制图片到剪贴板")
 
                 Button {
@@ -256,12 +291,12 @@ struct ResponsePanelView: View {
                 .help("把图片原始字节另存为文件…")
             } else {
                 Button {
-                    copyDisplayedText(display, mode: mode)
+                    copyDisplayedText(text)
                 } label: {
                     Label("复制", systemImage: "doc.on.doc")
                 }
                 .controlSize(.small)
-                .disabled(displayedText(display, mode: mode).isEmpty)
+                .disabled(text.isEmpty)
                 .help("复制当前显示的文本")
 
                 Button {
@@ -277,26 +312,21 @@ struct ResponsePanelView: View {
         .padding(.vertical, 6)
     }
 
-    private func displayedText(_ display: ResponseBodyDisplay, mode: ResponseBodyMode) -> String {
-        guard !display.isBinary, !display.isImage else { return "" }
-        switch mode {
-        case .pretty:
-            return display.prettyText ?? display.text ?? ""
-        case .raw, .text:
-            return display.text ?? ""
-        }
-    }
-
     @ViewBuilder
-    private func bodyContent(_ response: HTTPResponse, display: ResponseBodyDisplay, mode: ResponseBodyMode) -> some View {
+    private func bodyContent(
+        _ response: HTTPResponse,
+        display: ResponseBodyDisplay,
+        mode: ResponseBodyMode,
+        state: ResponseTextViewState?
+    ) -> some View {
         if display.isImage {
-            ResponseImageView(data: response.body, display: display)
+            ResponseImageView(body: response.body, display: display)
         } else if display.isBinary {
             VStack(spacing: 6) {
                 Image(systemName: "doc")
                     .font(.system(size: 28))
                     .foregroundStyle(.tertiary)
-                Text("二进制响应，\(byteText(model.response?.byteCount ?? 0))")
+                Text("二进制响应，\(byteText(response.body.byteCount))")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 if let contentType = display.contentType {
@@ -306,71 +336,76 @@ struct ResponsePanelView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if (display.text ?? "").isEmpty {
-            Text("响应体为空")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            switch mode {
-            case .pretty:
-                CodeTextEditor(
-                    text: .constant(display.prettyText ?? display.text ?? ""),
-                    fontSize: editorFontSize,
-                    isEditable: false,
-                    highlight: .json,
-                    showLineNumbers: showLineNumbers,
-                    wrapsLines: false
-                )
-            case .raw:
-                CodeTextEditor(
-                    text: .constant(display.text ?? ""),
-                    fontSize: editorFontSize,
-                    isEditable: false,
-                    highlight: .none,
-                    showLineNumbers: showLineNumbers,
-                    wrapsLines: false
-                )
-            case .text:
-                CodeTextEditor(
-                    text: .constant(display.text ?? ""),
-                    fontSize: editorFontSize,
-                    isEditable: false,
-                    highlight: .none,
-                    showLineNumbers: false,
-                    wrapsLines: true
-                )
+        } else if let state {
+            if state.text.isEmpty {
+                Text("响应体为空")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                switch mode {
+                case .pretty:
+                    CodeTextEditor(
+                        text: .constant(state.text),
+                        fontSize: editorFontSize,
+                        isEditable: false,
+                        highlight: state.isPretty ? .json : .none,
+                        showLineNumbers: showLineNumbers,
+                        wrapsLines: false
+                    )
+                case .raw:
+                    CodeTextEditor(
+                        text: .constant(state.text),
+                        fontSize: editorFontSize,
+                        isEditable: false,
+                        highlight: .none,
+                        showLineNumbers: showLineNumbers,
+                        wrapsLines: false
+                    )
+                case .text:
+                    CodeTextEditor(
+                        text: .constant(state.text),
+                        fontSize: editorFontSize,
+                        isEditable: false,
+                        highlight: .none,
+                        showLineNumbers: false,
+                        wrapsLines: true
+                    )
+                }
             }
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func bodyFooterNote(_ display: ResponseBodyDisplay, mode: ResponseBodyMode) -> String? {
-        if display.isTruncated {
+    private func bodyFooterNote(_ display: ResponseBodyDisplay, mode: ResponseBodyMode, state: ResponseTextViewState?) -> String? {
+        if let state, state.isTruncated {
             let limitText = NumberFormatter.localizedString(from: NSNumber(value: AppModel.bodyPreviewLimit), number: .decimal)
-            let total = byteText(model.response?.byteCount ?? 0)
+            let total = byteText(state.totalByteCount)
             var note = "响应体过大：仅显示前 \(limitText) 个字符（约 200 KB，总大小 \(total)），完整响应可点「另存为…」保存"
             if display.isJSON {
                 note += "；被截断的内容不做格式化"
             }
             return note
         }
-        if mode == .pretty, display.isJSON, display.prettyText == nil {
+        if mode == .pretty, display.isJSON, let state, state.prettyFailed {
             return "响应声明为 JSON，但内容不是合法 JSON，按原文显示"
         }
         return nil
     }
 
-    private func copyDisplayedText(_ display: ResponseBodyDisplay, mode: ResponseBodyMode) {
-        let text = displayedText(display, mode: mode)
+    private func copyDisplayedText(_ text: String) {
         guard !text.isEmpty else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }
 
-    private func isImageCopyable(_ display: ResponseBodyDisplay, data: Data?) -> Bool {
-        guard let data, !data.isEmpty else { return false }
-        return display.isImagePreviewable && data.count <= ResponseImageView.previewByteLimit
+    private func isImageCopyable(_ display: ResponseBodyDisplay, response: HTTPResponse?) -> Bool {
+        guard let response else { return false }
+        let byteCount = response.body.byteCount
+        return display.isImagePreviewable && byteCount > 0 && byteCount <= ResponseImageView.previewByteLimit
     }
 
     /// 图片响应的「复制」：优先把原始图片字节按对应 UTI 写进剪贴板（不重编码、不掉分辨率）；
@@ -379,27 +414,28 @@ struct ResponsePanelView: View {
         guard let response = model.response,
               let display = model.responseDisplay,
               display.isImagePreviewable,
-              !response.body.isEmpty else { return }
-        let data = response.body
+              response.body.byteCount > 0 else { return }
         let pasteboard = NSPasteboard.general
         if let mime = display.imageFormat?.mimeType ?? display.imageMIMEType,
-           let utType = UTType(mimeType: mime) {
+           let utType = UTType(mimeType: mime),
+           let data = try? response.body.readAll() {
             pasteboard.clearContents()
             if pasteboard.setData(data, forType: NSPasteboard.PasteboardType(utType.identifier)) {
                 model.message = "已复制图片到剪贴板"
                 return
             }
         }
-        if let preview = ResponseImageView.makePreview(from: data, display: display) {
+        if let preview = ResponseImageView.makePreview(from: response.body, display: display) {
             pasteboard.clearContents()
             pasteboard.writeObjects([preview.image])
             model.message = "已复制图片到剪贴板"
         }
     }
 
-    /// 另存为：写响应原始字节（完整 body，不是截断后的显示文本）。
+    /// 另存为：把落盘的响应体原始文件整份拷到目标位置（不整块读进内存）。
     private func saveResponseBody() {
         guard let response = model.response else { return }
+        let body = response.body
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
@@ -415,11 +451,15 @@ struct ResponsePanelView: View {
         }
         let completion: (NSApplication.ModalResponse) -> Void = { [model] result in
             guard result == .OK, let url = panel.url else { return }
-            let data = response.body
+            let sourceFileURL = body.fileURL
             Task { @MainActor in
                 do {
                     try await Task.detached(priority: .userInitiated) {
-                        try data.write(to: url, options: .atomic)
+                        let fm = FileManager.default
+                        if fm.fileExists(atPath: url.path) {
+                            try fm.removeItem(at: url)
+                        }
+                        try fm.copyItem(at: sourceFileURL, to: url)
                     }.value
                     model.message = "已另存为 \(url.lastPathComponent)"
                 } catch {
@@ -537,10 +577,29 @@ struct ResponsePanelView: View {
     }
 
     private func byteText(_ bytes: Int) -> String {
+        Self.formattedByteCount(bytes)
+    }
+
+    static func formattedByteCount(_ bytes: Int) -> String {
         if bytes < 1024 { return "\(bytes) B" }
         if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024.0) }
         return String(format: "%.2f MB", Double(bytes) / (1024.0 * 1024.0))
     }
+
+    /// 下载进度文案：「下载中 1.2 MB / 3.4 MB」；总大小未知时只显示已下载字节数。
+    static func downloadProgressText(_ progress: HTTPDownloadProgress) -> String {
+        if let expected = progress.expectedBytes, expected > 0 {
+            let received = min(progress.bytesReceived, expected)
+            return "下载中 \(formattedByteCount(Int(received))) / \(formattedByteCount(Int(expected)))"
+        }
+        return "下载中 \(formattedByteCount(Int(progress.bytesReceived)))"
+    }
+}
+
+/// 响应体文本按需加载的 key（响应体文件或显示模式变了就重新加载）。
+private struct ResponseTextLoadKey: Hashable {
+    let fileURL: URL
+    let mode: ResponseBodyMode
 }
 
 /// 响应头表格的一行。
