@@ -28,7 +28,7 @@
 | M1 请求历史 | `.trequest/history/history.json`（不入 Git，最多 200 条，只存请求快照 + ≤4096 字预览）；历史窗口（⇧⌘H）搜索 / 重放 / 载入到编辑器 / 删除 / 清空 | `9b4f87f` |
 | M2 第一版 凭证 | Keychain 主密钥 + AES-256-GCM vault（AAD 绑定凭证 id、0600/0700、原子写）；Basic / Bearer / API Key 注入（显式头优先）；`{{cred:id}}`；凭证管理窗（⇧⌘K）+ 认证 tab 下拉 | `94af314` |
 | M3 第一版 脚本 / 断言内核 | `ScriptEngine`（JavaScriptCore 沙箱：request / response / env / context / assert / console / credential，超时 / 日志 / 响应体前缀上限）、`AssertionEngine`（声明式断言 + 脚本断言共用求值）、`JSONPath`（纯 Core，未接 UI） | `0629606` |
-| M3 接线 脚本 / 断言 UI | 发送流程编排 `RequestExecution`（前置 → 变量解析 → 发送 → 声明式断言 + 后置；context > 环境变量；前置出错中止发送）；`APIRequest` 脚本 / 断言字段 + `ProjectLocalState.contextVariables`（`.trequest/state.json`）；请求编辑区「脚本」「断言」tab，响应区「测试」tab（断言结果 / 脚本错误 / 日志 / 状态行摘要），环境菜单「清空变量上下文」 | `feat/script-ui` |
+| M3 接线 脚本 / 断言 UI | 发送流程编排 `RequestExecution`（前置 → 变量解析 → 发送 → 声明式断言 + 后置；context > 环境变量；前置出错中止发送）；`APIRequest` 脚本 / 断言字段 + `ProjectLocalState.contextVariables`（`.trequest/state.json`）；请求编辑区「脚本」「断言」tab，响应区「测试」tab（断言结果 / 脚本错误 / 日志 / 状态行摘要），环境菜单「清空变量上下文」 | `468e926` |
 
 ---
 
