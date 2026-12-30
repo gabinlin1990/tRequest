@@ -193,8 +193,22 @@ my-project/
 
 ## 6. Git 集成
 
-- 子进程调用 `/usr/bin/git`（`-C <project>`）。只做 status/diff/add/commit/pull/push/branch/checkout。
+- 子进程调用 `/usr/bin/git`（`-C <project>`，参数是纯 argv 数组、不经 shell）。只做 status/diff/add/commit/pull/push/branch/checkout。
 - 合并/拉取出现冲突：停下，列出冲突文件，交给用户处理，**不自动合并**。
+- **Core（已落地，`Sources/TRequestCore/Git/`，`feat/git-core`；纯逻辑，无 App 调用方）**：
+  - `GitRunner`（internal）：`Process` 跑 `/usr/bin/git`；stdout / stderr 两根 `Pipe` 在子进程退出前各自后台读到底（大输出不死锁）；默认超时 30 秒（到点 SIGTERM，2 秒后 SIGKILL → `GitError.timeout`）；stdin 接 `/dev/null`；`stdoutLimit` 限长读取（超出丢弃但继续读空管道）；退出码非 0 不抛错，返回 `GitCommandResult(exitCode, stdout, stderr)`。环境继承用户 git 配置（`user.name` / credential helper / `GIT_SSH_COMMAND` 都不覆盖），覆盖 `GIT_TERMINAL_PROMPT=0`、`GIT_ASKPASS=/usr/bin/true`、`SSH_ASKPASS=/usr/bin/true`、`GIT_EDITOR=true`、`GIT_PAGER=cat`、`GIT_OPTIONAL_LOCKS=0`、`LC_ALL=C`，并清掉 `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE` / `GIT_COMMON_DIR` 等可能把 `-C` 指歪的继承变量。
+  - `GitClient`（public struct，每仓库一个实例，同步阻塞、调用方放后台线程）：
+    - `isRepository`（`rev-parse --show-toplevel` 必须等于目录本身：子目录 / bare 仓库都算 false）、`status()` → `GitStatus`（branch / upstream / ahead / behind / detachedHEAD / modified / staged / untracked / conflicted，`isClean` / `hasConflicts`；解析 `status --porcelain=v2 --branch -z --untracked-files=all`）、`currentBranch()`。
+    - `branches(includeRemote:)` → `[GitBranch]`（`for-each-ref`；远端跟踪分支跳过 `origin/HEAD` 符号引用；unborn 仓库把 HEAD 指向的当前分支补进本地列表）、`checkoutBranch(name:create:)`（`git switch [--create]`，不用 `checkout` 避免同名文件歧义；分支不存在 → `branchNotFound`；会被未提交改动覆盖时 git 拒绝 → `commandFailed`，不丢数据）。
+    - `diff(staged:maxBytes:)` → 文本（默认上限 512 KB，超出截断并附提示行；`--no-color --no-ext-diff --no-textconv`，不执行仓库配置的外部 diff / textconv 命令）。
+    - `stage(paths:)` / `stageAll()` / `unstage(paths:)` / `unstageAll()`（`--literal-pathspecs` + `--` 分隔 pathspec；`.trequest/` 靠项目 `.gitignore` 自动排除）；`commit(message:)` → 完整哈希（trim 非空校验；`identityMissing` / `nothingToCommit` 分类；不传 `--no-verify`）；`recentCommits(limit:)` → `[GitCommit]`（完整 / 短哈希、作者名 / 邮箱、ISO 时间、标题；空仓库返回 []）。
+    - `remotes()`、`fetch()`、`aheadBehind()`（`rev-list --left-right --count HEAD...@{u}`）。
+    - `pull(strategy:)` → `GitSyncResult(output, didUpdate)`：默认 `.ffOnly`（`git pull --ff-only --no-rebase --no-edit`；本地与远端分叉 → `fastForwardNotPossible`，**不进入 merge 状态**、HEAD / 工作区不动）；`.merge`（`git pull --ff --no-rebase --no-edit`；冲突 → git 停在冲突状态、工作区文件带冲突标记、`status().conflicted` 非空，抛 `conflict(files:)`，**不自动解决**）；`abortMerge()`（`git merge --abort` 恢复合并前；无合并 → `noMergeInProgress`）。只提供 `abortMerge()`，不提供自动 `continueMerge` / 冲突解决。
+    - `push(setUpstream:)` → `GitSyncResult`：有上游走 `git push`；`setUpstream: true` 走 `git push --set-upstream <remote> <branch>`（默认远端：优先 `origin`，没有 `origin` 且只有一个远端时用那个，否则 `noRemote`）；无上游 → `noUpstream(branch)`；无远端 → `noRemote`；detached → `detachedHEAD`；**不提供 `--force`**（非快进被拒 → `commandFailed`，stderr 摘要含 `non-fast-forward` / `fetch first` / `rejected`）。
+    - 错误模型 `GitError`：`gitNotFound(path)` / `notARepository(path)` / `invalidArgument` / `timeout(command, seconds)` / `commandFailed(command, exitCode, stderrSummary)`（stderr 折叠空白后 ≤ 500 字符）/ `conflict(files)` / `noRemote` / `noUpstream(branch)` / `authFailed(stderrSummary)` / `identityMissing(stderrSummary)` / `nothingToCommit` / `fastForwardNotPossible` / `branchNotFound` / `detachedHEAD` / `noMergeInProgress`。
+  - **凭据失败不交互**：`GIT_TERMINAL_PROMPT=0` + `GIT_ASKPASS=/usr/bin/true`，需要凭据时 git 直接失败；stderr / stdout 命中 `authentication failed`、`could not read Username` / `Password`、`terminal prompts disabled`、`Permission denied (publickey)`、`Invalid username or password`、`401` / `403` 等 → `GitError.authFailed`（界面应提示「需要 Git 凭据」，不弹终端）。
+  - **参数注入防护**：分支名在调用 git 前校验（不能以 `-` 开头；不能含空白 / 控制字符 / `..` / `@{` / `~^:?*[\` / 空路径段 / `.` 开头段 / `.lock` 结尾段）；路径必须是仓库内相对路径（非绝对、无 `..` 组件、无控制字符；允许以 `-` 开头，但 git 调用带 `--` 与 `--literal-pathspecs`，`-x` / `:()` 魔法只会被当普通名字）；提交信息经 `-m` 传值（`--amend` 之类只当文本）。
+  - **App 待接线（后续线程）**：Git 面板（状态 / 分支 / diff / 暂存 / 提交 / 拉取推送 / 历史）、菜单入口、冲突提示与「中止合并」按钮、`authFailed` / `identityMissing` / `noUpstream` 引导文案；`Sources/TRequestApp/**` 目前未调用 `GitClient`。
 
 ## 7. 里程碑
 
