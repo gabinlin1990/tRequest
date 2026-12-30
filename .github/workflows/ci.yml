@@ -1,0 +1,111 @@
+# GitHub Actions CI —— tRequest
+#
+# 只做「验证」：跑单测 + 静态检查 + 覆盖率报告 + 开发打包（ad-hoc，不启动 GUI）。
+# 不做发布：发版要 Apple Development 证书 + appcast 签名私钥（只在本机 ~/.config/trequest），
+# 见 docs/CI.md 与 docs/RELEASE.md。
+#
+# runner：macos-15（GitHub 托管，自带完整 Xcode）。scripts/test.sh / build-app.sh / coverage.sh 会优先用
+# 当前 xcode-select 指向的 Xcode 工具链，不需要额外设置 DEVELOPER_DIR。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一 ref 只留最新一次运行（新的 push / PR 更新会取消旧的）
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# 最小权限：只读仓库内容（不需要写 issues / packages / 上传 release）
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 单测 + 静态检查 + 覆盖率
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 打印工具链版本
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: 缓存 SwiftPM（依赖缓存 + .build）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            .build
+          key: swift-test-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            swift-test-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
+
+      - name: 单测（bash scripts/test.sh）
+        run: bash scripts/test.sh
+
+      - name: 静态检查（bash scripts/lint.sh）
+        run: bash scripts/lint.sh
+
+      # 覆盖率：跑 swift test --enable-code-coverage + llvm-cov 报告（Sources/TRequestCore + Sources/TRequestApp）。
+      # 默认门槛 0（只报告不卡）；要卡门槛就设 env COVERAGE_MIN（如 60）。非阻塞：报告失败也不拦 PR。
+      - name: 覆盖率报告（bash scripts/coverage.sh）
+        continue-on-error: true
+        run: bash scripts/coverage.sh --out "$RUNNER_TEMP/coverage" --lcov
+
+      - name: 上传覆盖率报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage
+          retention-days: 7
+          if-no-files-found: ignore
+
+  app-build:
+    name: 开发打包（ad-hoc，不启动 GUI）
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 打印工具链版本
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: 缓存 SwiftPM（release 构建）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            .build
+          key: swift-app-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            swift-app-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
+
+      - name: 打包 build/tRequest.app（bash scripts/build-app.sh）
+        run: bash scripts/build-app.sh
+
+      - name: 校验产物（可执行文件 / 图标 / 签名 / 版本号）
+        run: |
+          test -x build/tRequest.app/Contents/MacOS/tRequest
+          test -s build/tRequest.app/Contents/Resources/AppIcon.icns
+          codesign --verify --verbose build/tRequest.app
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/tRequest.app/Contents/Info.plist
+
+      - name: 上传 tRequest.app artifact（保留 7 天）
+        uses: actions/upload-artifact@v4
+        with:
+          name: tRequest-app
+          path: build/tRequest.app
+          retention-days: 7
