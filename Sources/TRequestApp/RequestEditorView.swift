@@ -1,10 +1,12 @@
 import SwiftUI
 import TRequestCore
 
-/// 请求编辑区的分段：参数 / 请求头 / 请求体 / 认证 / 变量 / 脚本 / 断言。
+/// 请求编辑区的分段：参数 / 请求头 / GraphQL 或请求体 / 认证 / 变量 / 脚本 / 断言。
+/// 「GraphQL」只在 GraphQL 模式显示，「请求体」在 SSE / GraphQL 模式隐藏。
 enum RequestTab: String, CaseIterable, Identifiable {
     case params = "参数"
     case headers = "请求头"
+    case graphql = "GraphQL"
     case body = "请求体"
     case auth = "认证"
     case variables = "变量"
@@ -43,6 +45,18 @@ struct RequestEditorView: View {
             if newValue == .sse, tab == .body { tab = .params }
             draftDidChange()
         }
+        .onChange(of: model.draftGraphQLEnabled) { _, enabled in
+            // GraphQL 用专用编辑页替代「请求体」：切进 GraphQL 从请求体挪过去，切走时从 GraphQL 挪回请求体（SSE 去参数）。
+            if enabled, tab == .body {
+                tab = .graphql
+            } else if !enabled, tab == .graphql {
+                tab = model.draftRequestMode == .sse ? .params : .body
+            }
+            draftDidChange()
+        }
+        .onChange(of: model.draftGraphQLQuery) { _, _ in draftDidChange() }
+        .onChange(of: model.draftGraphQLVariables) { _, _ in draftDidChange() }
+        .onChange(of: model.draftGraphQLOperationName) { _, _ in draftDidChange() }
         .onChange(of: model.draftURL) { _, _ in draftDidChange() }
         .onChange(of: model.draftQueryItems) { _, _ in draftDidChange() }
         .onChange(of: model.draftHeaders) { _, _ in draftDidChange() }
@@ -81,15 +95,15 @@ struct RequestEditorView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .frame(maxWidth: 360)
                 .help("请求名称，直接改就会保存")
-            Picker("请求模式", selection: $model.draftRequestMode) {
-                ForEach(RequestMode.allCases, id: \.self) { mode in
+            Picker("请求模式", selection: editorModeBinding) {
+                ForEach(RequestEditorMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 110)
-            .help("HTTP：普通请求；SSE：Server-Sent Events 事件流（响应逐条显示、可随时停止；不发送请求体，一般用 GET）")
+            .frame(width: 180)
+            .help("HTTP：普通请求；SSE：Server-Sent Events 事件流（响应逐条显示、可随时停止；不发送请求体，一般用 GET）；GraphQL：query / mutation + variables + operationName，以 JSON 请求体发送、响应按 data / errors 分区展示")
             Spacer()
             Menu {
                 ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
@@ -114,11 +128,39 @@ struct RequestEditorView: View {
         .padding(.bottom, 8)
     }
 
+    // MARK: - 请求模式（HTTP / SSE / GraphQL）
+
+    /// 分段选择器绑定：把三选模式映射到 `draftRequestMode` + `draftGraphQLEnabled`（互斥，切换不动各自的草稿缓冲）。
+    private var editorModeBinding: Binding<RequestEditorMode> {
+        Binding(
+            get: {
+                RequestEditorMode.resolve(
+                    graphQLEnabled: model.draftGraphQLEnabled,
+                    requestMode: model.draftRequestMode
+                )
+            },
+            set: { mode in
+                let fields = RequestEditorMode.fields(for: mode)
+                model.draftRequestMode = fields.requestMode
+                model.draftGraphQLEnabled = fields.graphQLEnabled
+            }
+        )
+    }
+
     // MARK: - 分段 tab
 
-    /// 当前模式可用的 tab：SSE 请求不发送请求体，隐藏「请求体」分段。
+    /// 当前模式可用的 tab：SSE 请求不发送请求体，隐藏「请求体」；GraphQL 模式用「GraphQL」页替代「请求体」。
     private var visibleTabs: [RequestTab] {
-        model.draftRequestMode == .sse ? RequestTab.allCases.filter { $0 != .body } : RequestTab.allCases
+        RequestTab.allCases.filter { item in
+            switch item {
+            case .body:
+                return model.draftRequestMode != .sse && !model.draftGraphQLEnabled
+            case .graphql:
+                return model.draftGraphQLEnabled
+            default:
+                return true
+            }
+        }
     }
 
     private var tabBar: some View {
@@ -145,6 +187,8 @@ struct RequestEditorView: View {
         case .headers:
             let count = model.draftHeaders.filter(\.isUsable).count
             return count > 0 ? "请求头 \(count)" : "请求头"
+        case .graphql:
+            return "GraphQL"
         case .body:
             return "请求体"
         case .auth:
@@ -164,25 +208,39 @@ struct RequestEditorView: View {
         }
     }
 
-    // MARK: - SSE 模式提示（一条小字）
+    // MARK: - 模式提示（一条小字：SSE / GraphQL）
 
     @ViewBuilder
     private var sseModeHintBar: some View {
-        if model.draftRequestMode == .sse {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("SSE 请求：响应按事件流逐条显示，可随时停止；不发送请求体（一般用 GET），也不落盘、不执行后置脚本 / 断言。切回 HTTP 后原来的请求体还在。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-            .help("SSE（Server-Sent Events）：服务端推送的事件流。请求头自动补 Accept: text/event-stream（手写了就不覆盖）。")
+        if model.draftGraphQLEnabled {
+            modeHintRow(
+                icon: "point.3.connected.trianglepath.dotted",
+                text: "GraphQL 请求：Query / Variables / Operation Name 打成 JSON 请求体发送，Content-Type 为 application/json（手写了同名头就不覆盖）；方法 / URL 照旧（一般用 POST，URL 填 GraphQL endpoint）。切回 HTTP / SSE 后原来的草稿还在。",
+                help: "GraphQL over HTTP：请求体 {\"query\":…,\"variables\":{…},\"operationName\":…}；三个字段都支持 {{变量}}，发送前解析。响应按 data / errors 在响应体上方显示结果条。"
+            )
+        } else if model.draftRequestMode == .sse {
+            modeHintRow(
+                icon: "dot.radiowaves.left.and.right",
+                text: "SSE 请求：响应按事件流逐条显示，可随时停止；不发送请求体（一般用 GET），也不落盘、不执行后置脚本 / 断言。切回 HTTP 后原来的请求体还在。",
+                help: "SSE（Server-Sent Events）：服务端推送的事件流。请求头自动补 Accept: text/event-stream（手写了就不覆盖）。"
+            )
         }
+    }
+
+    private func modeHintRow(icon: String, text: String, help: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .help(help)
     }
 
     // MARK: - 未解析占位符提示（一条小字，不打扰、不弹窗）
@@ -249,6 +307,8 @@ struct RequestEditorView: View {
                 keyPlaceholder: "Header 名",
                 valuePlaceholder: "值"
             )
+        case .graphql:
+            GraphQLEditorTab()
         case .body:
             bodyEditor
         case .auth:
