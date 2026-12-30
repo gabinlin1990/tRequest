@@ -46,6 +46,7 @@
 | 6 | 52836288652 | 换 `macos-15-intel` 后首次（`85cb411`） | ✗ failure | 8m | 两个 job 都在编译 `RequestEditorView.swift:28` 报 `the compiler is unable to type-check this expression in reasonable time`（Xcode 16.4 / Swift 6.1.2 对 24 个 `.onChange` 串成一条链的 `body` 类型检查超时；本机 Xcode 27 / Swift 6.4 不报错） |
 | 7 | 52838274620 | 修 `onChange` 链后（`005e792`） | ✗ failure | 7m | `app-build` ✅（4m58s）；`test` job 的 `test.sh` 编译过了、跑出 1797 项 4 个断言失败（见下） |
 | 8 | 52839661759 | 钉死两处断言后（`a998cb1`） | **✓ success** | 10m16s（test）/ 4m58s（app-build） | 全绿，见下 |
+| 9 | 52842507712 | 合入 main 后的 push（`ed02a2e`） | ⊘ cancelled（job 超时） | 45m | `app-build` ✅（4m26s）；`test` job 卡在 `NetworkTLSTests`：`Test Suite 'NetworkTLSTests' started`（21:27:47）之后 40 分钟没动静，直到 job 45 分钟 timeout 被取消。根因是既有的 `Process.waitUntilExit()` 偶发不返回（本机 sample 卡住的 xctest：`TLSServer.stop() → terminate → waitUntilExit()`；CI 上卡在 `makeFixture.run()` 的 `waitUntilExit()`）。见下第 4 条修复 |
 
 第 4 条的 run 是 `08:37` 左右排队、随后被新 push 取消；第 1–5 条**一次代码都没跑**，纯粹是 arm64 镜像拿不到机器（Annotations 里有 `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`）。`gh api repos/gabinlin1990/tRequest/actions/permissions` → `{"enabled":true,"allowed_actions":"all"}`，Actions 权限本身没问题。
 
@@ -54,6 +55,11 @@
 1. **`Sources/TRequestApp/RequestEditorView.swift`**：`body` 里 24 个 `.onChange(of:)` 串成一条修饰链，Xcode 16.4 / Swift 6.1.2 类型检查超时。拆成 3 段（`editorLayout` 骨架 → `draftObservedContent`（名称 / 方法 / 模式 / GraphQL 开关）→ `draftGraphQLObservedContent`（GraphQL / URL / 参数 / 头 / 变量），`body` 再挂剩余字段 + `.onAppear`）。行为、顺序完全不变；本机 Xcode 27 编译 + 1797 项测试绿。
 2. **`Tests/TRequestAppTests/BodyEditorAppModelTests.swift`**（`testBase64DecodedByteCountMatchesDataDecodingForAssortedInputs`）：原来拿 `Data(base64Encoded:options: [.ignoreUnknownCharacters])?.count` 当参照，但 Foundation 新旧版本对畸形输入结果不同——macOS 27 / Xcode 27：`"YQ==YQ=="`→1、`"YQ==="`→1、`"YQ==YWJj"`→1（补位处停，同本实现）；runner 的 macOS 15.8 / Xcode 16.4：→4 / 0 / 6（补位后还接着吃）。改成固定期望表（按本实现语义钉死：补位处停、有效字符数非 4 倍数算 0）。
 3. **`Tests/TRequestAppTests/ImportExportAppModelTests.swift`**（`testOpenAPIImportStagesPreviewThenWritesCollectionsPerTag`）：重开项目后集合顺序断言写死 `["未分组","orders","pets"]`，但 `ProjectStore` 用 `localizedStandardCompare` 排序，中文名位置跟 runner 的 locale 走（本机 zh 在前，runner en 在后）。改成 `Set` 比集合内容。
+4. **`Tests/TRequestCoreTests/NetworkTLSTests.swift`：子进程等待改成「轮询 `isRunning` + 超时」，不再调用 `waitUntilExit()`**：
+   - 新增 `runSubprocess(executable:arguments:timeout:)`（默认 60 秒）：stdout / stderr 两个管道后台**并发**读完（不会互相等死锁），轮询 `process.isRunning` 等退出，超时 → `terminate()`（SIGTERM → 5 秒后 SIGKILL）→ 抛错。`makeFixture` 的 openssl 调用与 `TLSServer.stop()` 都走它；`TLSServer.init` 超时/失败的路径也走同一个 `terminate`。
+   - 为什么要改：老代码 `process.terminate(); process.waitUntilExit()`，偶发在子进程**已经退出**（`ps` 里查不到 python3）之后 `waitUntilExit()` 还永远不返回——本机 2026-12-31 几次 `swift test` 卡死、sample 到的 xctest 就停在 `TLSServer.stop() → waitUntilExit()`，CI 上第 9 条也是卡在同一个调用（夹具建证书时）。
+   - 夹具失败时 `requireFixture()` 抛 `XCTSkip` → 整组 TLS 跳过，不会把 CI 挂死；另加 2 个测试：`testRunSubprocessCapturesOutputAndStatus`（正常路径拿 stdout / 退出码）、`testRunSubprocessTimesOutAndTerminatesChild`（`/bin/sleep 30` + 0.5 秒超时 → 终止并抛错，本地实测 0.7 秒返回）。
+5. **`.github/workflows/ci.yml`：两个 job 的 `timeout-minutes` 45 → 25**（绿 run 实测 test 10m16s / app-build 4m58s，25 分钟留 2 倍余量；万一再挂住，25 分钟就失败而不是 45 分钟）。
 
 #### runner 上第 8 条（绿）的实测数字
 
