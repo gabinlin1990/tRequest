@@ -1,145 +1,190 @@
 import SwiftUI
 import TRequestCore
 
-/// 请求编辑区：方法、URL、环境、请求头、请求体。
+/// 请求编辑区的分段：参数 / 请求头 / 请求体 / 认证。
+enum RequestTab: String, CaseIterable, Identifiable {
+    case params = "参数"
+    case headers = "请求头"
+    case body = "请求体"
+    case auth = "认证"
+
+    var id: String { rawValue }
+}
+
+/// 请求编辑区：请求名 + 分段 tab（铺满宽度）+ 当前 tab 内容。
 struct RequestEditorView: View {
     @EnvironmentObject private var model: AppModel
+    @AppStorage("editorFontSize") private var editorFontSize: Double = 12
+    @State private var tab: RequestTab = .params
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            requestLine
-            nameLine
-            GroupBox("请求头") {
-                HeadersEditorView(items: $model.draftHeaders)
-                    .padding(.top, 2)
-            }
-            GroupBox("请求体") {
-                bodyEditor
-                    .padding(.top, 2)
-            }
-            Spacer(minLength: 0)
+        VStack(spacing: 0) {
+            nameBar
+            tabBar
+            Hairline()
+            tabContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(16)
+        // 自动保存：草稿字段变化后防抖落盘（界面不放保存按钮，⌘S 仍在菜单里）。
+        .onChange(of: model.draftName) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftMethod) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftURL) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftQueryItems) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftHeaders) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftBodyKind) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftBodyText) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftAuth) { _, _ in model.scheduleAutosave() }
     }
 
-    /// 方法 + URL + 发送/取消。
-    private var requestLine: some View {
-        HStack(spacing: 8) {
-            Picker("方法", selection: $model.draftMethod) {
-                ForEach(HTTPMethod.allCases, id: \.self) { method in
-                    Text(method.displayName).tag(method)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 108)
+    // MARK: - 名称
 
-            TextField("https://api.example.com/v1/users", text: $model.draftURL)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .disableAutocorrection(true)
-
-            if model.isSending {
-                Button("取消") { model.cancel() }
-                    .keyboardShortcut(".", modifiers: .command)
-                ProgressView()
-                    .controlSize(.small)
-            }
-
-            Button("发送") { model.send() }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(model.isSending)
-        }
-    }
-
-    /// 请求名 + 环境 + 保存。
-    private var nameLine: some View {
-        HStack(spacing: 8) {
+    private var nameBar: some View {
+        HStack(spacing: 10) {
             TextField("请求名称", text: $model.draftName)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 240)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(maxWidth: 360)
+                .help("请求名称，直接改就会保存")
+            Spacer()
+            Text("已自动保存")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+    }
 
-            Picker("环境", selection: $model.selectedEnvironmentID) {
-                Text("无环境").tag(UUID?.none)
-                ForEach(model.environments) { environment in
-                    Text(environment.name).tag(UUID?.some(environment.id))
+    // MARK: - 分段 tab
+
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            Picker("请求内容", selection: $tab) {
+                ForEach(RequestTab.allCases) { item in
+                    Text(title(for: item)).tag(item)
                 }
             }
-            .frame(width: 220)
-
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 380)
             Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
 
-            Button("保存") { model.saveDraft() }
-                .keyboardShortcut("s", modifiers: .command)
+    private func title(for item: RequestTab) -> String {
+        switch item {
+        case .params:
+            let count = model.draftQueryItems.filter(\.isUsable).count
+            return count > 0 ? "参数 \(count)" : "参数"
+        case .headers:
+            let count = model.draftHeaders.filter(\.isUsable).count
+            return count > 0 ? "请求头 \(count)" : "请求头"
+        case .body:
+            return "请求体"
+        case .auth:
+            return "认证"
+        }
+    }
+
+    // MARK: - 内容
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch tab {
+        case .params:
+            KeyValueEditor(
+                items: $model.draftQueryItems,
+                keyTitle: "参数",
+                keyPlaceholder: "参数名",
+                valuePlaceholder: "值"
+            )
+        case .headers:
+            KeyValueEditor(
+                items: $model.draftHeaders,
+                keyTitle: "请求头",
+                keyPlaceholder: "Header 名",
+                valuePlaceholder: "值"
+            )
+        case .body:
+            bodyEditor
+        case .auth:
+            authEditor
         }
     }
 
     private var bodyEditor: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Picker("类型", selection: $model.draftBodyKind) {
-                ForEach(DraftBodyKind.allCases) { kind in
-                    Text(kind.title).tag(kind)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 240)
-
-            if model.draftBodyKind == .none {
-                Text("（该方法/此请求不带请求体）")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
-            } else {
-                TextEditor(text: $model.draftBodyText)
-                    .font(.system(size: 12, design: .monospaced))
-                    .frame(minHeight: 96)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25))
-                    )
-            }
-        }
-    }
-}
-
-/// 请求头编辑器：开关 + key + value + 删除，底部添加一行。
-struct HeadersEditorView: View {
-    @Binding var items: [KeyValueItem]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if items.isEmpty {
-                Text("还没有请求头")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(items.indices, id: \.self) { index in
-                HStack(spacing: 6) {
-                    Toggle("启用", isOn: $items[index].enabled)
-                        .labelsHidden()
-                        .toggleStyle(.checkbox)
-                    TextField("Header", text: $items[index].key)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                        .frame(width: 200)
-                    TextField("Value", text: $items[index].value)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                    Button {
-                        items.remove(at: index)
-                    } label: {
-                        Image(systemName: "minus.circle")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("类型", selection: $model.draftBodyKind) {
+                    ForEach(DraftBodyKind.allCases) { kind in
+                        Text(kind.title).tag(kind)
                     }
-                    .buttonStyle(.borderless)
-                    .help("删除该请求头")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 200)
+                Spacer()
+            }
+            if model.draftBodyKind == .none {
+                Text("这个请求不带请求体。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                CodeEditor(
+                    text: $model.draftBodyText,
+                    fontSize: editorFontSize,
+                    placeholder: model.draftBodyKind == .json ? "{\n  \"key\": \"value\"\n}" : "请求体文本"
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(16)
+    }
+
+    private var authEditor: some View {
+        Form {
+            Section("认证") {
+                Picker("类型", selection: authKindBinding) {
+                    Text("无").tag(0)
+                    Text("凭证引用").tag(1)
+                }
+                if !model.draftAuth.isNone {
+                    TextField("凭证引用 ID", text: credentialIDBinding)
+                        .font(.system(.body, design: .monospaced))
                 }
             }
-            Button {
-                items.append(KeyValueItem())
-            } label: {
-                Label("添加请求头", systemImage: "plus")
+            Section {
+                Text("凭证真值只存在用户级凭证库里，项目文件里只记引用 ID（如 cred-xxx）。发送请求时附带认证会在 M2 凭证仓库上线后接通。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderless)
         }
+        .formStyle(.grouped)
+    }
+
+    private var authKindBinding: Binding<Int> {
+        Binding(
+            get: { model.draftAuth.isNone ? 0 : 1 },
+            set: { kind in
+                if kind == 0 {
+                    model.draftAuth = .none
+                } else {
+                    model.draftAuth = .credentialRef(model.draftAuth.credentialID ?? "")
+                }
+            }
+        )
+    }
+
+    private var credentialIDBinding: Binding<String> {
+        Binding(
+            get: { model.draftAuth.credentialID ?? "" },
+            set: { text in
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                model.draftAuth = trimmed.isEmpty ? .none : .credentialRef(trimmed)
+            }
+        )
     }
 }

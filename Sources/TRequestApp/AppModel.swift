@@ -46,6 +46,9 @@ final class AppModel: ObservableObject {
     @Published var environments: [APIEnvironment] = []
     @Published var selectedEnvironmentID: UUID?
 
+    /// 侧栏里被折叠起来的集合（默认展开）。
+    @Published var collapsedCollectionIDs: Set<UUID> = []
+
     @Published var selectedRequestID: UUID? {
         didSet {
             guard oldValue != selectedRequestID else { return }
@@ -59,9 +62,11 @@ final class AppModel: ObservableObject {
     @Published var draftName: String = "新请求"
     @Published var draftMethod: HTTPMethod = .get
     @Published var draftURL: String = "https://httpbin.org/get"
+    @Published var draftQueryItems: [KeyValueItem] = []
     @Published var draftHeaders: [KeyValueItem] = []
     @Published var draftBodyKind: DraftBodyKind = .none
     @Published var draftBodyText: String = ""
+    @Published var draftAuth: APIAuthRef = .none
 
     /// 当前草稿是否对应项目里的某条已保存请求。
     @Published private(set) var draftIsPersisted: Bool = false
@@ -81,9 +86,31 @@ final class AppModel: ObservableObject {
 
     private var store: ProjectStore?
     private var sendTask: Task<Void, Never>?
+    private var autosaveTask: Task<Void, Never>?
 
     /// 展示用响应体预览上限（字符），大响应不在界面里整段渲染。
     static let bodyPreviewLimit = 20_000
+
+    init() {
+        // 开发 / 自动化用：环境变量 TREQUEST_PROJECT_PATH 指到一个项目目录时，启动即打开它
+        //（目录里没有 project.json 就新建一个）。不设这个变量时行为和以前一样。
+        if let path = ProcessInfo.processInfo.environment["TREQUEST_PROJECT_PATH"], !path.isEmpty {
+            openOrCreateProject(at: URL(fileURLWithPath: path))
+        }
+    }
+
+    /// 打开已有项目；目录还是空的就新建（不弹面板）。
+    func openOrCreateProject(at url: URL) {
+        do {
+            if FileManager.default.fileExists(atPath: url.appendingPathComponent("project.json").path) {
+                apply(store: try ProjectStore.loadProject(at: url))
+            } else {
+                apply(store: try ProjectStore.createProject(at: url, name: url.lastPathComponent, initGit: false))
+            }
+        } catch {
+            message = "打开项目失败：\(describe(error))"
+        }
+    }
 
     // MARK: - 项目操作
 
@@ -225,9 +252,22 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// 保存按钮。
+    /// 菜单里的「保存请求」（⌘S）。界面不放保存按钮：草稿改动会自动保存。
     func saveDraft() {
         persistDraft(announce: true)
+    }
+
+    /// 草稿字段改动后调用：停 0.6 秒再落盘（自动保存）。
+    func scheduleAutosave() {
+        guard draftIsPersisted, store != nil else { return }
+        autosaveTask?.cancel()
+        autosaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.draftIsPersisted, self.store != nil else { return }
+            guard !self.draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            self.persistDraft(announce: false)
+        }
     }
 
     /// 发送当前草稿。
@@ -239,10 +279,13 @@ final class AppModel: ObservableObject {
         response = nil
         isSending = true
         let client = HTTPClient()
+        // 超时秒数在「设置」里改（@AppStorage 键 requestTimeoutSeconds）。
+        let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
+        let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
 
         sendTask = Task { [weak self] in
             do {
-                let result = try await client.send(request, variables: variables, timeout: 60)
+                let result = try await client.send(request, variables: variables, timeout: timeout)
                 guard let self else { return }
                 self.response = result
                 self.responseError = nil
@@ -276,9 +319,11 @@ final class AppModel: ObservableObject {
         draftName = "新请求"
         draftMethod = .get
         draftURL = "https://httpbin.org/get"
+        draftQueryItems = []
         draftHeaders = []
         draftBodyKind = .none
         draftBodyText = ""
+        draftAuth = .none
         draftIsPersisted = false
     }
 
@@ -296,15 +341,16 @@ final class AppModel: ObservableObject {
             body = draftBodyText.isEmpty ? .none : .rawText(draftBodyText)
         }
         let headers = draftHeaders.filter { !($0.key.trimmingCharacters(in: .whitespaces).isEmpty && $0.value.isEmpty) }
+        let queryItems = draftQueryItems.filter { !($0.key.trimmingCharacters(in: .whitespaces).isEmpty && $0.value.isEmpty) }
         return APIRequest(
             id: draftID,
             name: draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名请求" : draftName,
             method: draftMethod,
             url: draftURL,
-            queryItems: [],
+            queryItems: queryItems,
             headers: headers,
             body: body,
-            auth: .none
+            auth: draftAuth
         )
     }
 
@@ -321,7 +367,9 @@ final class AppModel: ObservableObject {
         draftName = request.name
         draftMethod = request.method
         draftURL = request.url
+        draftQueryItems = request.queryItems
         draftHeaders = request.headers
+        draftAuth = request.auth
         switch request.body {
         case .none:
             draftBodyKind = .none
@@ -365,6 +413,224 @@ final class AppModel: ObservableObject {
             }
             return SidebarSection(id: collection.id, title: collection.name, requests: requests)
         }
+    }
+
+    // MARK: - 侧栏操作（重命名 / 复制 / 删除 / 拖拽排序 / 在 Finder 中显示）
+
+    /// 重命名一条已保存的请求。
+    func renameRequest(id: UUID, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            message = "请求名不能为空"
+            return
+        }
+        guard let index = collectionIndex(containing: id),
+              let existing = request(withID: id) else { return }
+        var updated = existing
+        updated.name = trimmed
+        var collection = collections[index]
+        guard collection.updateRequest(updated) else { return }
+        saveCollection(collection, at: index)
+        if draftID == id { draftName = trimmed }
+        message = "已重命名为「\(trimmed)」"
+    }
+
+    /// 复制一条请求（新 id，名字加「副本」），插在原请求后面并选中它。
+    func duplicateRequest(id: UUID) {
+        guard let index = collectionIndex(containing: id), let original = request(withID: id) else { return }
+        var copy = original
+        copy.id = UUID()
+        copy.name = "\(original.name) 副本"
+        var collection = collections[index]
+        guard insertRequest(copy, after: id, in: &collection.items) else { return }
+        saveCollection(collection, at: index)
+        selectedRequestID = copy.id
+        message = "已复制「\(original.name)」"
+    }
+
+    /// 删除一条请求；如果删的是当前选中，就选中同集合里的下一条（或别的集合第一条）。
+    func deleteRequest(id: UUID) {
+        guard let index = collectionIndex(containing: id) else { return }
+        let removedName = request(withID: id)?.name ?? "请求"
+        var collection = collections[index]
+        guard removeRequest(id: id, from: &collection.items) != nil else { return }
+        saveCollection(collection, at: index)
+        if selectedRequestID == id {
+            let remaining = sidebarSections.flatMap { $0.requests }
+            let sameSection = sidebarSections.first(where: { $0.id == collection.id })?.requests.first
+            selectedRequestID = sameSection?.id ?? remaining.first?.id
+        }
+        message = "已删除「\(removedName)」"
+    }
+
+    /// 拖拽排序：把请求插到 `targetID` 前面（同集合或跨集合都行）。
+    @discardableResult
+    func moveRequest(id: UUID, before targetID: UUID) -> Bool {
+        guard id != targetID, store != nil else { return false }
+        guard let sourceIndex = collectionIndex(containing: id),
+              let targetIndex = collectionIndex(containing: targetID) else { return false }
+        var source = collections[sourceIndex]
+        guard let moved = removeRequest(id: id, from: &source.items) else { return false }
+        if sourceIndex == targetIndex {
+            guard insertRequest(moved, before: targetID, in: &source.items) else { return false }
+            saveCollection(source, at: sourceIndex)
+            return true
+        }
+        var target = collections[targetIndex]
+        guard insertRequest(moved, before: targetID, in: &target.items) else { return false }
+        guard persistCollection(source, at: sourceIndex) else { return false }
+        saveCollection(target, at: targetIndex)
+        return true
+    }
+
+    /// 拖到集合标题上：把请求移到该集合末尾。
+    @discardableResult
+    func moveRequest(id: UUID, toEndOfCollection collectionID: UUID) -> Bool {
+        guard store != nil, let sourceIndex = collectionIndex(containing: id),
+              let targetIndex = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
+        if sourceIndex == targetIndex {
+            // 已经在同一个集合里：只有不在末尾时才需要动。
+            let flattened = collections[sourceIndex].flattenedRequests().map { $0.request.id }
+            if flattened.last == id { return false }
+        }
+        var source = collections[sourceIndex]
+        guard let moved = removeRequest(id: id, from: &source.items) else { return false }
+        if sourceIndex == targetIndex {
+            source.items.append(.request(moved))
+            saveCollection(source, at: sourceIndex)
+            return true
+        }
+        var target = collections[targetIndex]
+        target.items.append(.request(moved))
+        guard persistCollection(source, at: sourceIndex) else { return false }
+        saveCollection(target, at: targetIndex)
+        return true
+    }
+
+    /// 在 Finder 里显示项目目录。
+    func revealProjectInFinder() {
+        guard let url = projectURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// 在 Finder 里显示这条请求所在的集合文件；找不到就退回显示项目目录。
+    func revealInFinder(requestID: UUID) {
+        guard let store, let index = collectionIndex(containing: requestID) else {
+            revealProjectInFinder()
+            return
+        }
+        let file = store.collectionFileURL(id: collections[index].id)
+        if FileManager.default.fileExists(atPath: file.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } else {
+            revealProjectInFinder()
+        }
+    }
+
+    /// 在 Finder 里显示某个集合文件。
+    func revealInFinder(collectionID: UUID) {
+        guard let store, let index = collections.firstIndex(where: { $0.id == collectionID }) else {
+            revealProjectInFinder()
+            return
+        }
+        let file = store.collectionFileURL(id: collections[index].id)
+        if FileManager.default.fileExists(atPath: file.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } else {
+            revealProjectInFinder()
+        }
+    }
+
+    // MARK: - 集合树内部工具
+
+    private func request(withID id: UUID) -> APIRequest? {
+        for collection in collections {
+            if let match = collection.flattenedRequests().first(where: { $0.request.id == id }) {
+                return match.request
+            }
+        }
+        return nil
+    }
+
+    private func collectionIndex(containing requestID: UUID) -> Int? {
+        collections.firstIndex { collection in
+            collection.flattenedRequests().contains { $0.request.id == requestID }
+        }
+    }
+
+    /// 写回一个集合（失败只提示）。
+    private func saveCollection(_ collection: CollectionGroup, at index: Int) {
+        guard persistCollection(collection, at: index) else { return }
+        rebuildSidebar()
+    }
+
+    @discardableResult
+    private func persistCollection(_ collection: CollectionGroup, at index: Int) -> Bool {
+        guard let store else { return false }
+        do {
+            try store.save(collection: collection)
+        } catch {
+            message = "保存失败：\(describe(error))"
+            return false
+        }
+        if collections.indices.contains(index) {
+            collections[index] = collection
+        }
+        return true
+    }
+
+    private func removeRequest(id: UUID, from items: inout [CollectionItem]) -> APIRequest? {
+        for index in items.indices {
+            switch items[index] {
+            case .request(let request):
+                if request.id == id {
+                    items.remove(at: index)
+                    return request
+                }
+            case .group(var group):
+                if let removed = removeRequest(id: id, from: &group.items) {
+                    items[index] = .group(group)
+                    return removed
+                }
+            }
+        }
+        return nil
+    }
+
+    private func insertRequest(_ request: APIRequest, before targetID: UUID, in items: inout [CollectionItem]) -> Bool {
+        for index in items.indices {
+            switch items[index] {
+            case .request(let existing):
+                if existing.id == targetID {
+                    items.insert(.request(request), at: index)
+                    return true
+                }
+            case .group(var group):
+                if insertRequest(request, before: targetID, in: &group.items) {
+                    items[index] = .group(group)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func insertRequest(_ request: APIRequest, after targetID: UUID, in items: inout [CollectionItem]) -> Bool {
+        for index in items.indices {
+            switch items[index] {
+            case .request(let existing):
+                if existing.id == targetID {
+                    items.insert(.request(request), at: index + 1)
+                    return true
+                }
+            case .group(var group):
+                if insertRequest(request, after: targetID, in: &group.items) {
+                    items[index] = .group(group)
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     // MARK: - 便利
