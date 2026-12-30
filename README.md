@@ -30,4 +30,14 @@ bash scripts/test.sh        # 编译 + 全部单测（提交前必跑）
 bash scripts/build-app.sh   # 组装 build/tRequest.app（本地 ad-hoc 签名）
 ```
 
+### 无界面自检（`--self-test`）
+
+```bash
+.build/debug/TRequestApp --self-test                  # 用临时目录，跑完自动清理
+.build/debug/TRequestApp --self-test /path/to/dir     # 指定工作目录（保留产物）
+build/tRequest.app/Contents/MacOS/tRequest --self-test
+```
+
+不弹窗、不激活 App、不联网（只连 127.0.0.1 的进程内本地 HTTP 服务）：建项目 → 检查 `project.json` / `.gitignore` / 目录结构 → 存集合与请求 → GET 200 / GET 404 / POST 带 body 各跑一遍，逐行打印 `PASS/FAIL` 和 `self-test: N/N passed`，全通过退出码 0，否则 1。
+
 `scripts/test.sh` 会自动把 `DEVELOPER_DIR` 指到 `/Applications/Xcode.app/Contents/Developer`，所以上面的 `xcode-select` 不切也能跑；`swift build` 只要 CommandLineTools 就够。

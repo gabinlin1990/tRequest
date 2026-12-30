@@ -1,7 +1,17 @@
 import SwiftUI
 import AppKit
 
+/// 进程入口：先拦截 `--self-test`（无窗口、不激活 App），否则走正常 SwiftUI App。
 @main
+enum TRequestLauncher {
+    static func main() {
+        if let code = SelfTestEntry.runIfRequested(arguments: CommandLine.arguments) {
+            exit(code)
+        }
+        TRequestApp.main()
+    }
+}
+
 struct TRequestApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
