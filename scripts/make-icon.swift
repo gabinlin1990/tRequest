@@ -8,8 +8,9 @@
 //   · 主体：tShot App 图标同款手写小篆「汀」字形（《说文》Shuowen Seal 字库，OFL-1.1 轮廓矢量，
 //     与 tShot/Domain/StatusBarIcon.swift 内嵌的是同一套轮廓）：左「水」暖橙 #FF5A3C、右「丁」纯白，
 //     放在图标左中偏上做主体。
-//   · 外围：「小爪子抓互联网」——暖橙三指圆润钩爪 + 掌根圆团，从右上方伸出来勾住一颗白色实心地球
-//     （赤道 + 一条竖向经线圈，经纬线用底色「挖空」露出底板渐变），放在字形右侧偏下，和字形并排不压字。
+//   · 外围：「一只手抓住互联网」——一只暖橙色的手（手腕 + 圆角掌心 + 三根带指节的圆润手指 + 对握的拇指）
+//     从右上角伸下来，手指贴着球面扣住一颗白色实心地球的上半部、拇指绕过球右沿扣在右下，
+//     地球（赤道 + 一条竖向经线圈，经纬线用底色「挖空」露出底板渐变）放在字形右侧偏下，和字形并排不压字。
 // 配色只用板岩底 + 纯白 + 暖橙（tShot 的橙 #FF5A3C）。
 //
 // 用法：
@@ -184,45 +185,90 @@ func makeGlyphPaths() -> (water: CGPath, ding: CGPath) {
 }
 
 // 地球：白色实心球，放在字形右侧偏下（与左边竖长的字形形成对角平衡）
-let globeCenter = CGPoint(x: 740, y: 420)
+let globeCenter = CGPoint(x: 738, y: 418)
 let globeRadius: CGFloat = 190
 let globeLineWidth: CGFloat = 24
 
-// 小抓手：一只圆润的三指爪从右上方伸下来，勾住地球的顶部 / 右上 / 右沿
-let clawWidth: CGFloat = 50          // 每根手指的笔画粗细
-let clawHubCenter = CGPoint(x: 846, y: 632)
-let clawHubRadius: CGFloat = 56      // 手背/掌根那坨圆润的橙色
+// 抓握地球的手：一只暖橙色的左手从右上角伸下来握住地球——
+//   · 手腕从右上方伸进来，连着一块圆角掌心（掌心在球顶上方偏右）；
+//   · 三根手指从掌根垂下，贴着球面扣住球的上半部：每根都有明显的指节弯折
+//     （掌根 → 指节 → 指尖），外侧两根沿球面轮廓向球心微卷，指尖落在球面中部一线；
+//   · 拇指从掌心右下绕出来，沿着球的右沿往下、指尖扣在球的右下前方，和手指对握。
+// 手指之间留出 ≥18px 的缝（小尺寸下仍能分出指缝），整只手和球只靠橙/白对比。
+struct FingerPose {
+    let base: CGPoint      // 掌根（藏在掌心里）
+    let knuckle: CGPoint   // 指节
+    let tip: CGPoint       // 指尖
+}
 
-/// 三根手指（圆头粗笔画，从右上方绕过球顶 / 勾住球右上 / 贴着球右沿）。
-/// 三根之间留出白/底的缝，小尺寸也能看出是三指抓握而不是一团。
-func clawFingers() -> [CGPath] {
-    var fingers: [CGPath] = []
+let handFingerWidth: CGFloat = 58      // 近节（掌根 → 指节）宽度
+let handFingerTipWidth: CGFloat = 48   // 远节（指节 → 指尖）宽度，指尖略收细
+let handThumbWidth: CGFloat = 66
+let handThumbTipWidth: CGFloat = 56
+let handWristWidth: CGFloat = 108
+let handPalmCenter = CGPoint(x: 800, y: 702)
+let handPalmSize = CGSize(width: 236, height: 150)
+let handPalmRadius: CGFloat = 75
+let handPalmAngle: CGFloat = 12 * CGFloat.pi / 180
 
-    // ① 最长的一根：越过球顶再往左下勾
-    let f1 = CGMutablePath()
-    f1.move(to: CGPoint(x: 814, y: 632))
-    f1.addCurve(to: CGPoint(x: 594, y: 516),
-                control1: CGPoint(x: 748, y: 728),
-                control2: CGPoint(x: 648, y: 670))
-    fingers.append(f1)
+let handFingers: [FingerPose] = [
+    // 左侧一根：掌根斜往左下，过指节后向右内卷（贴球面），弯折 ~37°
+    FingerPose(base: CGPoint(x: 730, y: 646), knuckle: CGPoint(x: 694, y: 578), tip: CGPoint(x: 708, y: 494)),
+    // 中间一根：最长，几乎垂直垂下，指节后向左微卷，弯折 ~24°
+    FingerPose(base: CGPoint(x: 794, y: 658), knuckle: CGPoint(x: 804, y: 582), tip: CGPoint(x: 776, y: 482)),
+    // 右侧一根（食指侧）：斜向右下出掌，过指节后向左下扣回球面，弯折 ~50°
+    FingerPose(base: CGPoint(x: 860, y: 676), knuckle: CGPoint(x: 888, y: 602), tip: CGPoint(x: 846, y: 528)),
+]
+let handThumbBase = CGPoint(x: 880, y: 660)
+let handThumbControl = CGPoint(x: 978, y: 505)
+let handThumbTip = CGPoint(x: 856, y: 372)
+let handWristStart = CGPoint(x: 876, y: 736)
+let handWristEnd = CGPoint(x: 962, y: 985)
 
-    // ② 中间一根：勾在球的右上象限
-    let f2 = CGMutablePath()
-    f2.move(to: CGPoint(x: 838, y: 612))
-    f2.addCurve(to: CGPoint(x: 706, y: 556),
-                control1: CGPoint(x: 796, y: 668),
-                control2: CGPoint(x: 746, y: 632))
-    fingers.append(f2)
+/// 圆头粗笔画折线（掌根 → 指节 → 指尖），round join 在指节处折出弯角。
+func roundStroke(_ points: [CGPoint], width: CGFloat) -> CGPath {
+    let p = CGMutablePath()
+    p.move(to: points[0])
+    for pt in points.dropFirst() { p.addLine(to: pt) }
+    return p.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)
+}
 
-    // ③ 最短的一根：贴着球的右沿
-    let f3 = CGMutablePath()
-    f3.move(to: CGPoint(x: 866, y: 588))
-    f3.addCurve(to: CGPoint(x: 888, y: 424),
-                control1: CGPoint(x: 910, y: 524),
-                control2: CGPoint(x: 908, y: 468))
-    fingers.append(f3)
+/// 圆头粗笔画曲线（拇指：从掌心绕过球沿，一条柔和的弧）。
+func curvedStroke(from: CGPoint, control: CGPoint, to: CGPoint, width: CGFloat) -> CGPath {
+    let p = CGMutablePath()
+    p.move(to: from)
+    p.addQuadCurve(to: to, control: control)
+    return p.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)
+}
 
-    return fingers
+/// 旋转的圆角块（掌心）。
+func roundedBlob(center: CGPoint, size: CGSize, radius: CGFloat, angle: CGFloat) -> CGPath {
+    var t = CGAffineTransform(translationX: center.x, y: center.y).rotated(by: angle)
+    let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+    return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: &t)
+}
+
+/// 整只手拆成一块块分别填充（重叠处并集，不靠 nonzero 绕向，避免相反方向子路径挖出空洞）：
+/// 掌心 + 手腕 + 三根手指 + 拇指。手指分近节 / 远节两段、远节略细，指节处自然鼓出一点。
+func handShapes() -> [CGPath] {
+    var shapes: [CGPath] = [
+        roundedBlob(center: handPalmCenter, size: handPalmSize,
+                    radius: handPalmRadius, angle: handPalmAngle),
+        roundStroke([handWristStart, handWristEnd], width: handWristWidth),
+    ]
+    // 拇指：二次曲线在弧顶处切成两段，近段粗、远段略细
+    let p0 = handThumbBase, c = handThumbControl, p1 = handThumbTip
+    let mid = CGPoint(x: 0.25 * p0.x + 0.5 * c.x + 0.25 * p1.x,
+                      y: 0.25 * p0.y + 0.5 * c.y + 0.25 * p1.y)
+    let c1 = CGPoint(x: 0.5 * (p0.x + c.x), y: 0.5 * (p0.y + c.y))
+    let c2 = CGPoint(x: 0.5 * (c.x + p1.x), y: 0.5 * (c.y + p1.y))
+    shapes.append(curvedStroke(from: p0, control: c1, to: mid, width: handThumbWidth))
+    shapes.append(curvedStroke(from: mid, control: c2, to: p1, width: handThumbTipWidth))
+    for finger in handFingers {
+        shapes.append(roundStroke([finger.base, finger.knuckle], width: handFingerWidth))
+        shapes.append(roundStroke([finger.knuckle, finger.tip], width: handFingerTipWidth))
+    }
+    return shapes
 }
 
 func stroked(_ path: CGPath, width: CGFloat) -> CGPath {
@@ -280,12 +326,12 @@ func drawIcon(in ctx: CGContext) {
     carve(ctx, lineRegion)
     ctx.restoreGState()
 
-    // 4) 钩爪 + 手背：暖橙色圆头粗笔画，叠在白色地球上（橙 / 白强对比，不用再加描边）
-    let fingerPaths = clawFingers().map { stroked($0, width: clawWidth) }
+    // 4) 抓握地球的手：掌心 + 手腕 + 三指 + 拇指连成一整块暖橙，叠在白色地球上（橙 / 白强对比，不用描边）
     ctx.setFillColor(accentOrange)
-    for p in fingerPaths { ctx.addPath(p); ctx.fillPath() }
-    ctx.fillEllipse(in: CGRect(x: clawHubCenter.x - clawHubRadius, y: clawHubCenter.y - clawHubRadius,
-                               width: clawHubRadius * 2, height: clawHubRadius * 2))
+    for shape in handShapes() {
+        ctx.addPath(shape)
+        ctx.fillPath()
+    }
 
     // 5) 小篆「汀」：左「水」暖橙、右「丁」纯白，压在构图上层的左侧主体
     let glyph = makeGlyphPaths()
