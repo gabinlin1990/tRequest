@@ -252,6 +252,23 @@ struct TRequestApp: App {
         }
 
         CommandGroup(replacing: .help) {
+            Button(L10n.t("入门引导", "Getting Started")) {
+                model.showOnboarding()
+            }
+            if !model.recentProjects.isEmpty {
+                Menu(L10n.t("最近项目", "Recent Projects")) {
+                    ForEach(model.recentProjects) { project in
+                        Button(project.name) {
+                            model.openRecentProject(project)
+                        }
+                    }
+                    Divider()
+                    Button(L10n.t("清除最近项目", "Clear Recent Projects")) {
+                        model.clearRecentProjects()
+                    }
+                }
+            }
+            Divider()
             Button(L10n.t("键盘快捷键…", "Keyboard Shortcuts…")) {
                 HelpWindow.show()
             }

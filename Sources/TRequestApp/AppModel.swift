@@ -80,6 +80,17 @@ final class AppModel: ObservableObject {
     /// 监听 `L10n.didChangeNotification`（UserDefaults / 测试 override 变化）的观察者。
     @MainActor private var languageObserver: NSObjectProtocol?
 
+    // MARK: - 欢迎页 / 首次引导 / 最近项目（只在 App 层本机偏好里，不写项目目录）
+
+    /// 本机偏好（最近项目 `recentProjects`、首次引导已读 `onboardingSeen`）；默认 `.standard`，单测注入独立 suite。
+    let preferences: UserDefaults
+    /// 最近打开的项目（新的在前，最多 `RecentProjectsStore.maxCount` 条；`preferences` 里 JSON）。
+    @Published private(set) var recentProjects: [RecentProject] = []
+    /// 入门引导 sheet 是否显示（启动时未看过自动弹一次；帮助菜单 / 欢迎页随时可再打开）。
+    @Published var onboardingPresented = false
+    /// 启动时只判断一次「要不要自动弹引导」。
+    private var didEvaluateOnboarding = false
+
     // MARK: - 项目
 
     @Published var projectURL: URL?
@@ -546,7 +557,9 @@ final class AppModel: ObservableObject {
     /// 和 `ResponseBodyDisplay.defaultCharacterLimit` 保持一致；Pretty 只对显示出来的这段做。
     static let bodyPreviewLimit = ResponseBodyDisplay.defaultCharacterLimit
 
-    init() {
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        recentProjects = RecentProjectsStore.load(from: preferences)
         installLanguageObserver()
         // 开发 / 自动化用：环境变量 TREQUEST_PROJECT_PATH 指到一个项目目录时，启动即打开它
         //（目录里没有 project.json 就新建一个）。不设这个变量时行为和以前一样。
@@ -717,6 +730,60 @@ final class AppModel: ObservableObject {
         // Git：绑定新项目的服务并后台探测 / 刷新（不阻塞主线程；非仓库 → gitState 回到 nil）。
         bindGitService(for: incoming.rootURL)
         refreshGitStatus()
+
+        // 最近项目：成功打开 / 新建后记一项（同一路径去重置顶，最多 5 条；只写本机偏好）。
+        recordRecentProject(path: incoming.rootURL.path, name: projectName)
+    }
+
+    // MARK: - 欢迎页 / 首次引导 / 最近项目
+
+    /// 启动装配时调一次（主窗口 `onAppear`）：没看过入门引导就自动弹一次（之后不再自动弹）。
+    /// `--self-test` 与 CLI 子命令在 `TRequestLauncher` 入口就退出、不建窗口，走不到这里。
+    func presentOnboardingIfNeeded() {
+        guard !didEvaluateOnboarding else { return }
+        didEvaluateOnboarding = true
+        let seen = preferences.bool(forKey: OnboardingPolicy.seenDefaultsKey)
+        guard OnboardingPolicy.shouldPresentOnLaunch(seen: seen) else { return }
+        onboardingPresented = true
+    }
+
+    /// 帮助菜单 / 欢迎页链接：再次打开入门引导（不重置已读标记）。
+    func showOnboarding() {
+        didEvaluateOnboarding = true
+        onboardingPresented = true
+    }
+
+    /// 关掉入门引导；`markSeen`（默认 true）同时记下「已看过」，以后不再自动弹。
+    func dismissOnboarding(markSeen: Bool = true) {
+        onboardingPresented = false
+        if markSeen {
+            preferences.set(true, forKey: OnboardingPolicy.seenDefaultsKey)
+        }
+    }
+
+    /// 打开最近项目列表里的一项：只打开仍然有效的项目（失效路径不新建项目，只提示）。
+    func openRecentProject(_ project: RecentProject) {
+        guard RecentProjectsStore.isProjectDirectory(atPath: project.path) else {
+            message = L10n.t("最近项目已不存在：\(project.path)", "Recent project no longer exists: \(project.path)")
+            return
+        }
+        openOrCreateProject(at: project.url)
+    }
+
+    /// 从最近项目列表移除一项（含失效路径）。
+    func removeRecentProject(path: String) {
+        recentProjects = RecentProjectsStore.remove(path: path, in: preferences)
+    }
+
+    /// 清空最近项目列表。
+    func clearRecentProjects() {
+        RecentProjectsStore.clear(in: preferences)
+        recentProjects = []
+    }
+
+    /// 成功打开 / 新建项目后记入最近项目（去重置顶，截到 5 条）。
+    private func recordRecentProject(path: String, name: String) {
+        recentProjects = RecentProjectsStore.record(path: path, name: name, in: preferences)
     }
 
     // MARK: - 请求操作

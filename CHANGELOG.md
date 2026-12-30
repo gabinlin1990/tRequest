@@ -5,6 +5,28 @@
 
 ## [Unreleased]
 
+### 新功能：首次引导 + 欢迎页 + 最近项目（`feat/onboarding`）
+
+新用户打开 app 不再对着一块空状态：没有项目时的主区域换成欢迎页（定位一句 + 新建 / 打开项目 + 最近项目 + 页脚链接），首次启动自动弹一次 4 页入门引导（之后不再自动弹，帮助菜单 / 欢迎页可再开）；打开过的项目记进「最近项目」（只写本机 `UserDefaults`，不写项目目录）。
+
+**App（新 `Sources/TRequestApp/WelcomeSupport.swift`，纯逻辑）**
+- `RecentProject`（`path` / `name` / `lastOpenedAt`，`id = path`）+ `RecentProjectsStore`：`UserDefaults` 键 `recentProjects`（JSON）；`record` 同路径去重置顶、新的在前、最多 5 条（`maxCount = 5`）；`normalized`（重复路径留 `lastOpenedAt` 更新的那条；时间相同按原顺序）；`remove` / `clear` / `load`（坏 JSON、非 Data → 空表）；`isProjectDirectory(atPath:)` = 目录存在且有 `project.json`（只判存在性，不读内容）。
+- `WelcomeSupport.recentsState(_:isProjectDirectory:)` → `WelcomeRecentsState`（`available` / `missing` / `isEmpty`）：可用项可点击直达，失效路径单独成组灰显 + 可移除；首次为空不显示该节。`documentationURL` = `https://github.com/gabinlin1990/tRequest#readme`（用户点「打开文档」才 `NSWorkspace.open`）。
+- `OnboardingPolicy`：UserDefaults 键 `onboardingSeen` + `shouldPresentOnLaunch(seen:)`。`OnboardingContent.pages` 4 页（本地优先 / 项目就是一个文件夹 / 30 秒上手 / 还能做什么；每页 SF Symbols + 标题 + 一句说明 + 3–5 条要点，上手页带一行「完整快捷键表在帮助」脚注），全部 `L10n.t` 双语，快捷键与 `HelpView` 表一致（⇧⌘N / ⌘O / ⌘N / ⌘↩ / ⌘. / ⌘S / ⇧⌘G / ⇧⌘H / ⇧⌘K / ⌘,；搜索请求是侧栏搜索框、⌘F 是编辑器内查找）。
+- `AppModel(preferences: UserDefaults = .standard)`（可注入偏好；现有 `AppModel()` 调用不变）：`@Published recentProjects`（init 时读回）、`@Published onboardingPresented`；`presentOnboardingIfNeeded()`（启动只判断一次，`onboardingSeen` 非 true → 弹）、`showOnboarding()`、`dismissOnboarding(markSeen: Bool = true)`（默认记 `onboardingSeen`）、`openRecentProject(_:)`（只打开仍有效的项目，失效路径只提示不新建）、`removeRecentProject(path:)`、`clearRecentProjects()`；`apply(store:)` 成功后 `recordRecentProject(path:name:)`（按 `projectName` 记入并置顶）。
+
+**App（UI）**
+- `WelcomeView.swift`：应用图标 + `tRequest` + 「本地优先的 macOS 原生 API 客户端」一句 + 说明一句 + 「新建项目…」（prominent、Return）/「打开项目…」；最近项目卡片（可用行悬停高亮、图标文件夹；失效行灰显 + 「找不到」+ × 常显；可用行 × 悬停显示；`help` 提示）；页脚「全部本机执行 · 无遥测 · 不上传」+ 链接按钮「快捷键」（`HelpWindow.show()`）/「入门引导」（`model.showOnboarding()`）/「打开文档」。`ContentView` 里旧的 `WelcomeView` 占位移除（搬到独立文件）。
+- `OnboardingView.swift`（`OnboardingSheet`，520×420）：页头图标 / 标题 / 居中说明 / 要点列表 + 可选脚注；底部页码点（可点跳页）+「关闭」（Esc）/「上一步」/「下一步」（Return）/ 末页「新建项目…」「打开项目…」「完成」（prominent，Return）。`finish` 先 `dismissOnboarding(markSeen: true)` 再执行快捷入口。
+- `ContentView`：`.sheet(isPresented:)` 绑定 `model.onboardingPresented`（交互关闭也走 `dismissOnboarding(markSeen: true)`），`.onAppear { model.presentOnboardingIfNeeded() }`；`--self-test` / CLI 子命令在 `TRequestLauncher` 入口就退出、不建窗口，不会弹引导。
+- 帮助菜单（`TRequestApp.swift`）：新增「入门引导」；有最近项目时显示「最近项目」子菜单（点项目名打开 +「清除最近项目」）+ 分隔线；「键盘快捷键…」与 `HelpView` 表不动。
+
+**测试**：新 `Tests/TRequestAppTests/WelcomeOnboardingTests.swift` **23 项**（首启弹一次 / 关掉标已看 / 已看不再弹 / 手动再开 / `markSeen: false` 不算已看 / 清掉标记后再弹；4 页结构与要点、英文页无中文、中英文案不同；最近项目去重排序截 5、归一留最新、持久化读回、移除 / 清空、坏数据容错、`AppModel(preferences:)` 读回；`apply(store:)` 记录与再次打开置顶、`openRecentProject` 打开有效项目 / 失效路径不新建；项目目录判定；欢迎页可用 / 失效分组与空态；文档 URL）。App 433 → 456，总 1879 → **1902**。
+
+**文档**：本 CHANGELOG、`README.md` / `README.en.md`（功能总览 + 使用速览 + 帮助菜单）、`docs/ARCHITECTURE.md` §0（接线段）、`docs/ROADMAP.md`（0.3 体验补尾行 + §3.9 + §1 表 + 计数）、`docs/MANUAL-QA.md` 新增「W. 欢迎页 / 首次引导 / 最近项目」。
+
+**验证**：worktree `bash scripts/test.sh` **1902/1902** 绿（Core 1446 + App 456）；`bash scripts/lint.sh` 严重失败 0 / 告警 0；xcodebuild `TRequestApp` BUILD SUCCEEDED 0 warning。**未启动 GUI**：欢迎页布局、引导 sheet 分页 / 按钮、帮助子菜单、最近项目行交互只从代码推断。
+
 ### 新功能：Insomnia 导出导入（`feat/insomnia-import`）
 
 Kong / Insomnia 的 JSON 导出（`_type: "export"`，`__export_format` 3 / 4 / 5）导入成 tRequest 的集合 / 请求 / 环境，走和 Postman 导入同一套预览 → 确认 → ⌘Z 撤销流程。规则详见 `docs/ARCHITECTURE.md` §0 与 `Sources/TRequestCore/Insomnia/InsomniaImporter.swift`。

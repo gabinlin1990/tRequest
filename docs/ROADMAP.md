@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/insomnia-import` 合入后：Insomnia 导入 0.3 已落地）· 单测：`scripts/test.sh` 1879 项全绿（Core 1446 + App 433）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/onboarding` 合入后：首次引导 / 欢迎页 / 最近项目 0.3 已落地）· 单测：`scripts/test.sh` 1902 项全绿（Core 1446 + App 456）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`，手动验收清单见 [MANUAL-QA.md](MANUAL-QA.md)，gRPC / 公证评估见 [GRPC.md](GRPC.md) / [NOTARIZATION.md](NOTARIZATION.md)。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -64,7 +64,7 @@
 | 质量审计 P2 / P3 清理 ✅（`chore/audit-quality-p2`：审计里可修的低 / 中风险项 + 测试编译 warning 清零 + 文档计数校准，逐条结论见 `~/alma/scratch/audit-quality-0a8342e/REPORT-ROUND2.md`；剩 Q13 拆分 / Q15 复制图片整读 / Q18 列表缓存 / Cookie 管理窗为已知遗留）/ 无障碍完善（`accessibilityLabel` 全覆盖、表头排序、拖拽插入指示线、多选整组拖）⬜ | ✅ / ⬜ | P1 / P2 | 审计 · HIG 调研 |
 | Developer ID 公证评估 ✅ 评估完成（`docs/NOTARIZATION.md`，`docs/RELEASE.md` §7 有链接）：现状 Apple Development + Hardened Runtime + App Sandbox、不公证；结论**维持现状**（未公证只影响首次打开的 Gatekeeper 提示；不动应用内更新）；要公证的门槛是付费 Apple Developer Program 会员 + Developer ID Application 证书（会员 / 证书状态仓库无记录，待确认） | ✅（评估）/ ⬜（决定，待用户定） | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
 | **英文 README + 文档收尾**：`README.en.md`（与 `README.md` 顶部互链、逐节对齐；中文 README 同步补 OAuth2 / 自定义 HTTP 凭证、网络设置、多级变量 + 继承、CLI 条目、`scripts/bench.sh` / `scripts/lint.sh`、⇧⌘R / ⇧⌘G 快捷键）；`docs/GRPC.md`；`docs/NOTARIZATION.md`；`docs/MANUAL-QA.md`（手动 UI 验收清单，必做 / 可选 / 🌐 三档）；本文件收尾（0.3 状态、§3.11「等你定」清单） | ✅ | P1 | 用户 |
-| 体验补尾：首次引导 / 空状态、外观与字体设置、撤销覆盖更多动作、菜单 / 快捷键补全 | ⬜ | P2 | PRD §7 · 用户 |
+| 体验补尾：**首次引导 / 欢迎页 / 最近项目** ✅（`feat/onboarding`：无项目时的欢迎页 + 首次启动 4 页入门引导（`onboardingSeen`，帮助菜单 / 欢迎页可再开）+ 最近项目（UserDefaults `recentProjects` 最多 5 条、失效灰显可移除）+ 帮助菜单「最近项目」子菜单，见 CHANGELOG）；外观与字体设置、撤销覆盖更多动作、菜单 / 快捷键补全 ⬜ | ✅ / ⬜ | P2 | PRD §7 · 用户 |
 
 ### 更远 / 待定（不排进三版）
 
@@ -78,10 +78,11 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 49,800 行（`Sources/` 149 个 Swift 文件），1879 个 XCTest（Core 1446 + App 433）。
+代码约 50,400 行（`Sources/` 152 个 Swift 文件），1902 个 XCTest（Core 1446 + App 456）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
+| 首次引导 / 欢迎页 / 最近项目（0.3） | `TRequestApp/WelcomeSupport.swift`（`RecentProject` / `RecentProjectsStore` UserDefaults `recentProjects` 最多 5 条 / `WelcomeSupport.recentsState` / `OnboardingPolicy` `onboardingSeen` / `OnboardingContent` 4 页双语）+ `WelcomeView.swift`（欢迎页）+ `OnboardingView.swift`（`OnboardingSheet` 520×420）+ `AppModel(preferences:)`（`presentOnboardingIfNeeded` / `showOnboarding` / `dismissOnboarding(markSeen:)` / `openRecentProject` / `apply(store:)` 记最近项目）+ 帮助菜单「入门引导」「最近项目」；`WelcomeOnboardingTests` 23 项；详见 CHANGELOG 与 `docs/ARCHITECTURE.md` §0 | `feat/onboarding` |
 | 保存响应示例（0.3） | `TRequestCore/Examples/`（`ResponseExample` / `ResponseExampleBuilder` / `ResponseExampleManager`）+ App「保存为示例」按钮与「示例」tab（`ResponseExampleSupport.swift`）+ OpenAPI 导出响应示例；详见 `docs/ARCHITECTURE.md` §16 | `feat/saved-examples` |
 | Insomnia 导入（0.3） | `TRequestCore/Insomnia/`（`InsomniaImporter` / `InsomniaImportResult`）+ App `ImportPlanKind.insomnia` / `makeInsomniaPlan` / 文件菜单「导入 Insomnia…」；详见 CHANGELOG 与 `docs/ARCHITECTURE.md` §0 | `feat/insomnia-import` |
 | M0 工程与核心 | SwiftPM 包（`TRequestCore` 纯逻辑 + `TRequestApp` 壳）；`ProjectStore` 原子写 + 自动 `.gitignore` + `project.json`；`{{var}}` 插值；`URLSession` HTTP 发送、body 编码（raw / form / multipart / binary）、重定向策略模型 | `2b1ae31` |
@@ -216,7 +217,7 @@
 | 菜单 / 快捷键补全与检查（菜单项禁用态、帮助表同步） | P2 | 用户 · HIG 调研 |
 | 设置项补全：外观（跟随系统 / 浅 / 深）、等宽字体选择（现有：超时、正文字号、响应体行号、更新） | P2 | PRD §7 · 用户 |
 | 大响应性能（现 200,000 字符截断；再进一步：落盘 + 增量/虚拟化渲染） | P2 | PRD §7 |
-| 首次引导 / 空状态引导（新建项目、示例请求） | P2 | 用户 |
+| ~~首次引导 / 空状态引导（新建项目、示例请求）~~ ✅ 已落地（`feat/onboarding`：欢迎页 = 新建 / 打开项目 + 最近项目 + 快捷键·引导·文档链接；首启 4 页入门引导；示例请求未做） | P2 | 用户 |
 | 撤销覆盖更多动作（现在覆盖集合操作与重命名；环境 / 凭证 / 历史未纳入） | P2 | 用户 |
 | 品牌 / 关于窗口 | P2 | PRD §7 |
 
