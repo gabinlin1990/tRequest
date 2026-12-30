@@ -29,6 +29,7 @@
 | M2 第一版 凭证 | Keychain 主密钥 + AES-256-GCM vault（AAD 绑定凭证 id、0600/0700、原子写）；Basic / Bearer / API Key 注入（显式头优先）；`{{cred:id}}`；凭证管理窗（⇧⌘K）+ 认证 tab 下拉 | `94af314` |
 | M3 第一版 脚本 / 断言内核 | `ScriptEngine`（JavaScriptCore 沙箱：request / response / env / context / assert / console / credential，超时 / 日志 / 响应体前缀上限）、`AssertionEngine`（声明式断言 + 脚本断言共用求值）、`JSONPath`（纯 Core，未接 UI） | `0629606` |
 | M3 接线 脚本 / 断言 UI | 发送流程编排 `RequestExecution`（前置 → 变量解析 → 发送 → 声明式断言 + 后置；context > 环境变量；前置出错中止发送）；`APIRequest` 脚本 / 断言字段 + `ProjectLocalState.contextVariables`（`.trequest/state.json`）；请求编辑区「脚本」「断言」tab，响应区「测试」tab（断言结果 / 脚本错误 / 日志 / 状态行摘要），环境菜单「清空变量上下文」 | `468e926` |
+| M4 OpenAPI Core（导入 / 导出） | `TRequestCore/OpenAPI/`：自写 YAML 子集解析器 `MiniYAML`、`OpenAPIImporter`（3.0 / 3.1 + Swagger 2.0 尽力而为；按 tags 分组、`{id}`→`{{id}}`、`$ref` 环 / 深度保护、`x-` 扩展汇总 warning、security 只提示不写凭证）、`OpenAPIExporter`（3.0.3 子集、敏感头 / 值不导出、可回读往返）；**未接 App** | `feat/openapi` |
 
 ---
 
@@ -90,8 +91,8 @@
 | 项 | 优先级 | 来源 |
 |---|---|---|
 | 代码生成：cURL 已有（`CurlGenerator`），补 Swift / Python / JavaScript 片段（只读展示 + 复制） | P1 | PRD §8 · 竞品调研 |
-| OpenAPI 3.0 / 3.1 导入：按 `tags` 初始分组、可拖拽重排、非标准字段跳过并给警告 | P1 | PRD §2 · 架构§7（M4） |
-| OpenAPI 导出（项目内集合 → 规范子集） | P2 | PRD §2（M4） |
+| ✅ OpenAPI 3.0 / 3.1 导入 Core（`OpenAPIImporter` + `MiniYAML`，按 tags 初始分组、非标准字段跳过并给警告）；App 导入窗口 / 菜单接线待做 | P1 | PRD §2 · 架构§7（M4） |
+| ✅ OpenAPI 导出 Core（`OpenAPIExporter`，3.0.3 子集，可被自家导入器回读）；App 导出入口待做 | P2 | PRD §2（M4） |
 
 ### 3.6 批量与报告（付费增值项）
 
