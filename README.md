@@ -46,7 +46,7 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
 
 ## 更新器（AppUpdater）
 
-应用内更新走自研更新器包 [AppUpdater](../../AppUpdater)（独立仓库，`AppUpdaterCore` 纯逻辑 + `AppUpdaterUI` AppKit 面板），不引入 Sparkle。
+应用内更新走自研更新器包 [AppUpdater](../AppUpdater)（独立仓库，`AppUpdaterCore` 纯逻辑 + `AppUpdaterUI` AppKit 面板），不引入 Sparkle。
 
 - **依赖方式**：`Package.swift` 用本地路径依赖 `.package(path: "../AppUpdater")`。本地开发时 `AppUpdater` 仓库必须和 `tRequest` 同级（如 `~/Projects/mac/AppUpdater` 与 `~/Projects/mac/tRequest`）。在 `~/Projects/mac/tRequest-worktrees/<分支>` 这类 worktree 里构建时，也要在 worktree 上一级放一个指向 AppUpdater 的软链接（`ln -s ~/Projects/mac/AppUpdater ../AppUpdater`）。
 - **正式发布前**：把 AppUpdater 推到 GitHub 后，把 `Package.swift` 的路径依赖换成 URL 依赖（`.package(url: "https://github.com/gabinlin1990/AppUpdater.git", ...)`）或 git submodule，否则别人 clone 下来无法编译。
