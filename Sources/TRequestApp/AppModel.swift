@@ -7,14 +7,38 @@ struct SidebarRequest: Identifiable, Hashable {
     let id: UUID
     let name: String
     let method: HTTPMethod
+    /// 所在分组路径（不在分组里为空）。
     let path: [String]
+}
+
+/// 侧栏里的一个分组节点（可嵌套）。
+struct SidebarGroup: Identifiable, Hashable {
+    let id: UUID
+    let name: String
+    let children: [SidebarNode]
+}
+
+/// 侧栏树的节点：请求或分组（分组按层级渲染，不再拍平）。
+indirect enum SidebarNode: Identifiable, Hashable {
+    case request(SidebarRequest)
+    case group(SidebarGroup)
+
+    var id: UUID {
+        switch self {
+        case .request(let request): return request.id
+        case .group(let group): return group.id
+        }
+    }
 }
 
 /// 侧栏一组（一个集合）。
 struct SidebarSection: Identifiable, Hashable {
     let id: UUID
     let title: String
+    /// 展开后的全部请求（按树顺序）：选区排序、批量操作用它。
     let requests: [SidebarRequest]
+    /// 树形结构（分组不拍平），侧栏按层级渲染。
+    let nodes: [SidebarNode]
 }
 
 /// 请求体编辑类型（M0 只支持 无 / JSON / 纯文本）。
@@ -46,15 +70,47 @@ final class AppModel: ObservableObject {
     @Published var environments: [APIEnvironment] = []
     @Published var selectedEnvironmentID: UUID?
 
-    /// 侧栏里被折叠起来的集合（默认展开）。
+    /// 侧栏里被折叠起来的集合 / 分组（顶层集合和分组共用一套，都按 CollectionGroup id 记）。
     @Published var collapsedCollectionIDs: Set<UUID> = []
 
-    @Published var selectedRequestID: UUID? {
+    /// 侧栏多选：选中的全部请求 id。
+    /// 用户点击 / ⌘-click / Shift-click / ⌘A 由 SwiftUI 的 List(selection:) 直接写这里；
+    /// 程序化设置请走 `applySelection(_:primary:)`。
+    @Published var selectedRequestIDs: Set<UUID> = [] {
         didSet {
-            guard oldValue != selectedRequestID else { return }
+            guard !isApplyingSelection, oldValue != selectedRequestIDs else { return }
+            // 选区变了：按 mac 列表习惯反推主项（最后点的那条）
+            let ordered = sidebarSections.flatMap { $0.requests.map(\.id) }
+            let resolved = RequestSelectionResolver.resolvePrimary(
+                oldSelection: oldValue,
+                newSelection: selectedRequestIDs,
+                oldPrimary: primaryRequestID,
+                orderedIDs: ordered
+            )
+            if resolved != primaryRequestID {
+                primaryRequestID = resolved
+            }
+        }
+    }
+
+    /// 主选中项：编辑器里显示的那条（多个选中时也显示它）。
+    /// 草稿只在主项变化时重新加载，多选集合变化不会冲掉正在编辑的草稿。
+    @Published var primaryRequestID: UUID? {
+        didSet {
+            guard oldValue != primaryRequestID else { return }
             loadDraftFromSelection()
         }
     }
+
+    /// 侧栏里正在行内改名的条目 id（请求 / 分组 / 集合共用；nil 表示没在改名）。
+    @Published var editingSidebarID: UUID?
+
+    // MARK: - 撤销 / 重做菜单状态
+
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+    @Published private(set) var undoMenuTitle = "撤销"
+    @Published private(set) var redoMenuTitle = "重做"
 
     // MARK: - 草稿（当前编辑中的请求）
 
@@ -87,6 +143,23 @@ final class AppModel: ObservableObject {
     private var store: ProjectStore?
     private var sendTask: Task<Void, Never>?
     private var autosaveTask: Task<Void, Never>?
+    /// 程序化改选区时跳过「按选区变化猜主项」的启发式。
+    private var isApplyingSelection = false
+
+    /// 集合级快照式撤销：只做纯逻辑，写盘/刷新界面走 `restore(_:)`。
+    private lazy var history: WorkspaceUndoHistory = WorkspaceUndoHistory(
+        current: { [weak self] in
+            guard let self else { return WorkspaceSnapshot(collections: []) }
+            return WorkspaceSnapshot(
+                collections: self.collections,
+                selectedRequestIDs: self.selectedRequestIDs,
+                primaryRequestID: self.primaryRequestID
+            )
+        },
+        restore: { [weak self] snapshot in
+            self?.restore(snapshot)
+        }
+    )
 
     /// 展示用响应体预览上限（字符），大响应不在界面里整段渲染。
     static let bodyPreviewLimit = 20_000
@@ -172,13 +245,19 @@ final class AppModel: ObservableObject {
         warnings = working.warnings
         self.store = working
         selectedEnvironmentID = environments.first?.id
+
+        // 换项目：清掉撤销栈、折叠状态、行内改名。
+        history.removeAllActions()
+        refreshUndoState()
+        collapsedCollectionIDs = []
+        editingSidebarID = nil
+
         rebuildSidebar()
 
         if let first = sidebarSections.first?.requests.first {
-            selectedRequestID = first.id
+            applySelection([first.id], primary: first.id)
         } else {
-            selectedRequestID = nil
-            resetDraft()
+            applySelection([], primary: nil)
         }
     }
 
@@ -186,31 +265,24 @@ final class AppModel: ObservableObject {
 
     /// 新建请求（放进第一个集合；没有集合就建一个"默认集合"）。
     func newRequest() {
-        guard let store else {
+        guard store != nil else {
             message = "请先新建或打开一个项目"
             return
         }
+        flushDraftQuietly()
         let request = APIRequest(name: "新请求", method: .get, url: "https://httpbin.org/get")
-        var collection: CollectionGroup
-        if let existing = collections.first {
-            collection = existing
-        } else {
-            collection = CollectionGroup(name: "默认集合")
+        let ok = applyCollectionChange(named: "新建请求") { collections in
+            if collections.isEmpty {
+                collections.append(CollectionGroup(name: "默认集合"))
+            }
+            collections[0].items.append(.request(request))
+            return true
         }
-        collection.items.append(.request(request))
-        do {
-            try store.save(collection: collection)
-        } catch {
-            message = "保存集合失败：\(describe(error))"
-            return
+        guard ok else { return }
+        if let firstCollectionID = collections.first?.id {
+            collapsedCollectionIDs.remove(firstCollectionID)
         }
-        if collections.isEmpty {
-            collections.append(collection)
-        } else {
-            collections[0] = collection
-        }
-        rebuildSidebar()
-        selectedRequestID = request.id
+        applySelection([request.id], primary: request.id)
         message = "已新建请求「\(request.name)」"
     }
 
@@ -268,6 +340,14 @@ final class AppModel: ObservableObject {
             guard !self.draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             self.persistDraft(announce: false)
         }
+    }
+
+    /// 把还没落盘的草稿改动先写回集合树（静默），让接下来的撤销快照包含最新编辑。
+    private func flushDraftQuietly() {
+        guard store != nil, draftIsPersisted else { return }
+        guard !draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let existing = request(withID: draftID), existing != draftRequest() else { return }
+        _ = persistDraft(announce: false)
     }
 
     /// 发送当前草稿。
@@ -354,12 +434,13 @@ final class AppModel: ObservableObject {
         )
     }
 
+    /// 主项变了 / 外部恢复后重新载入草稿。
     private func loadDraftFromSelection() {
-        guard let selectedRequestID else {
+        guard let selected = primaryRequestID else {
             resetDraft()
             return
         }
-        guard let request = findRequest(id: selectedRequestID) else {
+        guard let request = findRequest(id: selected) else {
             resetDraft()
             return
         }
@@ -394,117 +475,459 @@ final class AppModel: ObservableObject {
 
     private func findRequest(id: UUID) -> APIRequest? {
         for collection in collections {
-            if let match = collection.flattenedRequests().first(where: { $0.request.id == id }) {
-                return match.request
+            if let match = collection.request(withID: id) {
+                return match
             }
         }
         return nil
     }
 
-    private func rebuildSidebar() {
-        sidebarSections = collections.map { collection in
-            let requests = collection.flattenedRequests().map { entry in
-                SidebarRequest(
-                    id: entry.request.id,
-                    name: entry.request.name,
-                    method: entry.request.method,
-                    path: entry.path
-                )
+    private func requestExists(id: UUID) -> Bool {
+        findRequest(id: id) != nil
+    }
+
+    /// 程序化设置选区与主项（不触发「按选区变化猜主项」的启发式）。
+    private func applySelection(_ ids: Set<UUID>, primary: UUID?) {
+        let validIDs = ids.filter { requestExists(id: $0) }
+        let resolvedPrimary: UUID? = {
+            if let primary, validIDs.contains(primary) { return primary }
+            let ordered = sidebarSections.flatMap { $0.requests.map(\.id) }
+            return ordered.first(where: { validIDs.contains($0) })
+        }()
+        isApplyingSelection = true
+        if selectedRequestIDs != validIDs {
+            selectedRequestIDs = validIDs
+        }
+        isApplyingSelection = false
+
+        if primaryRequestID != resolvedPrimary {
+            // didSet → loadDraftFromSelection()
+            primaryRequestID = resolvedPrimary
+        } else if let resolvedPrimary, let request = findRequest(id: resolvedPrimary) {
+            if draftID == resolvedPrimary, draftIsPersisted {
+                // 主项没变：只同步名字（撤销重命名等外部改动），不冲掉正在编辑的草稿字段
+                if draftName != request.name { draftName = request.name }
+            } else {
+                loadDraftFromSelection()
             }
-            return SidebarSection(id: collection.id, title: collection.name, requests: requests)
+        } else {
+            resetDraft()
         }
     }
 
-    // MARK: - 侧栏操作（重命名 / 复制 / 删除 / 拖拽排序 / 在 Finder 中显示）
+    /// 按侧栏顺序排好的选中请求 id（忽略不在侧栏里的 id）。
+    private func orderedRequestIDs(from ids: Set<UUID>) -> [UUID] {
+        sidebarSections.flatMap { $0.requests.map(\.id) }.filter { ids.contains($0) }
+    }
 
-    /// 重命名一条已保存的请求。
+    /// 把选区切到单独一条请求（右键未选中的行、Return 改名等用）。
+    func selectOnly(_ id: UUID) {
+        guard requestExists(id: id) else { return }
+        applySelection([id], primary: id)
+    }
+
+    /// 动作（分组 / 移动 / 移出分组）完成后把选区切到受影响的请求上。
+    private func selectAfterAction(_ ids: [UUID], preferredPrimary: UUID? = nil) {
+        let valid = ids.filter { requestExists(id: $0) }
+        guard !valid.isEmpty else { return }
+        let preferred: UUID? = {
+            if let preferredPrimary, valid.contains(preferredPrimary) { return preferredPrimary }
+            return valid.first
+        }()
+        applySelection(Set(valid), primary: preferred)
+    }
+
+    private func rebuildSidebar() {
+        sidebarSections = collections.map { collection in
+            let built = Self.buildSidebarTree(collection.items, path: [])
+            return SidebarSection(
+                id: collection.id,
+                title: collection.name,
+                requests: built.requests,
+                nodes: built.nodes
+            )
+        }
+    }
+
+    /// 把集合的 items 转成侧栏树 + 展开后的请求列表（分组不拍平）。
+    private static func buildSidebarTree(
+        _ items: [CollectionItem],
+        path: [String]
+    ) -> (nodes: [SidebarNode], requests: [SidebarRequest]) {
+        var nodes: [SidebarNode] = []
+        var flat: [SidebarRequest] = []
+        for item in items {
+            switch item {
+            case .request(let request):
+                let entry = SidebarRequest(id: request.id, name: request.name, method: request.method, path: path)
+                nodes.append(.request(entry))
+                flat.append(entry)
+            case .group(let group):
+                let sub = buildSidebarTree(group.items, path: path + [group.name])
+                nodes.append(.group(SidebarGroup(id: group.id, name: group.name, children: sub.nodes)))
+                flat.append(contentsOf: sub.requests)
+            }
+        }
+        return (nodes, flat)
+    }
+
+    // MARK: - 派生选区
+
+    /// 当前选中的请求（按侧栏顺序）。
+    var selectedRequests: [SidebarRequest] {
+        guard !selectedRequestIDs.isEmpty else { return [] }
+        return sidebarSections.flatMap { $0.requests }.filter { selectedRequestIDs.contains($0.id) }
+    }
+
+    var selectedCount: Int { selectedRequestIDs.count }
+
+    // MARK: - 侧栏操作（重命名 / 复制 / 删除 / 分组 / 拖拽 / Finder）
+
+    /// 侧栏条目（请求 / 集合 / 分组）的当前显示名；给行内改名取初始文本用。
+    func sidebarItemName(for id: UUID) -> String? {
+        if let request = request(withID: id) { return request.name }
+        return currentGroupName(for: id)
+    }
+
+    /// 集合 / 分组的当前名字（找不到返回 nil）。
+    func currentGroupName(for id: UUID) -> String? {
+        for collection in collections {
+            if collection.id == id { return collection.name }
+            if let group = collection.group(withID: id) { return group.name }
+        }
+        return nil
+    }
+
+    /// 提交侧栏行内改名：请求改请求名，集合 / 分组改分组名。空名字直接结束编辑（保留原名）。
+    func commitSidebarRename(id: UUID, to newName: String) {
+        editingSidebarID = nil
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if request(withID: id) != nil {
+            renameRequest(id: id, to: trimmed)
+        } else {
+            renameGroup(id: id, to: trimmed)
+        }
+    }
+
+    /// 重命名一条已保存的请求（可撤销，动作名「重命名」）。空名字 / 名字没变不产生改动。
     func renameRequest(id: UUID, to newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             message = "请求名不能为空"
             return
         }
-        guard let index = collectionIndex(containing: id),
-              let existing = request(withID: id) else { return }
-        var updated = existing
-        updated.name = trimmed
-        var collection = collections[index]
-        guard collection.updateRequest(updated) else { return }
-        saveCollection(collection, at: index)
+        guard let existing = request(withID: id), existing.name != trimmed else { return }
+        flushDraftQuietly()
+        let ok = applyCollectionChange(named: "重命名") { collections in
+            for index in collections.indices {
+                guard let current = collections[index].request(withID: id) else { continue }
+                var updated = current
+                updated.name = trimmed
+                return collections[index].updateRequest(updated)
+            }
+            return false
+        }
+        guard ok else { return }
         if draftID == id { draftName = trimmed }
         message = "已重命名为「\(trimmed)」"
     }
 
-    /// 复制一条请求（新 id，名字加「副本」），插在原请求后面并选中它。
-    func duplicateRequest(id: UUID) {
-        guard let index = collectionIndex(containing: id), let original = request(withID: id) else { return }
-        var copy = original
-        copy.id = UUID()
-        copy.name = "\(original.name) 副本"
-        var collection = collections[index]
-        guard insertRequest(copy, after: id, in: &collection.items) else { return }
-        saveCollection(collection, at: index)
-        selectedRequestID = copy.id
-        message = "已复制「\(original.name)」"
-    }
-
-    /// 删除一条请求；如果删的是当前选中，就选中同集合里的下一条（或别的集合第一条）。
-    func deleteRequest(id: UUID) {
-        guard let index = collectionIndex(containing: id) else { return }
-        let removedName = request(withID: id)?.name ?? "请求"
-        var collection = collections[index]
-        guard removeRequest(id: id, from: &collection.items) != nil else { return }
-        saveCollection(collection, at: index)
-        if selectedRequestID == id {
-            let remaining = sidebarSections.flatMap { $0.requests }
-            let sameSection = sidebarSections.first(where: { $0.id == collection.id })?.requests.first
-            selectedRequestID = sameSection?.id ?? remaining.first?.id
+    /// 重命名集合或分组（可撤销，动作名「重命名」）。空名字 / 名字没变不产生改动。
+    @discardableResult
+    func renameGroup(id: UUID, to newName: String) -> Bool {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        guard currentGroupName(for: id) != trimmed else { return false }
+        flushDraftQuietly()
+        let ok = applyCollectionChange(named: "重命名") { collections in
+            for index in collections.indices {
+                if collections[index].renameGroup(id: id, to: trimmed) {
+                    return true
+                }
+            }
+            return false
         }
-        message = "已删除「\(removedName)」"
+        guard ok else { return false }
+        message = "已重命名为「\(trimmed)」"
+        return true
     }
 
-    /// 拖拽排序：把请求插到 `targetID` 前面（同集合或跨集合都行）。
+    /// 复制选中的请求：副本插在各自原请求后面、名字加「副本」，完成后选中全部新副本。
+    @discardableResult
+    func duplicateRequests(ids: Set<UUID>) -> Bool {
+        let ordered = orderedRequestIDs(from: ids)
+        guard !ordered.isEmpty else { return false }
+        let singleName = ordered.count == 1 ? (request(withID: ordered[0])?.name ?? "请求") : ""
+        flushDraftQuietly()
+        let actionName = ordered.count > 1 ? "复制 \(ordered.count) 项" : "制作副本"
+        var newIDs: [UUID] = []
+        let ok = applyCollectionChange(named: actionName) { collections in
+            var changed = false
+            for id in ordered {
+                guard let index = collections.firstIndex(where: { $0.request(withID: id) != nil }),
+                      let original = collections[index].request(withID: id) else { continue }
+                var copy = original
+                copy.id = UUID()
+                copy.name = "\(original.name) 副本"
+                guard collections[index].insertRequest(copy, after: id) else { continue }
+                newIDs.append(copy.id)
+                changed = true
+            }
+            return changed
+        }
+        guard ok else { return false }
+        applySelection(Set(newIDs), primary: newIDs.first)
+        message = ordered.count > 1 ? "已复制 \(newIDs.count) 个请求" : "已复制「\(singleName)」"
+        return true
+    }
+
+    /// 复制一条请求（`duplicateRequests(ids:)` 的单条入口）。
+    func duplicateRequest(id: UUID) {
+        duplicateRequests(ids: [id])
+    }
+
+    /// 删除选中的请求（直接删，可 ⌘Z 撤销）：清掉选区里的已删 ID；删到主项时把主项切到相邻请求或 nil；
+    /// 正在进行的行内改名如果落在被删条目上就结束。
+    @discardableResult
+    func deleteRequests(ids: Set<UUID>) -> Bool {
+        let ordered = orderedRequestIDs(from: ids)
+        let targets = Set(ordered)
+        guard !targets.isEmpty else { return false }
+        flushDraftQuietly()
+
+        let oldSelection = selectedRequestIDs
+        let oldPrimary = primaryRequestID
+        let orderedBefore = sidebarSections.flatMap { $0.requests.map(\.id) }
+        let firstDeletedIndex = orderedBefore.firstIndex(where: { targets.contains($0) }) ?? 0
+        let singleName = ordered.count == 1 ? (request(withID: ordered[0])?.name ?? "请求") : ""
+        let actionName = ordered.count > 1 ? "删除 \(ordered.count) 项" : "删除请求"
+
+        let ok = applyCollectionChange(named: actionName) { collections in
+            var changed = false
+            for index in collections.indices {
+                for id in targets {
+                    if collections[index].removeRequest(id: id) != nil {
+                        changed = true
+                    }
+                }
+            }
+            return changed
+        }
+        guard ok else { return false }
+
+        // 关掉落在已删条目上的行内改名（分组 / 集合不会在这里被删，按名字查不到也算已失效）
+        if let editing = editingSidebarID, targets.contains(editing) || sidebarItemName(for: editing) == nil {
+            editingSidebarID = nil
+        }
+
+        let orderedAfter = sidebarSections.flatMap { $0.requests.map(\.id) }
+        let surviving = Set(orderedAfter)
+        // 「相邻请求」：原列表里第一条被删项之后最近的幸存者，没有就取前一个（有序列表的末尾兜底）
+        let neighbor: UUID? = orderedAfter.isEmpty
+            ? nil
+            : orderedAfter[min(firstDeletedIndex, orderedAfter.count - 1)]
+        let remaining = oldSelection.subtracting(targets).intersection(surviving)
+        let primaryDeleted = oldPrimary.map { targets.contains($0) } ?? false
+        let newPrimary: UUID?
+        if primaryDeleted {
+            newPrimary = neighbor
+        } else if let oldPrimary, surviving.contains(oldPrimary) {
+            newPrimary = oldPrimary
+        } else {
+            newPrimary = neighbor ?? remaining.first
+        }
+        let newSelection: Set<UUID> = remaining.isEmpty ? (neighbor.map { [$0] } ?? []) : remaining
+        applySelection(newSelection, primary: newPrimary)
+        message = ordered.count > 1 ? "已删除 \(ordered.count) 个请求" : "已删除「\(singleName)」"
+        return true
+    }
+
+    /// 删除一条请求（`deleteRequests(ids:)` 的单条入口）。
+    func deleteRequest(id: UUID) {
+        deleteRequests(ids: [id])
+    }
+
+    /// 用所选请求新建分组并包住它们（可撤销）。
+    /// 目标集合取主项所在集合（没有主项就取第一条选中项所在集合）；其它集合里选中的请求会被移过来。
+    /// 返回新分组 id（失败 nil）；名字空回退「新建分组」，重名自动编号（Core 处理）。
+    @discardableResult
+    func groupRequests(ids: Set<UUID>, name: String = CollectionGroup.defaultGroupName) -> UUID? {
+        let ordered = orderedRequestIDs(from: ids)
+        guard let firstID = ordered.first else { return nil }
+        let anchorID: UUID
+        if let primary = primaryRequestID, ordered.contains(primary) {
+            anchorID = primary
+        } else {
+            anchorID = firstID
+        }
+        guard let targetIndex = collectionIndex(containing: anchorID) else { return nil }
+        let targetCollectionID = collections[targetIndex].id
+        flushDraftQuietly()
+
+        var createdID: UUID?
+        var createdName: String?
+        let ok = applyCollectionChange(named: "新建分组") { collections in
+            guard let targetIdx = collections.firstIndex(where: { $0.id == targetCollectionID }) else { return false }
+            // 其它集合里选中的请求先移进目标集合顶层末尾，再一起包进新分组
+            for index in collections.indices where index != targetIdx {
+                for id in ordered {
+                    if let removed = collections[index].removeRequest(id: id) {
+                        _ = collections[targetIdx].appendRequest(removed, toGroup: nil)
+                    }
+                }
+            }
+            guard let group = collections[targetIdx].groupRequests(ids: ids, name: name) else { return false }
+            createdID = group.id
+            createdName = group.name
+            return true
+        }
+        guard ok, let createdID else { return nil }
+        collapsedCollectionIDs.remove(targetCollectionID)
+        // 新建分组后把选区切到被包进去的请求上（右键未选中的行时也顺手选中）
+        selectAfterAction(ordered, preferredPrimary: anchorID)
+        message = "已新建分组「\(createdName ?? "")」"
+        return createdID
+    }
+
+    /// 把若干请求移动进某个分组（`groupID == nil` 表示移到 `collectionID` 的顶层末尾）。
+    /// 跨集合选择也能用：其它集合里选中的请求会被移过来。
+    @discardableResult
+    func moveRequests(ids: Set<UUID>, intoGroup groupID: UUID?, inCollection collectionID: UUID) -> Bool {
+        let ordered = orderedRequestIDs(from: ids)
+        guard !ordered.isEmpty, store != nil else { return false }
+        guard let sourceTarget = collections.first(where: { $0.id == collectionID }) else { return false }
+        if let groupID, sourceTarget.group(withID: groupID) == nil { return false }
+        flushDraftQuietly()
+
+        let actionName = groupID == nil ? "移动请求" : "移动到分组"
+        let ok = applyCollectionChange(named: actionName) { collections in
+            guard let targetIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
+            var moved = false
+            // 先把其它集合里选中的请求摘出来（按侧栏顺序）
+            var carried: [APIRequest] = []
+            for id in ordered {
+                for index in collections.indices where index != targetIdx {
+                    if let removed = collections[index].removeRequest(id: id) {
+                        carried.append(removed)
+                        break
+                    }
+                }
+            }
+            // 目标集合里选中的请求交给 Core 移动（树内移除再追加到目标分组末尾）
+            if collections[targetIdx].move(requests: Set(ordered), intoGroup: groupID) {
+                moved = true
+            }
+            for request in carried {
+                if collections[targetIdx].appendRequest(request, toGroup: groupID) {
+                    moved = true
+                }
+            }
+            return moved
+        }
+        guard ok else { return false }
+        if let groupID {
+            collapsedCollectionIDs.remove(groupID)
+            let groupName = collections.first(where: { $0.id == collectionID })?.group(withID: groupID)?.name
+            message = groupName.map { "已移动到分组「\($0)」" } ?? "已移动到分组"
+        } else {
+            collapsedCollectionIDs.remove(collectionID)
+            let collectionName = collections.first(where: { $0.id == collectionID })?.name ?? ""
+            message = "已移动到集合「\(collectionName)」"
+        }
+        selectAfterAction(ordered, preferredPrimary: primaryRequestID.flatMap { ordered.contains($0) ? $0 : nil })
+        return true
+    }
+
+    /// 把选中的请求移出所在分组（回到分组所在的层级，只上移一层；可撤销）。
+    @discardableResult
+    func ungroupRequests(ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty, store != nil else { return false }
+        let ordered = orderedRequestIDs(from: ids)
+        flushDraftQuietly()
+        let ok = applyCollectionChange(named: "移出分组") { collections in
+            var changed = false
+            for index in collections.indices {
+                if collections[index].ungroup(ids: ids) {
+                    changed = true
+                }
+            }
+            return changed
+        }
+        if ok {
+            message = "已移出分组"
+            selectAfterAction(ordered, preferredPrimary: primaryRequestID.flatMap { ordered.contains($0) ? $0 : nil })
+        }
+        return ok
+    }
+
+    /// 拖拽排序：把若干请求插到 `targetID` 前面（同集合或跨集合都行；可撤销）。
+    @discardableResult
+    func moveRequests(ids: Set<UUID>, before targetID: UUID) -> Bool {
+        let ordered = orderedRequestIDs(from: ids).filter { $0 != targetID }
+        guard !ordered.isEmpty, store != nil else { return false }
+        flushDraftQuietly()
+        let ok = applyCollectionChange(named: "移动请求") { collections in
+            guard let targetIdx = collections.firstIndex(where: { $0.request(withID: targetID) != nil }) else { return false }
+            var movedAny = false
+            for id in ordered {
+                var carried: APIRequest?
+                for index in collections.indices {
+                    if let removed = collections[index].removeRequest(id: id) {
+                        carried = removed
+                        break
+                    }
+                }
+                guard let request = carried else { continue }
+                if collections[targetIdx].insertRequest(request, before: targetID) {
+                    movedAny = true
+                } else {
+                    // 兜底：目标突然不见了就放目标集合顶层末尾，别把请求弄丢
+                    _ = collections[targetIdx].appendRequest(request, toGroup: nil)
+                    movedAny = true
+                }
+            }
+            return movedAny
+        }
+        if ok {
+            selectAfterAction(ordered, preferredPrimary: primaryRequestID.flatMap { ordered.contains($0) ? $0 : nil })
+        }
+        return ok
+    }
+
+    /// 拖拽排序：把一条请求插到 `targetID` 前面（`moveRequests(ids:before:)` 的单条入口）。
     @discardableResult
     func moveRequest(id: UUID, before targetID: UUID) -> Bool {
-        guard id != targetID, store != nil else { return false }
-        guard let sourceIndex = collectionIndex(containing: id),
-              let targetIndex = collectionIndex(containing: targetID) else { return false }
-        var source = collections[sourceIndex]
-        guard let moved = removeRequest(id: id, from: &source.items) else { return false }
-        if sourceIndex == targetIndex {
-            guard insertRequest(moved, before: targetID, in: &source.items) else { return false }
-            saveCollection(source, at: sourceIndex)
-            return true
-        }
-        var target = collections[targetIndex]
-        guard insertRequest(moved, before: targetID, in: &target.items) else { return false }
-        guard persistCollection(source, at: sourceIndex) else { return false }
-        saveCollection(target, at: targetIndex)
-        return true
+        moveRequests(ids: [id], before: targetID)
     }
 
-    /// 拖到集合标题上：把请求移到该集合末尾。
+    /// 拖到集合标题上：把一条请求移到该集合顶层末尾。
     @discardableResult
     func moveRequest(id: UUID, toEndOfCollection collectionID: UUID) -> Bool {
-        guard store != nil, let sourceIndex = collectionIndex(containing: id),
-              let targetIndex = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
-        if sourceIndex == targetIndex {
-            // 已经在同一个集合里：只有不在末尾时才需要动。
-            let flattened = collections[sourceIndex].flattenedRequests().map { $0.request.id }
-            if flattened.last == id { return false }
+        moveRequests(ids: [id], intoGroup: nil, inCollection: collectionID)
+    }
+
+    /// 选中的请求里有没有在分组里的（决定「移出分组」是否可用）。
+    func hasGroupedSelection(_ ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty else { return false }
+        for collection in collections {
+            for entry in collection.flattenedRequests()
+            where ids.contains(entry.request.id) && !entry.path.isEmpty {
+                return true
+            }
         }
-        var source = collections[sourceIndex]
-        guard let moved = removeRequest(id: id, from: &source.items) else { return false }
-        if sourceIndex == targetIndex {
-            source.items.append(.request(moved))
-            saveCollection(source, at: sourceIndex)
-            return true
-        }
-        var target = collections[targetIndex]
-        target.items.append(.request(moved))
-        guard persistCollection(source, at: sourceIndex) else { return false }
-        saveCollection(target, at: targetIndex)
-        return true
+        return false
+    }
+
+    /// 某条请求所在集合的 id。
+    func collectionID(containing requestID: UUID) -> UUID? {
+        guard let index = collectionIndex(containing: requestID) else { return nil }
+        return collections[index].id
+    }
+
+    /// 某个集合里的全部分组路径（给「移动到分组 ▸」菜单）。
+    func groupPaths(inCollection collectionID: UUID) -> [GroupPath] {
+        collections.first(where: { $0.id == collectionID })?.groupPaths() ?? []
     }
 
     /// 在 Finder 里显示项目目录。
@@ -541,12 +964,146 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: - 撤销 / 重做
+
+    /// 撤销一步集合操作（可多步）。
+    func undo() {
+        guard history.canUndo else { return }
+        history.undo()
+        refreshUndoState()
+    }
+
+    /// 重做一步集合操作（可多步）。
+    func redo() {
+        guard history.canRedo else { return }
+        history.redo()
+        refreshUndoState()
+    }
+
+    /// 菜单「撤销」：焦点在可编辑文本上时先让文本框自己撤销（保留系统「撤销键入」），
+    /// 没有文本可撤销（或焦点不在文本上）才撤销集合操作。
+    func performUndo() {
+        if performTextUndo(redoing: false) { return }
+        undo()
+    }
+
+    /// 菜单「重做」：同上，文本框优先。
+    func performRedo() {
+        if performTextUndo(redoing: true) { return }
+        redo()
+    }
+
+    private func performTextUndo(redoing: Bool) -> Bool {
+        guard let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+              textView.isEditable,
+              let manager = textView.undoManager else { return false }
+        if redoing {
+            guard manager.canRedo else { return false }
+            manager.redo()
+        } else {
+            guard manager.canUndo else { return false }
+            manager.undo()
+        }
+        return true
+    }
+
+    private func refreshUndoState() {
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+        let undoName = history.undoActionName
+        let redoName = history.redoActionName
+        undoMenuTitle = canUndo && !undoName.isEmpty ? "撤销\(undoName)" : "撤销"
+        redoMenuTitle = canRedo && !redoName.isEmpty ? "重做\(redoName)" : "重做"
+    }
+
+    // MARK: - 集合树改动的公共流程
+
+    /// 执行一次可撤销的集合树改动：改动成功后写盘、记录撤销快照（改动前的状态）、刷新侧栏。
+    /// `body` 返回是否改了东西；改完和原来一样（比如原地移动）不算成功，不记撤销。
+    @discardableResult
+    private func applyCollectionChange(named actionName: String, _ body: (inout [CollectionGroup]) -> Bool) -> Bool {
+        guard let store else {
+            message = "请先新建或打开一个项目"
+            return false
+        }
+        var updated = collections
+        guard body(&updated), updated != collections else { return false }
+        // 只保存内容有变化的集合；全部写盘成功才提交到内存，避免内存和磁盘不一致
+        do {
+            for collection in updated {
+                if let old = collections.first(where: { $0.id == collection.id }), old == collection { continue }
+                try store.save(collection: collection)
+            }
+        } catch {
+            message = "保存失败：\(describe(error))"
+            return false
+        }
+        let snapshot = WorkspaceSnapshot(
+            collections: collections,
+            selectedRequestIDs: selectedRequestIDs,
+            primaryRequestID: primaryRequestID
+        )
+        history.record(snapshot, actionName: actionName)
+        collections = updated
+        rebuildSidebar()
+        refreshUndoState()
+        return true
+    }
+
+    /// 撤销 / 重做恢复快照：写回有变化的集合文件、恢复选区和主项、同步草稿、刷新侧栏。
+    private func restore(_ snapshot: WorkspaceSnapshot) {
+        guard let store else { return }
+        var writeError: String?
+        for collection in snapshot.collections {
+            if let current = collections.first(where: { $0.id == collection.id }), current == collection { continue }
+            do {
+                try store.save(collection: collection)
+            } catch {
+                writeError = describe(error)
+            }
+        }
+        collections = snapshot.collections
+        editingSidebarID = nil
+        rebuildSidebar()
+        if let writeError {
+            message = "撤销后保存失败：\(writeError)"
+        }
+
+        let validIDs = snapshot.selectedRequestIDs.filter { requestExists(id: $0) }
+        let restoredPrimary: UUID? = {
+            if let primary = snapshot.primaryRequestID, validIDs.contains(primary) { return primary }
+            let ordered = sidebarSections.flatMap { $0.requests.map(\.id) }
+            return ordered.first(where: { validIDs.contains($0) })
+        }()
+
+        isApplyingSelection = true
+        if selectedRequestIDs != validIDs {
+            selectedRequestIDs = validIDs
+        }
+        isApplyingSelection = false
+
+        if primaryRequestID != restoredPrimary {
+            primaryRequestID = restoredPrimary   // didSet → loadDraftFromSelection()
+        } else if let restoredPrimary, let restored = request(withID: restoredPrimary) {
+            if draftID == restoredPrimary, draftIsPersisted {
+                if draftName != restored.name { draftName = restored.name }
+            } else {
+                loadDraftFromSelection()
+            }
+        } else if restoredPrimary == nil {
+            resetDraft()
+        }
+        // 撤销后同样触发自动保存（草稿与集合状态对齐）
+        scheduleAutosave()
+        refreshUndoState()
+    }
+
     // MARK: - 集合树内部工具
 
     private func request(withID id: UUID) -> APIRequest? {
         for collection in collections {
-            if let match = collection.flattenedRequests().first(where: { $0.request.id == id }) {
-                return match.request
+            if let match = collection.request(withID: id) {
+                return match
             }
         }
         return nil
@@ -554,83 +1111,8 @@ final class AppModel: ObservableObject {
 
     private func collectionIndex(containing requestID: UUID) -> Int? {
         collections.firstIndex { collection in
-            collection.flattenedRequests().contains { $0.request.id == requestID }
+            collection.request(withID: requestID) != nil
         }
-    }
-
-    /// 写回一个集合（失败只提示）。
-    private func saveCollection(_ collection: CollectionGroup, at index: Int) {
-        guard persistCollection(collection, at: index) else { return }
-        rebuildSidebar()
-    }
-
-    @discardableResult
-    private func persistCollection(_ collection: CollectionGroup, at index: Int) -> Bool {
-        guard let store else { return false }
-        do {
-            try store.save(collection: collection)
-        } catch {
-            message = "保存失败：\(describe(error))"
-            return false
-        }
-        if collections.indices.contains(index) {
-            collections[index] = collection
-        }
-        return true
-    }
-
-    private func removeRequest(id: UUID, from items: inout [CollectionItem]) -> APIRequest? {
-        for index in items.indices {
-            switch items[index] {
-            case .request(let request):
-                if request.id == id {
-                    items.remove(at: index)
-                    return request
-                }
-            case .group(var group):
-                if let removed = removeRequest(id: id, from: &group.items) {
-                    items[index] = .group(group)
-                    return removed
-                }
-            }
-        }
-        return nil
-    }
-
-    private func insertRequest(_ request: APIRequest, before targetID: UUID, in items: inout [CollectionItem]) -> Bool {
-        for index in items.indices {
-            switch items[index] {
-            case .request(let existing):
-                if existing.id == targetID {
-                    items.insert(.request(request), at: index)
-                    return true
-                }
-            case .group(var group):
-                if insertRequest(request, before: targetID, in: &group.items) {
-                    items[index] = .group(group)
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private func insertRequest(_ request: APIRequest, after targetID: UUID, in items: inout [CollectionItem]) -> Bool {
-        for index in items.indices {
-            switch items[index] {
-            case .request(let existing):
-                if existing.id == targetID {
-                    items.insert(.request(request), at: index + 1)
-                    return true
-                }
-            case .group(var group):
-                if insertRequest(request, after: targetID, in: &group.items) {
-                    items[index] = .group(group)
-                    return true
-                }
-            }
-        }
-        return false
     }
 
     // MARK: - 便利
