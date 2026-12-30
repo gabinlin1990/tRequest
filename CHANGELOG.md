@@ -59,10 +59,10 @@
   - 新 `Tests/TRequestAppTests/SSEAppModelTests.swift` 17 项（真实本地 socket `SSEAppTestServer.swift`）+ `SSEPanelSupportTests.swift` 11 项：草稿模式保存与重开恢复、HTTP 请求 JSON 无 `requestMode` 键、完整 SSE 流程（事件 / 状态头 / 自动 `Accept` / 历史一条无预览）、在线 → 停止保留事件且不记历史并断开、⌘. 取消 = 停止、SSE 期间重复 `send()` 忽略、非 2xx → `failed` + 失败历史（无 `.opened`）、准备失败 / 前置脚本中止 → `failed` + 失败历史且不发请求、切选中清 `sseStream` 并断开不记历史、普通 HTTP 发送清掉旧 SSE、清空事件、SSE 不发请求体且切回 HTTP 仍在、前置脚本改头生效、505 个事件只留最近 500 条（总数 505 / 丢 5）、历史重放 SSE 再开流；显示工具（预览压空白 / 空 data / 截断、详情 8,192 边界、耗时 / 计数文案、相位、时间格式、state 耗时）。
 - **验证**：`bash scripts/test.sh` 856/856 绿（Core 688 + App 168）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-sse-dd build` BUILD SUCCEEDED（0 warning）。**未实机**（本轮禁止 GUI）：`SSEStreamView` 的列表 / 自动滚动 / 详情布局与点选、切模式时 tab 显隐、工具栏「连接 / 停止」与菜单标题、请求名旁的 HTTP / SSE 分段布局、真实远端 SSE 服务（分块边界 / gzip / HTTP/2）都没点过；单测只覆盖到真实本地 TCP socket 的 `SSEClient` + `AppModel` 状态机与纯逻辑展示函数。
 - **文档**：`docs/ARCHITECTURE.md` 新增 §13「SSE 请求」并更新 §4 旧那句（原写 `AsyncBytes`）；`docs/ROADMAP.md` 把 SSE 从 §3.2 待做挪进 §1 已完成、更新计数 856（Core 688 + App 168）、§6 真机验收加 SSE 条目。README 未动（另一线程正在主线改 README / 发布文档，避免冲突）。
-### 变更（App 图标：小篆「汀」字形 + 小爪子抓地球）
+### 变更（App 图标：小篆「汀」字形 + 手掌抓地球）
 
-- `scripts/make-icon.swift` 重画图标（纯 CoreGraphics 离屏绘制、不联网；10 个尺寸 16/32/128/256/512 的 1x+2x 各自矢量重绘 → `iconutil -c icns`）：底子沿用 tShot 那套——铺满 1024 的深板岩圆角方形（圆角半径 225）、上浅下深板岩渐变（`#444953` → `#1F2229` → `#15171C`）+ 顶部柔光 + 底部压暗；去掉上一版的四角取景角标，改成两件主体并排——① tShot 同款手写小篆「汀」字形（《说文》Shuowen Seal 字库 OFL-1.1 轮廓矢量，与 `tShot/Domain/StatusBarIcon.swift` 同一套轮廓）：左「水」暖橙（`#FF5A3C`）、右「丁」纯白，放在左中做主体（高 640）；② 「小爪子抓互联网」：暖橙三指圆润钩爪（圆头粗笔画 + 掌根圆团）从右上方伸下来勾住一颗白色实心地球（赤道 + 一条竖向经线圈用底色「挖空」露出底板渐变，球轮廓保持完整），放在字形右侧偏下，不压字形。暖橙 / 纯白配色对齐 tShot；16 / 32 小尺寸仍认得出「小篆字形 + 橙爪 + 白球」。
-- `Config/AppIcon.icns` 重新生成（956 KB 左右，10 个尺寸齐全、均带 alpha）；`docs/RELEASE.md` 「App 图标」一节的设计描述同步改成新设计。
+- `scripts/make-icon.swift` 重画图标（纯 CoreGraphics 离屏绘制、不联网；10 个尺寸 16/32/128/256/512 的 1x+2x 各自矢量重绘 → `iconutil -c icns`）：底子沿用 tShot 那套——铺满 1024 的深板岩圆角方形（圆角半径 225）、上浅下深板岩渐变（`#444953` → `#1F2229` → `#15171C`）+ 顶部柔光 + 底部压暗；去掉上一版的四角取景角标，改成两件主体并排——① tShot 同款手写小篆「汀」字形（《说文》Shuowen Seal 字库 OFL-1.1 轮廓矢量，与 `tShot/Domain/StatusBarIcon.swift` 同一套轮廓）：左「水」暖橙（`#FF5A3C`）、右「丁」纯白，放在左中做主体（高 640）；② 「一只手抓住互联网」：一只暖橙色的手（手腕 108 粗 + 圆角掌心 236×150 + 三根带指节弯折的圆润手指 + 一根对握的拇指，圆头粗笔画、分块填充避免重叠处绕向挖洞）从右上角伸下来握住一颗白色实心地球（球心 (738,418)、半径 190）：手腕从右上角伸入连着掌心，三根手指自掌根垂下、每根分近节（58 粗）/远节（48 粗，指尖略收细）两段、指节处明显弯折（左 ~37° / 中 ~24° / 右 ~50°），贴着球面扣住球的上半部；拇指从掌心右下绕过球的右沿、指尖顶在球的右下前方；手指间留出指缝。地球的赤道 + 一条竖向经线圈用底色「挖空」露出底板渐变，球轮廓保持完整，放在字形右侧偏下，不压字形。暖橙 / 纯白配色对齐 tShot；16 / 32 小尺寸仍认得出「小篆字形 + 橙色手形 + 白球」。
+- `Config/AppIcon.icns` 重新生成（938,680 字节，10 个尺寸齐全、均带 alpha）；`docs/RELEASE.md` 「App 图标」一节的设计描述同步改成新设计。
 
 ### 质量审计 Top 10（Q1–Q11 / Q17 / 文档 Q23）+ 安全 App 侧接线（`fix/quality-audit`）
 
