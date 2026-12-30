@@ -32,7 +32,7 @@ enum DraftBodyKind: String, CaseIterable, Identifiable {
         case .text: return L10n.t("原始文本，Content-Type 可改（默认 text/plain）。", "Raw text, with an editable Content-Type (text/plain by default).")
         case .form: return L10n.t("表单字段（application/x-www-form-urlencoded），Content-Type 自动。", "Form fields (application/x-www-form-urlencoded), with an automatic Content-Type.")
         case .multipart: return L10n.t("multipart/form-data 分片：文本字段与文件。", "multipart/form-data parts: text fields and files.")
-        case .binary: return L10n.t("二进制请求体：选中的文件读成 base64 存进项目 JSON，Content-Type 为 application/octet-stream。", "Binary request body: the chosen file is stored as base64 in the project JSON, with Content-Type application/octet-stream.")
+        case .binary: return L10n.t("二进制请求体：小文件（< 16 KB）内联 base64 存进请求 JSON，大文件存到项目 .trequest/files/ 只留引用；Content-Type 为 application/octet-stream。", "Binary request body: small files (< 16 KB) are stored as base64 in the request JSON; larger ones live under .trequest/files/ with a reference. Content-Type is application/octet-stream.")
         }
     }
 }
@@ -120,7 +120,7 @@ enum BodyEditorSupport {
             return .form
         case .multipart:
             return .multipart
-        case .binary:
+        case .binary, .binaryFile:
             return .binary
         }
     }

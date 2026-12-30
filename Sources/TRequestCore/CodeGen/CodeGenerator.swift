@@ -266,6 +266,10 @@ public enum CodeGenerator {
                     inferredContentType = "application/octet-stream"
                 }
             }
+        case .binaryFile(_, let byteCount, _):
+            // 项目文件引用（`.trequest/files/<sha>.bin`）：不在代码里内联，按「超内联上限的二进制」给占位注释。
+            body = .binary(byteCount: byteCount, base64: nil)
+            inferredContentType = "application/octet-stream"
         }
 
         if !hasExplicitContentType, let inferredContentType, !inferredContentType.isEmpty {

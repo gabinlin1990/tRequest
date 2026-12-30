@@ -5,6 +5,32 @@
 
 ## [Unreleased]
 
+### 新增（0.3 性能收尾：历史快照大 body 瘦身 + 二进制请求体文件引用 P0-E，`perf/body-storage`）
+
+**A. 历史快照大 body 瘦身（新 `Sources/TRequestCore/History/RequestHistorySlimming.swift` + `RequestHistoryBodyInfo`）**
+- 阈值（集中写在 `RequestHistorySlimming`）：raw 文本 4 KB（`bodyPreviewByteLimit`）、form / multipart 字段总长 8 KB（`structuredBodyByteLimit`）、GraphQL query / variables 各 4 KB（`graphQLFieldByteLimit`）、单条编码后 JSON 64 KB（`entryByteLimit`）。
+- `RequestHistoryEntry.requestBodyInfo`（可选新键；旧条目无键 → nil，`truncated` 视为 false）：`truncated`（请求体快照不完整）、`bodyByteCount`（原始字节数）、`binaryStripped`、`binarySHA256`、`fieldsTrimmed`（64 KB 上限触发时其它字段也被裁）。
+- raw > 4 KB → 只存前 4 KB 预览（UTF-8 不劈开多字节字符）+ 标记；form / multipart > 8 KB → 按顺序把 name / value / path 截到总长 8 KB 内（保留字段条数）；binary（base64）→ 快照里只留 `.binary(base64: "")` 占位，记 `bodyByteCount` + `binarySHA256`，**base64 不进 history.json**；`.binaryFile` 引用保留并记字节数 / sha256；GraphQL query / variables 各截 4 KB；小 body 原样、`requestBodyInfo` 为 nil（旧 JSON 字节不变）。
+- 单条 64 KB 上限：超限时依次裁响应预览（1024 字符 → nil）→ 脚本（2048 → 空）→ body（1024 → 256 → 空）→ 头 / 参数值（1024）→ 错误信息 → 头 / 参数条数（32）→ 名称 / URL / 断言。
+- 应用点：`RequestHistoryEntry.init`（构造即瘦身，内存里也是小的）+ `RequestHistoryStore.save`（旧版本写的大 body 条目下次写盘时过一遍，幂等）；`load()` 不改旧条目（旧格式解码正常）。
+- 重放：`isRequestBodyTruncated` 为 true 时 App **禁止直接重新发送**（`replayHistoryEntry` 返回 false + `message` 提示；`HistoryView` 按钮禁用 + 橙色提示条 `HistoryFormatting.truncationNote`），不会悄悄发被截断的 body / 空二进制；「载入到编辑器」仍可用（只载入预览 / 引用并提示补全）。
+
+**B. 二进制请求体文件引用（P0-E 残留整改：新 `Sources/TRequestCore/Store/BinaryBodyStorage.swift` + `RequestBody.binaryFile`）**
+- 新 case `RequestBody.binaryFile(path:byteCount:sha256:)`：集合 JSON 写 `{ "type": "binary", "binaryFile": "files/<sha256>.bin", "byteCount": N, "sha256": "…" }`（`path` 相对项目 `.trequest/`）；旧形态 `{"type":"binary","base64":"…"}` 仍解码；`schemaVersion` 不变（纯追加字段）。
+- 阈值 16 KB（`BinaryBodyStorage.inlineThreshold`）：`ProjectStore.save(collection:)` 把 ≥ 16 KB 的 `.binary(base64:)` 外置到 `.trequest/files/<sha256>.bin`（0600、目录 0700、原子写；同 sha 复用不重写）；< 16 KB 继续内联 base64。
+- `ProjectStore.listCollections()` 解码后校验 sha256 并读回 `.binary(base64:)`（内存 API 与以前一致：BodyEncoder / cURL / 代码生成 / OpenAPI / CLI 语义不变）；文件缺失 / 路径不合法 / sha256 不匹配 → 不崩，记 `store.warnings`，保留 `.binaryFile` 引用（再保存不丢引用；发送时 `BodyEncoder` 抛 `binaryFileUnavailable` / `binaryFileCorrupted`，不会静默发空 body）。
+- 发送：`BodyEncoder.encode` / `encodeForUpload` 新增 `binaryFileBaseDirectory`（`RequestPreparer` 传项目 `.trequest/`），校验 sha256 后流式复制到请求体临时文件（`uploadTask(fromFile:)`）；`CurlGenerator` / `CodeGenerator` / `OpenAPIExporter` 对 `.binaryFile` 给占位 + 警告；`ScriptModels` / `CredentialReferenceScanner` / `RequestPreparer.scanBody` 分支补齐。
+- 迁移：旧项目内联 base64 加载正常，下次保存自动外置成引用；新项目 `prepareDirectories` 建 `.trequest/files`（已在 `.trequest/` gitignore 内）。
+- 孤儿清理：`ProjectStore.cleanupOrphanBinaryFiles()` 扫所有 `collections/*.json` 的 `binaryFile` 引用，删掉没被引用的 `*.bin`（有集合文件解析失败时放弃清理）；删除请求 / 改小 body 不立即删文件。
+- App 小改：`AppModel.draftBinaryFileRef`（引用不可用时草稿保留原引用、保存不丢；`BinaryBodyEditor` 显示不可用提示）、`BodyEditorSupport.kind(for:)`、`HistoryFormatting.requestBodyInfo` + `truncationNote`；二进制编辑器说明文案更新。
+
+**测试**（Core 1347 → 1377（+30：`BinaryBodyStorageTests` 15 + `RequestHistorySlimmingTests` 15）；App 391 → 394（+3：`HistoryAppModelTests` 2 + `BodyEditorAppModelTests` 1）；合计 1738 → 1771）
+- `BinaryBodyStorageTests`：64 KB binary 保存后集合 JSON 不含 base64 且 < 4 KB、`.trequest/files/<sha>.bin` 存在且内容 / 权限一致、读回 Data 一致；重复保存 / 另一集合同内容去重复用同一文件（mtime 不变）；小 binary（1 KB）内联、阈值边界（16 KB−1 内联 / 16 KB 外置）；旧内联 base64 项目加载正常、再保存迁移成引用；文件缺失 / sha 不匹配 / 非法路径（`../`）告警且保留引用不崩；`.binaryFile` Codable 形态 + 旧 base64 形态兼容；`BodyEncoder` 内存 / 上传路径拿到完整字节、无项目目录 / 损坏抛明确错误；`RequestPreparer` + 本地 HTTP 服务收到字节数 / 内容一致（引用与内联两条路径）；孤儿清理只删未引用文件、有坏集合文件时保守不删；cURL / 代码生成 / OpenAPI 对引用给占位 + 警告、不含二进制数据；模板目录与 `.gitignore`。
+- `RequestHistorySlimmingTests`：70 KB raw body 写入后 history.json < 32 KB、读回 `truncated` / 预览 / `bodyByteCount` 正确、中文多字节不劈开；小 body 原样且 JSON 不写新键；binary 快照留空占位 + `bodyByteCount` + `binarySHA256`、history.json 不含 base64；`.binaryFile` 快照标记；空 binary 不标记；form / multipart 超 8 KB 截断；GraphQL 各 4 KB 截断；单条 64 KB 上限裁脚本 / 头；`slim` 幂等；旧条目无新键解码 `truncated=false`、下次 `save` 瘦身（旧大 raw / 旧 base64 binary）；`success` 工厂路径瘦身。
+- App：截断条目 `replayHistoryEntry` 返回 false、不发请求、有提示，`loadHistoryEntryIntoEditor` 载入 4 KB 预览；binary 历史重开项目后仍标记 `truncated` / `binaryStripped`、base64 不落盘、重放被拦；项目文件引用缺失时 AppModel 草稿保留 `.binaryFile`、保存不丢引用、文件恢复后重开正常读回字节。
+- **文档**：`docs/MEMORY.md` §3.2 N4（历史快照上限）、§6.1 P0-E（标已整改 + 新形态 / 阈值 / 孤儿说明）、§6.4 / §7；`docs/ARCHITECTURE.md` §1（`.trequest/files/`）、§4（上传残留更新）、§10（历史 `requestBodyInfo` 与重放语义）、§11（二进制请求体存储）；`docs/ROADMAP.md` 0.3 性能收尾行 + 计数。
+- **验证**：worktree `perf/body-storage` 上 `bash scripts/test.sh` **1771/1771** 绿（Core 1377 + App 394）；`bash scripts/lint.sh` 0 失败 0 告警；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-body-dd build` **BUILD SUCCEEDED** 0 warning。未起 GUI（界面只编译 + 单测推断）。
+
 ### 新增（0.3 工程化：i18n —— App 层界面文案 zh-Hans + en 双语、L10n 机制、语言设置，`feat/i18n`）
 
 **机制（新 `Sources/TRequestApp/L10n.swift`）**

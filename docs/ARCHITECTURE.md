@@ -71,8 +71,11 @@ my-project/
   .trequest/               # 本地非提交内容（已 gitignore）
     cache/                 # 响应缓存、大返回体
     history/               # 请求历史（history.json，不进 Git；见 §10）
+    files/                 # 大二进制请求体文件（<sha256>.bin；见下）
     certs/                 # 项目级客户端证书（禁止提交）
 ```
+
+**大二进制请求体（P0-E）**：`RequestBody.binary(base64:)` 解码后 ≥ 16 KB 的请求体在 `ProjectStore.save(collection:)` 时外置到 `.trequest/files/<sha256>.bin`（0600、目录 0700、原子写、同 sha 复用），集合 JSON 只写引用 `{ "type": "binary", "binaryFile": "files/<sha256>.bin", "byteCount": N, "sha256": "…" }`（`RequestBody.binaryFile(path:byteCount:sha256:)`，`path` 相对 `.trequest/`）；< 16 KB 与旧项目内联 `base64` 继续支持。`listCollections()` 校验 sha256 后读回 `.binary(base64:)`（内存 API 不变）；文件缺失 / 路径非法 / sha256 不匹配 → 记 `store.warnings` 并保留引用，发送时 `BodyEncoder` 报 `binaryFileUnavailable` / `binaryFileCorrupted`。旧内联项目下次保存自动迁移成引用。删除 / 改小不立即删文件，`ProjectStore.cleanupOrphanBinaryFiles()` 回收未被任何集合引用的 `*.bin`。实现在 `TRequestCore/Store/BinaryBodyStorage.swift`。
 
 自动生成的 `.gitignore`：
 
@@ -172,8 +175,8 @@ my-project/
 
 ## 4. HTTP 层
 
-- `URLSession` + 自定义 `URLSessionDelegate`（证书校验、客户端证书、重定向策略），`URLSessionConfiguration` 承担超时与代理；**下载**用 `URLSessionDataDelegate` 流式把响应体写到落盘文件（`<项目>/.trequest/cache/response-<uuid>.body`，无项目时系统临时目录 `tRequest-response-cache/`），进度经节流回调（`HTTPDownloadProgress`）推到 `AppModel.downloadProgress`，取消即 `task.cancel()` 并删除写了一半的临时文件；**上传**流式：`BodyEncoder.encodeForUpload` 把小请求体留内存、大请求体 / 含文件的 multipart / 大 base64 流式写到落盘文件（`RequestBodyFile`；App 传 `bodyStorageDirectory` = 项目 `.trequest/cache/`，没有项目时系统临时目录 `tRequest-request-body-cache/`），`HTTPClient` 用 `uploadTask(with:request, fromFile:)` 发（上传进度 `uploadProgress`），成功 / 失败 / 取消都删临时文件。**残留**：项目 JSON 里 `.binary(base64:)` 仍内嵌 base64（`docs/MEMORY.md` §6.1 P0-E）。
-- 请求体编码器各自独立可测：raw(JSON/XML/text)、`application/x-www-form-urlencoded`、`multipart/form-data`、binary（发送侧已流式落盘；项目 JSON 里 binary 仍以 base64 存）。
+- `URLSession` + 自定义 `URLSessionDelegate`（证书校验、客户端证书、重定向策略），`URLSessionConfiguration` 承担超时与代理；**下载**用 `URLSessionDataDelegate` 流式把响应体写到落盘文件（`<项目>/.trequest/cache/response-<uuid>.body`，无项目时系统临时目录 `tRequest-response-cache/`），进度经节流回调（`HTTPDownloadProgress`）推到 `AppModel.downloadProgress`，取消即 `task.cancel()` 并删除写了一半的临时文件；**上传**流式：`BodyEncoder.encodeForUpload` 把小请求体留内存、大请求体 / 含文件的 multipart / 大 base64 流式写到落盘文件（`RequestBodyFile`；App 传 `bodyStorageDirectory` = 项目 `.trequest/cache/`，没有项目时系统临时目录 `tRequest-request-body-cache/`），`HTTPClient` 用 `uploadTask(with:request, fromFile:)` 发（上传进度 `uploadProgress`），成功 / 失败 / 取消都删临时文件。大二进制请求体在项目里只存 `.trequest/files/<sha256>.bin` 引用（≥ 16 KB 外置，见 §1）；发送时 `RequestPreparer` 传项目 `.trequest/` 给 `BodyEncoder.encodeForUpload`，校验 sha256 后流式复制到请求体临时文件再 `uploadTask(with:request, fromFile:)`。
+- 请求体编码器各自独立可测：raw(JSON/XML/text)、`application/x-www-form-urlencoded`、`multipart/form-data`、binary（发送侧已流式落盘；项目 JSON 里小 binary 内联 base64，≥ 16 KB 外置成 `.trequest/files/<sha>.bin` 引用）。
 - **发送前的安全校验**（审计 M1 / L1 / L2 / M3，见 §12）：`RequestPreparer` 解析后统一过 `HTTPHeaderValidation`（非法头跳过 + `RequestPreparation.warnings`）；URL 只允许 `http` / `https`（`HTTPURLPolicy`，其余抛 `HTTPClientError.unsupportedScheme`）；`HTTPRedirectSecurity` 在重定向时对非 http(s) 目标不跟随、跨 origin 剥离 `Authorization` / `Proxy-Authorization` / `Cookie`（同源把 URLSession 清掉的凭据头补回）；multipart 的 `Content-Type` / 字段名 / 文件名净化，文件路径为空 / 含 NUL / 是目录报 `BodyEncoderError.invalidFilePath`；`RequestPreparation.externalFilePaths` 列出项目目录外的文件片段（带规范化路径、大小与字段名，只报告不阻止）。
 - 响应体不常驻内存：`HTTPResponse` 只持 `ResponseBody`（文件 URL + 字节数，`deinit` 删临时文件）；按需读 API `readPrefix` / `read(range:)` / `readRange`；分类读前 4 KB、文本片段读 `limit × 4` 字节前缀、历史预览读前 4 KB、「另存为…」直接 `copyItem` 拷文件、图片预览 `CGImageSourceCreateWithURL` 从文件下采样；新响应替换旧响应时旧文件随 `ResponseBody` 释放删除，缓存目录首次使用扫掉 24 小时以上遗留文件。
 - **SSE** 归这一层顺带做：`SSEClient` 用 `URLSessionDataDelegate` 流式收字节 → `SSEParser` 增量解析 `text/event-stream`，界面增量展示事件、可停止（实现见 §13；不用 `URLSession.AsyncBytes`，避免为一只流多起一个 session / 任务）。
@@ -310,13 +313,16 @@ my-project/
 - `id`、`timestamp`、`method`、`url`（发送时的原 URL，可能含 `{{变量}}`）、`finalURL`（变量解析 + query 合并后实际发出的 URL；准备失败为 nil）；
 - `request`：**发送那一刻的 `APIRequest` 快照**（URL / 参数 / 请求头 / 请求体 / 认证引用）——「载入到编辑器」与「重新发送」都用它，不是编辑中草稿的后续状态；
 - `environmentID` / `environmentName`、`statusCode`、`durationMs`、`byteCount`、`errorMessage`；
-- `responsePreview`（响应文本预览，最多 **4096** 字符）+ `responseContentType`。
+- `responsePreview`（响应文本预览，最多 **4096** 字符）+ `responseContentType`；
+- `requestBodyInfo`（可选新键，旧条目没有 → nil）：请求体快照瘦身标记——`truncated`（快照不完整）、`bodyByteCount`（原始字节数）、`binaryStripped`、`binarySHA256`、`fieldsTrimmed`（64 KB 上限触发时其它字段被裁）。
+
+**请求快照大 body 瘦身（`RequestHistorySlimming`，构造条目 / `save` 时执行，幂等）**：raw 文本 > **4 KB** 只存前 4 KB 预览（UTF-8 不劈字符）；form / multipart 字段总长 > **8 KB** 截到 8 KB 内（保留字段条数）；GraphQL `query` / `variables` 各 > **4 KB** 截断；**binary（base64）数据一律不存**——快照里留 `.binary(base64: "")` 占位 + `bodyByteCount` + `binarySHA256`；`.binaryFile` 引用保留 + 记字节数 / sha256；单条编码后 JSON 上限 **64 KB**（超了依次裁响应预览 / 脚本 / body / 头·参数值 / 错误信息 / 条数 / 名称·URL·断言，标 `fieldsTrimmed`）。小 body 原样、`requestBodyInfo` 为 nil（旧 JSON 字节不变）。`load()` 不改旧条目；旧版本留下的大 body 条目在下次 `save()` 时被瘦身。**重放语义**：`truncated == true` 时 App 禁止直接「重新发送」（`replayHistoryEntry` 返回 false + 提示，`HistoryView` 按钮禁用 + 橙色提示条），不会在用户不知情时发出被截断的 body 或空二进制；「载入到编辑器」仍可用（只载入预览 / 引用并提示补全）。
 
 **脱敏（审计 M2，见 §12）**：请求快照里敏感请求头（`Authorization` / `Proxy-Authorization` / `Cookie` / `X-Api-Key` 等，敏感名按「非字母数字切段、任意段命中敏感词表」判定）的值、`url` / `finalURL` 里敏感 query 参数的值、URL userinfo 密码，在**构造条目时**就替换成 `••••`（`HistoryRedaction`）；`RequestHistoryStore.load()` / `save()` 也各过一遍（旧明文历史读出即脱敏、再写盘即清掉磁盘明文）。**重放语义**：`.trequest/history/history.json` 里没有凭据可带 —— `RequestHistoryEntry.replayRequest` 去掉脱敏占位符头 / query 项（重放不带旧 Authorization，由凭证引用 / 环境变量补）；`RequestPreparer` 也会跳过值为 `••••` 的敏感头并记 warning。请求体、响应预览（只是响应体文本、不含响应头）不脱敏。历史目录 0700、`history.json` 0600。
 
 **不存完整响应体，也不存响应头**：`responsePreview` 由 `RequestHistoryPreview.make` 从落盘文件生成——只读前 4 KB（`previewByteLimit`）；空 body / 二进制（NUL / 控制字符）/ 非法 UTF-8 一律 nil，文本在 4 KB 前缀上解码再按 `Character` 截断到 4096 字符（大响应体不会被整段读进内存）。
 
-**上限与文件大小**：`RequestHistoryStore` 默认最多保留最近 **200** 条（`defaultLimit`），`append` / `save` 超出丢最旧。因为每条只有请求快照 + ≤ 4 KB 预览 + 元数据，文件大小有上界（一般几百 KB 量级），不会随响应体大小或使用时长无限增长。
+**上限与文件大小**：`RequestHistoryStore` 默认最多保留最近 **200** 条（`defaultLimit`），`append` / `save` 超出丢最旧。因为每条只有请求快照（大 body 已按上面的规则瘦身）+ ≤ 4 KB 预览 + 元数据、单条编码后 ≤ 64 KB，文件大小有上界（一般几百 KB 量级），不会随响应体大小、请求体大小或使用时长无限增长。
 
 **读写容错**：原子写（同目录临时文件 + `replaceItemAt`，同 `ProjectStore`）；`load()` 在文件缺失 / 损坏 / 结构不对时回退空数组，`{schemaVersion,entries}` 和裸数组都认，逐条解码（坏的 / 非对象的条目跳过，好条目保留），回读按时间倒序；条目自定义 `init(from:)` 容忍缺字段 / 坏值（缺 `request` 时用顶层 `method` / `url` 兜底合成）。
 
@@ -336,7 +342,7 @@ my-project/
 - raw 类：`draftBodyText`（JSON 与文本共用）+ `draftTextContentType`（文本类型 Content-Type，默认 `text/plain` 可改；JSON 固定 `application/json`）。
 - 表单：`draftFormItems`（`[KeyValueItem]`，复用 `KeyValueEditor`；禁用 / 空字段名的行也保存，发送时由 `BodyEncoder` 只取启用且字段名非空的）。
 - multipart：`draftMultipartParts`（`[DraftMultipartPart]` 编辑器行：文本 / 文件、字段名、值或文件路径、可选 Content-Type）；`DraftMultipartPart.multipartPart` 把 Content-Type 空白归 nil，交给 `BodyEncoder` 按扩展名猜。没有填完的行照常保存，发送时由编码器按实际内容处理（文件不存在报「multipart 文件不存在：<路径>」）。
-- 二进制：`draftBinaryBase64` + 会话内文件名 `draftBinaryFileName`、内联错误 `draftBinaryError`、读取中 `draftBinaryLoading`；`loadBinaryFile(at:)` 在 `Task.detached` 后台线程读盘转 base64，单文件上限 **20 MB**（base64 会写进项目 JSON），空文件 / 读不了 / 超限只设内联错误、不动已有内容。
+- 二进制：`draftBinaryBase64` + 会话内文件名 `draftBinaryFileName`、内联错误 `draftBinaryError`、读取中 `draftBinaryLoading`、文件引用 `draftBinaryFileRef`（`.binaryFile` 引用不可用时保留原引用，保存不丢）；`loadBinaryFile(at:)` 在 `Task.detached` 后台线程读盘转 base64，单文件上限 **20 MB**（保存时 ≥ 16 KB 外置到 `.trequest/files/<sha256>.bin`、集合 JSON 只写引用；< 16 KB 内联 base64），空文件 / 读不了 / 超限只设内联错误、不动已有内容。
 
 切换类型不清空其它类型的缓冲（切回去内容还在）；所有草稿字段改动走 `RequestEditorView` 的 `onChange` → `scheduleAutosave()`。载入已有请求时 `loadDraftFromSelection` 用 `BodyEditorSupport.kind(for:)` 判定类型（raw 按 Content-Type 是否含 `json` 分到 JSON / 文本，文本类型保留原 Content-Type）并把数据填进对应缓冲。
 

@@ -58,7 +58,13 @@ public enum RequestBody: Codable, Hashable, Sendable {
     /// multipart/form-data。
     case multipart([MultipartPart])
     /// 二进制（base64 存放，避免 JSON 里放裸字节）。
+    /// 小内容（< `BinaryBodyStorage.inlineThreshold`）与旧项目用这种内联形态。
     case binary(base64: String)
+    /// 大二进制请求体的文件引用（P0-E）：数据落在项目 `.trequest/<path>`（`files/<sha256>.bin`），
+    /// 集合 JSON 只写引用（`path` 相对 `.trequest/`、`byteCount`、`sha256`）。
+    /// `ProjectStore` 保存时把 ≥ 16 KB 的 `.binary(base64:)` 自动外置成这个 case，加载时校验并读回成 `.binary(base64:)`；
+    /// 只有文件缺失 / 校验失败时才会留在内存里（发送时 `BodyEncoder` 给明确错误，不静默发空 body）。
+    case binaryFile(path: String, byteCount: Int, sha256: String)
 
     // MARK: - 便利构造
 
@@ -80,6 +86,8 @@ public enum RequestBody: Codable, Hashable, Sendable {
             return parts.isEmpty
         case .binary(let base64):
             return base64.isEmpty
+        case .binaryFile(_, let byteCount, _):
+            return byteCount <= 0
         }
     }
 
@@ -90,7 +98,22 @@ public enum RequestBody: Codable, Hashable, Sendable {
         case .raw: return "raw"
         case .formUrlEncoded: return "form-urlencoded"
         case .multipart: return "multipart"
-        case .binary: return "binary"
+        case .binary, .binaryFile: return "binary"
+        }
+    }
+
+    /// 二进制请求体的字节数（`.binary` 用 base64 估算 / 解码；`.binaryFile` 直接取记录的字节数；其它类型 nil）。
+    public var binaryByteCount: Int? {
+        switch self {
+        case .binary(let base64):
+            if let data = Data(base64Encoded: base64, options: [.ignoreUnknownCharacters]) {
+                return data.count
+            }
+            return base64.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : base64.count / 4 * 3
+        case .binaryFile(_, let byteCount, _):
+            return byteCount
+        default:
+            return nil
         }
     }
 
@@ -98,6 +121,7 @@ public enum RequestBody: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, text, contentType, items, parts, base64
+        case binaryFile, byteCount, sha256
     }
 
     public init(from decoder: Decoder) throws {
@@ -127,8 +151,15 @@ public enum RequestBody: Codable, Hashable, Sendable {
             let parts = (try? container.decodeIfPresent([MultipartPart].self, forKey: .parts)) ?? []
             self = .multipart(parts)
         case "binary":
-            let base64 = (try? container.decodeIfPresent(String.self, forKey: .base64)) ?? ""
-            self = .binary(base64: base64)
+            // 新形态：文件引用（`binaryFile` 相对项目 `.trequest/`）；旧形态：内联 `base64`。两种都认。
+            if let path = try? container.decodeIfPresent(String.self, forKey: .binaryFile), !path.isEmpty {
+                let byteCount = (try? container.decodeIfPresent(Int.self, forKey: .byteCount)) ?? 0
+                let sha256 = (try? container.decodeIfPresent(String.self, forKey: .sha256)) ?? ""
+                self = .binaryFile(path: path, byteCount: max(byteCount, 0), sha256: sha256)
+            } else {
+                let base64 = (try? container.decodeIfPresent(String.self, forKey: .base64)) ?? ""
+                self = .binary(base64: base64)
+            }
         default:
             self = .none
         }
@@ -152,6 +183,13 @@ public enum RequestBody: Codable, Hashable, Sendable {
         case .binary(let base64):
             try container.encode("binary", forKey: .type)
             try container.encode(base64, forKey: .base64)
+        case .binaryFile(let path, let byteCount, let sha256):
+            try container.encode("binary", forKey: .type)
+            try container.encode(path, forKey: .binaryFile)
+            try container.encode(byteCount, forKey: .byteCount)
+            if !sha256.isEmpty {
+                try container.encode(sha256, forKey: .sha256)
+            }
         }
     }
 }

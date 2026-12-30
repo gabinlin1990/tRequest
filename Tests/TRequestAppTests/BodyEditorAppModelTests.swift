@@ -480,6 +480,48 @@ final class BodyEditorAppModelTests: XCTestCase {
         XCTAssertEqual(model.draftBody(), .none)
     }
 
+    // MARK: - 大二进制文件引用（P0-E）：引用不可用时草稿保留引用
+
+    func testUnavailableBinaryFileReferenceIsKeptInDraftAndOnSave() throws {
+        let root = makeTemporaryDirectory()
+        let data = Data(repeating: 0x7A, count: 20_000)
+        let sha = BinaryBodyStorage.sha256Hex(data)
+        let request = APIRequest(name: "缺文件二进制", method: .post, url: "https://api.test/bin",
+                                 body: .binary(data: data))
+        var store = try ProjectStore.createProject(at: root, name: "binary-test", initGit: false)
+        let collection = CollectionGroup(name: "集合", items: [.request(request)])
+        try store.save(collection: collection)
+        // 删掉 .trequest/files/<sha>.bin：加载时校验失败 → 保留 .binaryFile 引用
+        let binURL = root.appendingPathComponent(".trequest/files/\(sha).bin")
+        try FileManager.default.removeItem(at: binURL)
+
+        let model = AppModel()
+        model.openOrCreateProject(at: root)
+        XCTAssertTrue(model.warnings.contains { $0.contains("二进制请求体文件缺失") }, "\(model.warnings)")
+
+        model.selectOnly(request.id)
+        XCTAssertEqual(model.draftBodyKind, .binary)
+        let expectedRef: RequestBody = .binaryFile(path: "files/\(sha).bin", byteCount: data.count, sha256: sha)
+        XCTAssertEqual(model.draftBody(), expectedRef, "不可用引用原样保留，不悄悄清成 none")
+        XCTAssertEqual(model.draftBinaryByteCount, data.count)
+        XCTAssertEqual(model.draftBinaryFileRef, expectedRef)
+
+        // 保存后集合 JSON 仍带引用（不丢）
+        model.saveDraft()
+        let jsonText = try String(contentsOf: root.appendingPathComponent("collections/\(collection.id.uuidString).json"),
+                                  encoding: .utf8)
+        XCTAssertTrue(jsonText.contains("\"binaryFile\" : \"files/\(sha).bin\""), String(jsonText.prefix(400)))
+        XCTAssertFalse(jsonText.contains("\"base64\""))
+
+        // 文件恢复后重新打开：校验通过 → 正常读回字节
+        try data.write(to: binURL)
+        let reopened = AppModel()
+        reopened.openOrCreateProject(at: root)
+        XCTAssertFalse(reopened.warnings.contains { $0.contains("二进制请求体") }, "\(reopened.warnings)")
+        reopened.selectOnly(request.id)
+        XCTAssertEqual(reopened.draftBody(), .binary(data: data))
+    }
+
     // MARK: - 自动保存 / 变量提示
 
     func testBodyEditsAutosaveToProjectFile() async throws {

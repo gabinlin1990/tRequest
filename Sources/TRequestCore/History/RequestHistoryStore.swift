@@ -189,7 +189,10 @@ public struct RequestHistoryStore: Sendable {
     /// 把完整列表（按传入顺序，新 → 旧）裁剪到上限后原子写入。
     /// 空列表也会写一个 `{ schemaVersion, entries: [] }`，而不是删文件（调用方想删文件用 `clear()`）。
     public func save(_ entries: [RequestHistoryEntry]) throws {
-        let trimmed = (entries.count > limit ? Array(entries.prefix(limit)) : entries).map(HistoryRedaction.sanitize)
+        // 旧条目（旧版本写的大 body 内联 base64 / 超大文本）在下次写盘时也过一遍瘦身（幂等）。
+        let trimmed = (entries.count > limit ? Array(entries.prefix(limit)) : entries)
+            .map(RequestHistorySlimming.slim)
+            .map(HistoryRedaction.sanitize)
         let file = RequestHistoryFile(schemaVersion: Self.currentSchemaVersion, entries: trimmed)
         let data: Data
         do {

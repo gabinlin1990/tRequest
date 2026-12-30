@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// 请求体编码器错误。
 public enum BodyEncoderError: Error, LocalizedError, CustomStringConvertible {
@@ -9,6 +10,10 @@ public enum BodyEncoderError: Error, LocalizedError, CustomStringConvertible {
     case invalidFilePath(String, String)
     /// 请求体临时文件写失败（磁盘满 / 没权限 / 目录不可写）。
     case outputWriteFailed(String, String)
+    /// 二进制请求体文件引用（`.trequest/files/<sha>.bin`）缺失 / 路径不合法 / 没有项目目录可解析。
+    case binaryFileUnavailable(String)
+    /// 二进制请求体文件内容与记录的 sha256 不符（文件被改坏 / 被替换）。
+    case binaryFileCorrupted(String)
 
     public var errorDescription: String? { description }
 
@@ -24,6 +29,10 @@ public enum BodyEncoderError: Error, LocalizedError, CustomStringConvertible {
             return "multipart 文件路径无效：\(path)（\(reason)）"
         case .outputWriteFailed(let path, let detail):
             return "请求体临时文件写入失败：\(path)（\(detail)）"
+        case .binaryFileUnavailable(let path):
+            return "二进制请求体文件缺失或路径无效：.trequest/\(path)"
+        case .binaryFileCorrupted(let path):
+            return "二进制请求体文件校验失败（sha256 不匹配）：.trequest/\(path)"
         }
     }
 }
@@ -102,7 +111,14 @@ public enum BodyEncoder {
     }()
 
     /// 返回 nil 表示没有请求体（`.none`）。
-    public static func encode(_ body: RequestBody, resolver: VariableResolver) throws -> EncodedBody? {
+    ///
+    /// `.binaryFile`（项目 `.trequest/files/<sha>.bin` 引用）需要 `binaryFileBaseDirectory`（= 项目 `.trequest/` 目录）
+    /// 才能解析；没传 / 文件缺失抛 `binaryFileUnavailable`，sha256 不符抛 `binaryFileCorrupted`。
+    public static func encode(
+        _ body: RequestBody,
+        resolver: VariableResolver,
+        binaryFileBaseDirectory: URL? = nil
+    ) throws -> EncodedBody? {
         switch body {
         case .none:
             return nil
@@ -136,6 +152,11 @@ public enum BodyEncoder {
                 throw BodyEncoderError.invalidBase64
             }
             return EncodedBody(data: data, contentType: "application/octet-stream")
+
+        case .binaryFile(let path, _, let sha256):
+            let url = try validatedBinaryFileURL(path: path, baseDirectory: binaryFileBaseDirectory)
+            let data = try readVerifiedBinaryFile(url, path: path, expectedSHA256: sha256)
+            return EncodedBody(data: data, contentType: "application/octet-stream")
         }
     }
 
@@ -149,7 +170,8 @@ public enum BodyEncoder {
     public static func encodeForUpload(
         _ body: RequestBody,
         resolver: VariableResolver,
-        directory: URL = RequestBodyFile.defaultDirectory()
+        directory: URL = RequestBodyFile.defaultDirectory(),
+        binaryFileBaseDirectory: URL? = nil
     ) throws -> EncodedBodyOutput? {
         switch body {
         case .none:
@@ -197,7 +219,121 @@ public enum BodyEncoder {
             }
             let file = try streamBase64ToFile(base64, directory: directory)
             return EncodedBodyOutput(storage: .file(file), contentType: "application/octet-stream")
+
+        case .binaryFile(let path, _, let sha256):
+            // 项目 `.trequest/files/<sha>.bin`：校验 sha256 后流式复制到请求体临时文件（不整份进内存）。
+            let url = try validatedBinaryFileURL(path: path, baseDirectory: binaryFileBaseDirectory)
+            let byteCount = try verifiedBinaryFileByteCount(url, path: path, expectedSHA256: sha256)
+            let file = try copyBinaryFileToBodyFile(url, byteCount: byteCount, path: path, directory: directory)
+            return EncodedBodyOutput(storage: .file(file), contentType: "application/octet-stream")
         }
+    }
+
+    // MARK: - 二进制请求体文件引用（`.trequest/files/<sha>.bin`）
+
+    /// 解析 `.binaryFile(path:…)` 对应的磁盘 URL：`baseDirectory` 是项目 `.trequest/` 目录；
+    /// 没传 / 路径不合法 / 文件不存在 → `binaryFileUnavailable`。
+    static func validatedBinaryFileURL(path: String, baseDirectory: URL?) throws -> URL {
+        guard let baseDirectory, BinaryBodyStorage.isValidRelativePath(path) else {
+            throw BodyEncoderError.binaryFileUnavailable(path)
+        }
+        let url = baseDirectory.appendingPathComponent(path)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            throw BodyEncoderError.binaryFileUnavailable(path)
+        }
+        return url
+    }
+
+    /// 流式计算文件 sha256（小写十六进制；256 KB 分块，不整份读进内存）。
+    static func sha256Hex(ofFileAt url: URL) throws -> String {
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: url)
+        } catch {
+            throw BodyEncoderError.binaryFileUnavailable(url.lastPathComponent)
+        }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk: Data
+            do {
+                chunk = try handle.read(upToCount: fileCopyChunkSize) ?? Data()
+            } catch {
+                throw BodyEncoderError.binaryFileUnavailable(url.lastPathComponent)
+            }
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 校验文件存在 + sha256（有记录时），返回字节数。sha256 不符 → `binaryFileCorrupted`。
+    static func verifiedBinaryFileByteCount(_ url: URL, path: String, expectedSHA256: String) throws -> Int {
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        } catch {
+            throw BodyEncoderError.binaryFileUnavailable(path)
+        }
+        let byteCount = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        if !expectedSHA256.isEmpty {
+            let actual = try sha256Hex(ofFileAt: url)
+            guard actual == expectedSHA256.lowercased() else {
+                throw BodyEncoderError.binaryFileCorrupted(path)
+            }
+        }
+        return byteCount
+    }
+
+    /// 读入内存并校验（`encode(_:resolver:)` 内存路径用）。
+    static func readVerifiedBinaryFile(_ url: URL, path: String, expectedSHA256: String) throws -> Data {
+        _ = try verifiedBinaryFileByteCount(url, path: path, expectedSHA256: expectedSHA256)
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            throw BodyEncoderError.binaryFileUnavailable(path)
+        }
+    }
+
+    /// 把项目里的二进制文件按块复制到请求体临时文件（上传路径；`HTTPClient` 用 `uploadTask(with:fromFile:)` 发）。
+    static func copyBinaryFileToBodyFile(_ sourceURL: URL, byteCount: Int, path: String, directory: URL) throws -> RequestBodyFile {
+        RequestBodyFile.prepareCacheDirectory(directory)
+        let destinationURL = RequestBodyFile.makeTemporaryFileURL(in: directory)
+        guard FileManager.default.createFile(atPath: destinationURL.path, contents: nil) else {
+            throw BodyEncoderError.outputWriteFailed(destinationURL.path, "无法创建请求体临时文件")
+        }
+        SecureFilePermissions.hardenFile(destinationURL)
+        let source: FileHandle
+        do {
+            source = try FileHandle(forReadingFrom: sourceURL)
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw BodyEncoderError.binaryFileUnavailable(path)
+        }
+        defer { try? source.close() }
+        let destination: FileHandle
+        do {
+            destination = try FileHandle(forWritingTo: destinationURL)
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw BodyEncoderError.outputWriteFailed(destinationURL.path, error.localizedDescription)
+        }
+        var written = 0
+        do {
+            while true {
+                let chunk = try source.read(upToCount: fileCopyChunkSize) ?? Data()
+                if chunk.isEmpty { break }
+                try destination.write(contentsOf: chunk)
+                written += chunk.count
+            }
+            try destination.close()
+        } catch {
+            try? destination.close()
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw BodyEncoderError.outputWriteFailed(destinationURL.path, error.localizedDescription)
+        }
+        return RequestBodyFile(fileURL: destinationURL, byteCount: written > 0 ? written : byteCount, ownsFile: true)
     }
 
     // MARK: - form-urlencoded

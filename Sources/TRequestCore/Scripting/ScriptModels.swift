@@ -152,7 +152,7 @@ extension ScriptRequest {
                     updated.body = .raw(text: body, contentType: contentType)
                 case .none:
                     updated.body = body.isEmpty ? .none : .raw(text: body, contentType: "text/plain")
-                case .formUrlEncoded, .multipart, .binary:
+                case .formUrlEncoded, .multipart, .binary, .binaryFile:
                     break
                 }
             }
@@ -166,7 +166,7 @@ extension ScriptRequest {
             return text
         case .none:
             return ""
-        case .formUrlEncoded, .multipart, .binary:
+        case .formUrlEncoded, .multipart, .binary, .binaryFile:
             return ""
         }
     }
@@ -175,7 +175,7 @@ extension ScriptRequest {
         switch body {
         case .raw, .none:
             return true
-        case .formUrlEncoded, .multipart, .binary:
+        case .formUrlEncoded, .multipart, .binary, .binaryFile:
             return false
         }
     }
