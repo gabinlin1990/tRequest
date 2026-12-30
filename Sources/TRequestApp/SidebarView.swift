@@ -336,6 +336,9 @@ struct SidebarView: View {
             Button("重命名") {
                 beginRename(id: section.id, currentName: section.title)
             }
+            Button("运行集合…") {
+                RunnerWindow.show(model: model, collectionID: section.id)
+            }
             Button("在 Finder 中显示集合文件") {
                 model.revealInFinder(collectionID: section.id)
             }

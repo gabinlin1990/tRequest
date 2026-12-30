@@ -202,6 +202,15 @@ struct TRequestApp: App {
             .keyboardShortcut("k", modifiers: [.command, .shift])
         }
 
+        // 运行 → 批量运行窗口（Collection Runner：选集合 / 请求子集 → 并发集成测试 → 表格报告 + 导出）
+        CommandMenu("运行") {
+            Button("运行集合…") {
+                RunnerWindow.show(model: model)
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil)
+        }
+
         // 显示 → 显示历史…（独立窗口：列表 / 搜索 / 详情 / 重新发送 / 载入到编辑器 / 清空）
         CommandGroup(after: .toolbar) {
             Divider()
