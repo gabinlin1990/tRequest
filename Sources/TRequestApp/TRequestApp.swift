@@ -160,6 +160,11 @@ struct TRequestApp: App {
             }
             .disabled(model.projectURL == nil)
 
+            Button(model.contextVariables.isEmpty ? "清空变量上下文" : "清空变量上下文（\(model.contextVariables.count)）") {
+                model.clearContextVariables()
+            }
+            .disabled(model.contextVariables.isEmpty)
+
             Divider()
 
             // 凭证仓库是用户级的（跨项目共享），不依赖打开项目。

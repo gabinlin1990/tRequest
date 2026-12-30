@@ -146,9 +146,21 @@ final class AppModel: ObservableObject {
     /// 是否正在后台读取二进制文件。
     @Published var draftBinaryLoading: Bool = false
     @Published var draftAuth: APIAuthRef = .none
+    /// 前置脚本（JavaScript 源码；空串 = 没写）。
+    @Published var draftPreRequestScript: String = ""
+    /// 后置脚本（JavaScript 源码；空串 = 没写）。
+    @Published var draftPostResponseScript: String = ""
+    /// 声明式断言规则（顺序即执行顺序）。
+    @Published var draftAssertions: [AssertionRule] = []
 
     /// 当前草稿是否对应项目里的某条已保存请求。
     @Published private(set) var draftIsPersisted: Bool = false
+
+    // MARK: - 运行时上下文（脚本 context；`.trequest/state.json` 持久化，不进 Git）
+
+    /// 跨请求运行时上下文变量：后置脚本 `context.set` 写入，下一个请求的脚本 / `{{变量}}` 都能用；
+    /// 与选中环境一起存在项目 `.trequest/state.json`（不进 Git），重启后恢复。
+    @Published private(set) var contextVariables: [String: String] = [:]
 
     // MARK: - 响应
 
@@ -167,6 +179,9 @@ final class AppModel: ObservableObject {
     @Published var downloadProgress: HTTPDownloadProgress?
     @Published var responseError: String?
     @Published var isSending: Bool = false
+    /// 当前响应 / 最近一次发送的执行结果（脚本日志、脚本错误、断言结果、context 变更）；
+    /// 开始新发送、切换请求、换项目、取消 / 网络失败时清掉（前置脚本中止发送时保留，用来展示脚本错误）。
+    @Published private(set) var executionResult: ExecutionResult?
 
     /// 响应体分类缓存对应的响应体文件（换响应即失效）。
     private var responseDisplayForFile: URL?
@@ -309,6 +324,7 @@ final class AppModel: ObservableObject {
         warnings = []
         response = nil
         responseError = nil
+        executionResult = nil
 
         var meta: ProjectMeta?
         do {
@@ -329,10 +345,11 @@ final class AppModel: ObservableObject {
         credentialRefs = working.loadCredentialRefs()
         warnings = working.warnings
         refreshCredentialState()
-        // 恢复上次选中的环境（`.trequest/state.json`，不进 Git）。存着的环境已不在 / 没有记录 → 无环境。
-        let storedSelection = working.loadLocalState().selectedEnvironmentID
+        // 恢复上次选中的环境 + 运行时上下文（`.trequest/state.json`，不进 Git）。存着的环境已不在 / 没有记录 → 无环境。
+        let localState = working.loadLocalState()
         isApplyingProjectState = true
-        selectedEnvironmentID = EnvironmentEditing.restoredSelection(storedID: storedSelection, in: environments)
+        selectedEnvironmentID = EnvironmentEditing.restoredSelection(storedID: localState.selectedEnvironmentID, in: environments)
+        contextVariables = localState.contextVariables
         isApplyingProjectState = false
 
         // 换项目：清掉撤销栈、折叠状态、行内改名。
@@ -447,11 +464,15 @@ final class AppModel: ObservableObject {
 
     /// 发送一条请求并记录历史（成功 / 失败都记一条带结果摘要；取消不记）。
     ///
+    /// 走 `RequestExecution` 编排（见 `docs/ARCHITECTURE.md` §3）：
+    /// 前置脚本 + 请求准备（同步，出错直接报错不发送）→ `HTTPClient.send` → 后置脚本 + 声明式断言。
+    /// 没有脚本 / 断言时与旧行为完全一致（不读响应体前缀、不多跑任何东西）。
     /// - 记录用的是**发送那一刻**的 `request` 快照（不是草稿后续改动）；
     /// - 历史写失败只在 `message` 里提示，不打断发送流程（响应照常显示）。
     private func startSend(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
         responseError = nil
         response = nil
+        executionResult = nil
         downloadProgress = nil
         sendGeneration &+= 1
         let generation = sendGeneration
@@ -461,12 +482,15 @@ final class AppModel: ObservableObject {
         let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
 
         let startedAt = Date()
-        let preparation: RequestPreparation
+        // 阶段 1：前置脚本 + 变量解析准备（同步，不发网络）。
+        let scriptPreparation: ExecutionPreparation
         do {
-            preparation = try RequestPreparer.prepare(
+            scriptPreparation = try RequestExecution.prepare(
                 request,
                 environment: environment,
-                credentials: credentialLookup
+                context: contextVariables,
+                credentials: credentialLookup,
+                scriptCredentialProvider: scriptCredentialProvider
             )
         } catch {
             let errorText = "请求失败：\(describe(error))"
@@ -479,6 +503,27 @@ final class AppModel: ObservableObject {
             ))
             return
         }
+
+        // 前置脚本已经跑过：先把它对 context 的变更落到运行时上下文（后面发送失败 / 取消也保留）。
+        applyContext(scriptPreparation.context)
+
+        if scriptPreparation.isAborted {
+            // 前置脚本出错（语法 / 运行期 / 超时）→ 中止发送，结果里保留脚本错误与出错前的日志 / context。
+            let reason = scriptPreparation.abortedBy?.message ?? "未知错误"
+            let errorText = "前置脚本出错，已中止发送：\(reason)"
+            responseError = errorText
+            executionResult = RequestExecution.abortedResult(scriptPreparation)
+            message = errorText
+            let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
+            _ = appendHistory(RequestHistoryEntry.failure(
+                request: scriptPreparation.request,
+                errorMessage: errorText,
+                durationMs: elapsedMs,
+                environment: environment
+            ))
+            return
+        }
+        guard let preparation = scriptPreparation.preparation else { return }
 
         isSending = true
         // 响应体流式落盘到项目 `.trequest/cache/`（没打开项目时落系统临时目录）。
@@ -494,12 +539,18 @@ final class AppModel: ObservableObject {
                         )
                     }
                 })
+                // 阶段 2：后置脚本 + 声明式断言（读响应体前缀 / 跑 JS，离开主线程做）。
+                let execution = await Task.detached(priority: .userInitiated) {
+                    RequestExecution.complete(scriptPreparation, response: result)
+                }.value
                 guard let self else { return }
                 self.finishSendGeneration()
                 self.response = result
+                self.executionResult = execution
+                self.applyContext(execution.context)
                 self.responseError = nil
                 self.isSending = false
-                self.message = "响应 \(result.statusCode) · \(String(format: "%.0f", result.durationMs)) ms"
+                self.message = Self.responseSummary(result: result, execution: execution)
                 _ = self.appendHistory(RequestHistoryEntry.success(
                     request: request,
                     response: result,
@@ -513,12 +564,14 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 // 取消不记历史（没有结果的半次请求，留着只会污染列表）。
                 self.finishSendGeneration()
+                self.executionResult = nil
                 self.responseError = "请求已取消"
                 self.isSending = false
             } catch {
                 guard let self else { return }
                 let errorText = "请求失败：\(self.describe(error))"
                 self.finishSendGeneration()
+                self.executionResult = nil
                 self.responseError = errorText
                 self.isSending = false
                 let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
@@ -531,6 +584,42 @@ final class AppModel: ObservableObject {
                 ))
             }
         }
+    }
+
+    /// 状态行摘要：响应状态码 + 耗时；有断言 / 脚本错误时补一句。
+    private static func responseSummary(result: HTTPResponse, execution: ExecutionResult) -> String {
+        var text = "响应 \(result.statusCode) · \(String(format: "%.0f", result.durationMs)) ms"
+        if let summary = execution.assertionSummary {
+            text += " · \(summary)"
+        }
+        if execution.scriptError != nil {
+            text += " · 脚本出错"
+        }
+        return text
+    }
+
+    /// 脚本里 `credential(id)` 桥接：按 id 从本机凭证仓库取 `secretValue`（与 `{{cred:id}}` 同值；查不到返回 nil）。
+    /// 只在脚本运行期间调用，不落盘、不进历史。
+    private var scriptCredentialProvider: (@Sendable (String) -> String?)? {
+        let vault = credentialVault
+        return { id in vault.credential(id: id)?.secretValue }
+    }
+
+    /// 把执行结果里的 context 写回运行时上下文并落盘（只在有变化时写盘）。
+    private func applyContext(_ updated: [String: String]) {
+        guard updated != contextVariables else { return }
+        contextVariables = updated
+        persistLocalState()
+    }
+
+    /// 清空运行时上下文变量（环境菜单 / 脚本 tab 的「清除上下文变量」；写盘，可重开恢复为空）。
+    @discardableResult
+    func clearContextVariables() -> Bool {
+        guard !contextVariables.isEmpty else { return false }
+        contextVariables = [:]
+        persistLocalState()
+        message = "已清空上下文变量"
+        return true
     }
 
     /// 结束一次发送：代次 +1（丢弃迟到的进度回调）并清空进度条。
@@ -741,6 +830,9 @@ final class AppModel: ObservableObject {
         draftBodyKind = .none
         resetDraftBodyBuffers()
         draftAuth = .none
+        draftPreRequestScript = ""
+        draftPostResponseScript = ""
+        draftAssertions = []
         draftIsPersisted = false
     }
 
@@ -858,7 +950,10 @@ final class AppModel: ObservableObject {
             queryItems: queryItems,
             headers: headers,
             body: body,
-            auth: draftAuth
+            auth: draftAuth,
+            preRequestScript: draftPreRequestScript,
+            postResponseScript: draftPostResponseScript,
+            assertions: draftAssertions
         )
     }
 
@@ -879,6 +974,9 @@ final class AppModel: ObservableObject {
         draftQueryItems = request.queryItems
         draftHeaders = request.headers
         draftAuth = request.auth
+        draftPreRequestScript = request.preRequestScript
+        draftPostResponseScript = request.postResponseScript
+        draftAssertions = request.assertions
         resetDraftBodyBuffers()
         draftBodyKind = BodyEditorSupport.kind(for: request.body)
         switch request.body {
@@ -899,6 +997,7 @@ final class AppModel: ObservableObject {
         draftIsPersisted = true
         response = nil
         responseError = nil
+        executionResult = nil
     }
 
     private func findRequest(id: UUID) -> APIRequest? {
@@ -1564,10 +1663,12 @@ final class AppModel: ObservableObject {
     /// 当前草稿 + 当前环境下没解析出来的占位符（实时；nil 表示全都能解析）。
     /// 只扫占位符字符串，不编码请求体、不读文件，放在请求区给一条不打扰的提示。
     /// 带凭证仓库：`{{cred:id}}` 与 `draftAuth` 引用的凭证在不在也会提示（凭证缺失 →「未解析凭证：id」）。
+    /// 运行时上下文变量（`contextVariables`）覆盖同名环境变量（与发送时的优先级一致：context > 环境）。
     var draftVariableHint: String? {
         RequestPreparer.diagnose(
             draftRequest(),
             environment: selectedEnvironment,
+            overrides: contextVariables,
             credentials: credentialLookup
         ).hint
     }
@@ -1699,9 +1800,17 @@ final class AppModel: ObservableObject {
     }
 
     private func persistSelectedEnvironment() {
+        persistLocalState()
+    }
+
+    /// 把 `.trequest/state.json` 里的本地状态整份写盘：选中环境 + 运行时上下文变量（两者互不覆盖）。
+    private func persistLocalState() {
         guard !isApplyingProjectState, let store else { return }
         do {
-            try store.saveLocalState(ProjectLocalState(selectedEnvironmentID: selectedEnvironmentID))
+            try store.saveLocalState(ProjectLocalState(
+                selectedEnvironmentID: selectedEnvironmentID,
+                contextVariables: contextVariables
+            ))
         } catch {
             message = "记住环境选择失败：\(describe(error))"
         }

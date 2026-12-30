@@ -1,12 +1,14 @@
 import SwiftUI
 import TRequestCore
 
-/// 请求编辑区的分段：参数 / 请求头 / 请求体 / 认证。
+/// 请求编辑区的分段：参数 / 请求头 / 请求体 / 认证 / 脚本 / 断言。
 enum RequestTab: String, CaseIterable, Identifiable {
     case params = "参数"
     case headers = "请求头"
     case body = "请求体"
     case auth = "认证"
+    case scripts = "脚本"
+    case assertions = "断言"
 
     var id: String { rawValue }
 }
@@ -39,6 +41,9 @@ struct RequestEditorView: View {
         .onChange(of: model.draftMultipartParts) { _, _ in model.scheduleAutosave() }
         .onChange(of: model.draftBinaryBase64) { _, _ in model.scheduleAutosave() }
         .onChange(of: model.draftAuth) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftPreRequestScript) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftPostResponseScript) { _, _ in model.scheduleAutosave() }
+        .onChange(of: model.draftAssertions) { _, _ in model.scheduleAutosave() }
     }
 
     // MARK: - 名称
@@ -79,7 +84,7 @@ struct RequestEditorView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 380)
+            .frame(width: 520)
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -98,6 +103,15 @@ struct RequestEditorView: View {
             return "请求体"
         case .auth:
             return "认证"
+        case .scripts:
+            let count = ScriptEditorSupport.nonEmptyScriptCount(
+                pre: model.draftPreRequestScript,
+                post: model.draftPostResponseScript
+            )
+            return count > 0 ? "脚本 \(count)" : "脚本"
+        case .assertions:
+            let count = model.draftAssertions.count
+            return count > 0 ? "断言 \(count)" : "断言"
         }
     }
 
@@ -146,6 +160,10 @@ struct RequestEditorView: View {
             bodyEditor
         case .auth:
             authEditor
+        case .scripts:
+            ScriptEditorTab()
+        case .assertions:
+            AssertionEditorTab()
         }
     }
 

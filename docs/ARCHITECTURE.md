@@ -111,13 +111,35 @@ my-project/
 
 **App 侧**：`AppModel.saveCredential` 写 vault 后把元数据 upsert 进项目 `refs.json`；`deleteCredential` 删 vault 密文 + 移除 refs.json 引用（引用它的请求保留悬空 id，认证 tab 显示「凭证已删除」可改选）；发送（`startSend`）与草稿提示（`draftVariableHint`）都把 vault 当 `CredentialProviding` 传入。入口：菜单「环境 → 凭证管理…」⇧⌘K（独立窗口 `CredentialManagerView`，`CredentialManagerWindow`）+ 认证 tab「使用凭证」下拉 /「新建凭证…」/「管理凭证…」。
 
-**沙箱脚本**（M3）拿不到明文凭证：只能通过宿主的 `credential.get(id)` 拿到宿主注入过的请求头，且只能对当前请求使用。
+**沙箱脚本**（M3）：只能通过宿主注入的 `credential(id)` 回调拿到本机凭证仓库里该 id 的 `secretValue`（与 `{{cred:id}}` 同值；只在脚本运行期间按需读，不落盘、不进历史）；脚本日志只在界面「测试」tab 显示，同样不进历史。
 
-## 3. 脚本沙箱
+## 3. 脚本沙箱（M3 已落地：沙箱 + 断言引擎 + 发送流程接线 + 编辑 UI）
 
-- `JavaScriptCore` 的 `JSContext`，只注入白名单桥接对象：`request`（method/url/headers/body 读写）、`env`（环境变量读写）、`context`（跨请求上下文）、`cred`（只给 ID 引用）、`assert.*`。
-- 不暴露文件系统、`fetch`、`NSFileManager`、进程 API；每次运行新建 context，设置执行超时（JSC `terminateExecution`），单脚本限内存/步数。
-- 前置脚本：改参数 / 头；后置脚本：`context.set` + `assert.*`。
+- `JavaScriptCore` 的 `JSContext`，只注入白名单桥接对象：`request`（method/url/headers/query/body 读写，仅前置）、`response`（status/headers/body 前缀/durationMs，仅后置）、`env`（环境变量读写）、`context`（跨请求上下文）、`credential(id)`（宿主注入回调）、`assert.*`、`console.*`。
+- 不暴露文件系统、`fetch`、`NSFileManager`、进程 API；每次运行新建 `JSVirtualMachine` + `JSContext`（用完即弃、跨执行不共享状态），执行超时走系统 `JSContextGroupSetExecutionTimeLimit`（`dlsym` 私有符号，默认 2000 ms；符号缺失时退化为不设超时，`ScriptEngine.supportsExecutionTimeout` 暴露）；日志条数 / 单条长度 / 响应体读取字节都有上限（`ScriptLimits`）。
+- 纯 Core 组件：`ScriptEngine`（运行前置 / 后置，`ScriptRequest` ↔ `APIRequest` 往返）、`AssertionModels`（`AssertionRule` / `AssertionOutcome` / `AssertionKind`）、`AssertionEngine`（`AssertionEvaluator` + `AssertionRunner`）、`JSONPath`、`RequestExecution`（发送流程编排，见下）。
+
+**请求模型**（`APIRequest`，随 `collections/<id>.json` 进 Git）：`preRequestScript: String` / `postResponseScript: String`（空串默认）、`assertions: [AssertionRule]`（空数组默认）。解码容忍缺字段 / 类型不对 / 未知字段，`assertions` 逐条容错（坏条目跳过、未知 type 保留 `.unknown`）；为空时不写进 JSON，旧项目文件不变；`schemaVersion` 不变。
+
+**执行编排**（`RequestExecution`，`TRequestCore/Scripting/RequestExecution.swift`）：
+1. `prepare(_:environment:context:credentials:scriptCredentialProvider:limits:bodyStorageDirectory:)`（同步，不发网络）：非空 `preRequestScript` → `ScriptEngine.runPreRequest`（入参 `ScriptRequest(request)`；出参 `applying(to:)` 回写 method/url/headers/query/body）→ 合并变量表（**context > 环境变量**；前置脚本 `env.set` 只并入本次执行，不写回项目环境文件；`{{cred:}}` 仍只走凭证 provider）→ `RequestPreparer.prepare`。
+2. 发送：`HTTPClient.send(_ preparation:timeout:progress:)`（流式落盘 / 上传 / 取消 / 进度都沿用原路径）。
+3. `complete(_:response:limits:)`：需要时（有后置脚本或启用中的声明式规则）构造**一份** `ScriptResponseSnapshot`（`ResponseBody.readPrefix` 只读前 `limits.responseBodyByteLimit` 字节，默认 64 KB）→ 声明式断言（`AssertionRunner`，规则顺序，停用的跳过）→ 后置脚本（`ScriptEngine.runPostResponse`，同一份快照）。合并顺序：前置 assert（通常无）→ 声明式 → 后置脚本 assert。没有后置脚本也没有启用的断言时**连响应体前缀都不读**（无脚本 / 断言时行为与 M1 发送完全一致）。
+4. 一站式 `run(...)` = prepare →（前置中止则 `abortedResult`）→ `client.send` → complete。
+
+**错误策略**：
+- 前置脚本出错（语法 / 运行期 / 超时）→ **中止发送**，不抛错：结果 `aborted == true`、`response == nil`、`preRequestError` 带中文原因 / 行号 / 原始错误；出错前的日志、context 变更、断言保留（App 记一条失败历史，不发请求）。
+- 请求准备失败（URL 非法 / 请求体编码失败）→ `prepare` 抛错（与 `RequestPreparer.prepare` 一致）。
+- 后置脚本出错 → 响应照常返回，`postResponseError` 记录，出错前收集的日志 / 断言 / context 保留。
+- 网络错误 / 取消 → `HTTPClient.send` 抛错（`run` 原样抛出）；防并发 / 状态处理由 App 负责。
+
+**上下文变量（链式传递）**：`ExecutionResult.context` 是应用完所有 `context.set / unset` 后的上下文（`contextMutations` 是有序回放记录）；App 把它写进项目 `.trequest/state.json` 的 `ProjectLocalState.contextVariables`（与 `selectedEnvironmentID` 同一个本地状态文件，**不进 Git**，重启恢复），并提供「清空变量上下文」菜单 / 脚本 tab 按钮。`{{变量}}` 解析时 context 覆盖同名环境变量，所以上一请求后置脚本 `context.set("token", …)` 的值下一个请求的 `{{token}}` 与前置脚本 `context.get("token")` 都能用。前置脚本执行完就先落 context（后续发送失败 / 取消也保留）；后置脚本执行完再落最终 context。
+
+**App 接线**（`TRequestApp`）：
+- `AppModel`：草稿 `draftPreRequestScript` / `draftPostResponseScript` / `draftAssertions`（0.6s 自动保存进集合）→ `startSend` 走 `RequestExecution.prepare`（同步；前置中止 / 准备失败按失败记历史）→ `HTTPClient.send`（进度回调不变）→ 后台 `Task.detached` 跑 `complete`（读前缀 + JS 不卡主线程）→ 发布 `executionResult`（断言 / 脚本错误 / 日志 / 上下文）。`executionResult` 在开始新发送、切换请求、换项目时清空；前置中止保留（展示脚本错误）；取消 / 网络失败清空。`draftVariableHint` 也把 `contextVariables` 当 overrides；脚本 `credential(id)` 走 `scriptCredentialProvider`（按 id 取 vault `secretValue`，仅运行时，不落盘 / 不进历史）。历史条目仍只记请求快照 + 响应摘要（**不记**断言摘要 / 脚本日志）。
+- `RequestEditorView`：新增「脚本」「断言」分段（标题带计数）；`ScriptEditorViews.swift`（脚本 tab：前置 / 后置分段 + `CodeEditor` + 上下文摘要 / 清除按钮；断言 tab：规则行编辑器）+ `ScriptEditorSupport.swift`（默认规则 / 切类型参数清理 / 日志与摘要格式化纯逻辑）。
+- `ResponsePanelView`：新增「测试」分段（断言结果 ✓/✗ + 名称 + 消息 + 实际 / 期望、脚本错误框、脚本日志、前置中止提示、空状态）；标题带失败计数 / ⚠ / ✓，状态行旁「断言 n/m 通过」/「脚本出错」小字；`TRequestApp.swift` 环境菜单加「清空变量上下文」。
+- 内存约定（见 `docs/MEMORY.md` §6.4）：响应体只给脚本 / 断言读前缀（默认 64 KB，后置与声明式共用一次读取）；日志有上限，界面再限 100 条 / 20,000 字符显示；`executionResult` 只活到下一次发送 / 切请求，不常驻历史。
 
 ## 4. HTTP 层
 
@@ -143,7 +165,7 @@ my-project/
 - **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。（环境切换 / 变量解析 / 环境编辑器 / 未定义变量提示已落地，实现见 §9；cURL 导入 + 复制为 cURL 已落地：`TRequestCore/Curl/` 的 `CurlParser` / `CurlGenerator`，App 侧「文件 → 导入 cURL…」窗口 `CurlImportView.swift` + 侧栏右键 / 编辑区按钮 / 菜单「编辑 → 复制为 cURL」，见 CHANGELOG；集合/全局变量、secret 变量、自动补全仍待做。请求历史已落地：`TRequestCore/History/` 的 `RequestHistoryEntry` / `RequestHistoryStore` + 独立窗口 `HistoryView.swift`（显示 → 显示历史…），实现见 §10。）
 - **M2 凭证仓库**（第一版已落地，实现见 §2）：Keychain 主密钥 + AES-256-GCM 加密 vault、Basic/API Key/Bearer、凭证引用解析、认证注入、凭证管理窗口。OAuth2 PKCE 与自定义 HTTP 凭证提供者仍待做（M6 规划）。
 - **M2.5 GraphQL**：GraphQL 请求编辑（query/mutation + variables + operationName，复用 HTTP 层）、响应 `data` / `errors` 分区展示、schema 内省与补全（可后置）。订阅（subscription）依赖 WebSocket，随后期里程碑。
-- **M3 脚本 + 断言**：JSC 沙箱、前置/后置、断言套件、上下文链式传递。
+- **M3 脚本 + 断言**（已落地，实现见 §3）：JSC 沙箱（`ScriptEngine`）、前置 / 后置脚本、声明式断言 + 脚本 `assert.*`、上下文链式传递（`.trequest/state.json`）；发送流程接入 `RequestExecution`，请求编辑区「脚本」「断言」tab，响应区「测试」tab。批量断言套件 / Runner 仍属 M5。
 - **M4 OpenAPI + 迁移导入**：3.0/3.1 导入（tags 分组、容错警告）、导出子集；Postman / Insomnia 导入（迁移入口，免费）。
 - **M5 批量运行 + 报告**：并发执行器、统计、表格报告（阈值配色）；Runner 数据驱动（CSV/JSON 数据集）+ JUnit 报告导出（增值功能，商业边界见 PRD 第四节）。
 - **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、发版管线与 appcast 更新器（签名 / 不公证说明见 `docs/RELEASE.md`；打包 / appcast / 发布脚本与 AppUpdater 更新器接入已完成：URL 依赖 `AppUpdater 0.1.0`、菜单「检查更新…」、启动自动检查、设置开关）；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
@@ -159,7 +181,7 @@ my-project/
 
 **变量作用域与优先级**（就近覆盖，`RequestPreparer.prepare` 合并成一张变量表）：
 
-1. `overrides`（最高，`prepare(..., overrides:)` 传入；这是给请求级 / 脚本级覆盖留的扩展点，目前请求模型里还没有独立变量表）；
+1. `overrides`（最高，`prepare(..., overrides:)` 传入；这是给请求级 / 脚本级覆盖留的扩展点，目前请求模型里还没有独立变量表）；执行编排（§3）把运行时上下文 `contextVariables` 从这里传进来，所以**脚本上下文 > 环境变量**；
 2. 环境变量（`APIEnvironment.variableContext`：启用且 key 非空的条目；同名 key 后写的覆盖先写的）；
 3. 以后要加的集合 / 项目 / 全局级变量：在 `RequestPreparer.mergedContext` 里往 `context` 合并即可（优先级排在 overrides 之下、环境变量之上或之下按届时的 PRD 定），`VariableResolver` 和调用方都不用改。
 

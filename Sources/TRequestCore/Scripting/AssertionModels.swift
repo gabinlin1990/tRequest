@@ -115,7 +115,7 @@ public struct AssertionOutcome: Equatable, Sendable, Codable {
 /// 声明式断言规则（可 Codable 写进项目 JSON）。
 ///
 /// 容忍解码：缺字段 / 未知字段 / 未知 `type` 都不崩（未知类型保留成 `.unknown`，执行时产出失败结果提醒用户）。
-public struct AssertionRule: Codable, Equatable, Identifiable, Sendable {
+public struct AssertionRule: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var type: AssertionKind
     /// 自定义展示名；nil 时用类型名。

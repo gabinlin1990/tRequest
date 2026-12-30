@@ -31,6 +31,46 @@
 
 请求里的 `{{变量名}}` 用当前环境的启用变量替换（URL / 参数 / 请求头 / 请求体）。环境在菜单「**环境 → 管理环境…**」里编辑，存项目的 `environments/<id>.json`（随 Git 走）；当前选哪个环境按项目记在 `.trequest/state.json`（不进 Git）。没定义的变量会在请求区顶部用一行小字提示、发送时原样保留；`{{cred:id}}` 由凭证仓库解析（见下）。
 
+## 脚本与断言（M3）
+
+请求编辑区新增「**脚本**」「**断言**」两个分段：脚本里写 JavaScript（前置 / 后置各一份），断言是声明式规则。两者和请求一起存进 `collections/<id>.json`（随 Git 走）；编辑和请求体一样 0.6 秒自动保存。发送时流程是：**前置脚本 → 解析 `{{变量}}` → 发请求 → 声明式断言 → 后置脚本**，结果显示在响应区的「**测试**」tab（断言 ✓/✗、实际 / 期望、脚本错误、脚本日志），状态行旁也会显示「断言 2/3 通过」或「脚本出错」。
+
+**脚本可用 API**（每次执行新建隔离沙箱，没有文件 / 网络 / 进程；默认单脚本 2 秒超时）：
+
+| 对象 | 可用接口 | 在哪用 |
+|---|---|---|
+| `request` | `method` / `url` / `headers` / `query` / `body` / `bodyEditable` 读写；`getHeader` / `setHeader` / `removeHeader` / `hasHeader`、`getQuery` / `setQuery` / `removeQuery` / `hasQuery` | 前置脚本 |
+| `response` | `status` / `headers` / `getHeader(name)` / `body`（只读前 64 KB 前缀）/ `bodyTruncated` / `bodyByteCount` / `durationMs` | 后置脚本 |
+| `env` | `get` / `set` / `unset` / `has` / `all` / `keys`（环境变量；`set` 只在本次请求生效，不写回环境文件） | 两者 |
+| `context` | `get` / `set` / `unset` / `has` / `all` / `keys`（运行时上下文变量，`set` 的值会保留给下一个请求） | 两者 |
+| `assert` | `status(code?)` / `isOk()` / `jsonPath(path, expected?)` / `responseTime(maxMs)` / `header(name, expected?)` / `bodyContains(text)` / `fail(msg)` | 后置脚本 |
+| `console` | `log` / `info` / `warn` / `error`（进「测试」tab 的脚本日志） | 两者 |
+| `credential` | `credential(id)` 按凭证 ID 取本机凭证仓库里的值（与 `{{cred:id}}` 同值） | 两者 |
+
+- **变量优先级**：`{{变量}}` 解析时 **运行时上下文（context）> 环境变量**；`{{cred:<id>}}` 仍只走凭证仓库。
+- **前置脚本出错**（语法 / 运行期 / 超时）→ **中止发送**，结果与「测试」tab 显示脚本错误与出错前的日志 / context；**后置脚本出错**不影响已拿到的响应，断言结果照样保留。
+- **上下文变量（链式传递）**：后置脚本 `context.set("token", ...)` 的值会写进项目 `.trequest/state.json`（不进 Git，重启恢复），下一个请求的 `{{token}}` 和前置脚本 `context.get("token")` 都能用；环境菜单「**清空变量上下文**」或脚本 tab 底部的「清除上下文变量」可一键清空。
+
+例子：
+
+```js
+// 前置脚本：按环境动态加请求头（env.set 的值本次请求里的 {{...}} 也能用）
+env.set("traceId", "req-" + Math.random().toString(36).slice(2));
+request.setHeader("X-Trace-Id", "{{traceId}}");
+request.setHeader("Authorization", "Bearer " + context.get("token"));
+```
+
+```js
+// 后置脚本：提取 token 存进上下文给下一个请求，并顺手断言
+var data = JSON.parse(response.body);
+context.set("token", data.token);
+assert.status(200);
+assert.jsonPath("$.data.user.id");
+assert.responseTime(2000);
+```
+
+声明式断言的「断言」tab 里点「+ 添加断言」：可选 状态码等于 / 状态码在范围内 / 状态码为 2xx / JSONPath 存在 / JSONPath 等于 / 响应头存在 / 响应头等于 / 响应耗时小于阈值(ms) / 响应体包含文本，按行填参数、勾选启用；发送后按顺序执行并与脚本里的 `assert.*` 合并显示（声明式在前、脚本在后）。
+
 ## 凭证仓库（M2 第一版）
 
 凭证真值只存在用户级加密仓库 `~/Library/Application Support/tRequest/vault/credentials.json`：Basic / Bearer / API Key 的 secret 用 AES-256-GCM 单独加密（nonce 每次随机，凭证 ID 作附加认证数据），主密钥 32 字节存系统钥匙串（service `io.github.gabinlin1990.trequest.vault`、account `master-key`）；项目 `credentials/refs.json` 只记 ID、名称、类型、注入位置这些元数据，**绝不含明文**，随 Git 走。

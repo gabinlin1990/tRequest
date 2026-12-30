@@ -15,7 +15,7 @@ enum ResponseBodyMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// 响应区：顶部状态行 + 分段 tab（响应体 / 响应头 / 耗时）。
+/// 响应区：顶部状态行 + 分段 tab（响应体 / 响应头 / 耗时 / 测试）。
 struct ResponsePanelView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage("editorFontSize") private var editorFontSize: Double = 12
@@ -28,6 +28,7 @@ struct ResponsePanelView: View {
         case body = "响应体"
         case headers = "响应头"
         case timing = "耗时"
+        case tests = "测试"
 
         var id: String { rawValue }
     }
@@ -65,6 +66,7 @@ struct ResponsePanelView: View {
                     )
                 metric("耗时", String(format: "%.0f ms", response.durationMs))
                 metric("大小", byteText(response.byteCount))
+                executionSummaryBadge
                 if let url = response.finalURL {
                     Text(url.absoluteString)
                         .font(.caption)
@@ -94,6 +96,8 @@ struct ResponsePanelView: View {
                 Text("还没有响应")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                // 前置脚本出错中止发送时没有响应，但结果里有脚本错误，状态行也给一个小提示。
+                executionSummaryBadge
             }
             Spacer(minLength: 0)
         }
@@ -111,18 +115,37 @@ struct ResponsePanelView: View {
         }
     }
 
+    /// 状态行旁的断言 / 脚本结果小字（醒目但克制：通过绿色、失败红色、脚本出错橙色；没有结果就不显示）。
+    @ViewBuilder
+    private var executionSummaryBadge: some View {
+        if let result = model.executionResult {
+            if let summary = result.assertionSummary {
+                Label(summary, systemImage: result.hasFailedAssertions ? "xmark.circle.fill" : "checkmark.circle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(result.hasFailedAssertions ? Color.red : Color.green)
+                    .help(result.hasFailedAssertions ? "有断言失败，切到「测试」看详情" : "全部断言通过")
+            }
+            if let error = result.scriptError {
+                Label("脚本出错", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.orange)
+                    .help(error.message)
+            }
+        }
+    }
+
     // MARK: - tab 条
 
     private var tabBar: some View {
         HStack(spacing: 10) {
             Picker("响应内容", selection: $tab) {
                 ForEach(ResponseTab.allCases) { item in
-                    Text(item.rawValue).tag(item)
+                    Text(tabTitle(item)).tag(item)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 260)
+            .frame(width: 360)
 
             Spacer()
 
@@ -137,11 +160,29 @@ struct ResponsePanelView: View {
         .padding(.vertical, 7)
     }
 
+    /// tab 标题：「测试」带上结果摘要（有失败 → 「测试 2✗」；有断言全通过 → 「测试 ✓」；脚本出错 → 「测试 ⚠」）。
+    private func tabTitle(_ item: ResponseTab) -> String {
+        guard item == .tests else { return item.rawValue }
+        guard let result = model.executionResult else { return item.rawValue }
+        if result.failedCount > 0 {
+            return "测试 \(result.failedCount)✗"
+        }
+        if result.scriptError != nil || result.aborted {
+            return "测试 ⚠"
+        }
+        if !result.assertions.isEmpty {
+            return "测试 ✓"
+        }
+        return item.rawValue
+    }
+
     // MARK: - 内容
 
     @ViewBuilder
     private var content: some View {
-        if let error = model.responseError {
+        if tab == .tests {
+            testsTab
+        } else if let error = model.responseError {
             VStack(alignment: .leading, spacing: 8) {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.callout)
@@ -159,6 +200,8 @@ struct ResponsePanelView: View {
                 headersTab(response)
             case .timing:
                 timingTab(response)
+            case .tests:
+                testsTab
             }
         } else if model.isSending {
             VStack(spacing: 8) {
@@ -181,6 +224,122 @@ struct ResponsePanelView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - 测试（断言结果 / 脚本错误 / 脚本日志）
+
+    private var testsTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let result = model.executionResult {
+                    executionContent(result)
+                } else if model.isSending {
+                    testsPlaceholder("发送完成后显示断言结果与脚本日志")
+                } else if let error = model.responseError {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("请求未完成，脚本与断言未执行", systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                } else if model.response != nil {
+                    testsPlaceholder("这次请求没有配置断言或脚本。可以在「断言」里添加规则，或在「脚本」里写 assert.*。")
+                } else {
+                    testsPlaceholder("还没有测试结果。发送请求后在这里看断言结果、脚本错误和日志。")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+        }
+    }
+
+    private func testsPlaceholder(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func executionContent(_ result: ExecutionResult) -> some View {
+        if result.aborted {
+            Label("前置脚本出错，请求未发送", systemImage: "xmark.octagon.fill")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.red)
+        }
+        if let error = result.preRequestError {
+            scriptErrorBox(title: "前置脚本错误", error: error)
+        }
+        if let error = result.postResponseError {
+            scriptErrorBox(title: "后置脚本错误", error: error)
+        }
+        if !result.assertions.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("断言")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if let summary = result.assertionSummary {
+                        Text(summary)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(result.hasFailedAssertions ? Color.red : Color.green)
+                    }
+                }
+                ForEach(Array(result.assertions.enumerated()), id: \.offset) { _, outcome in
+                    AssertionOutcomeRow(outcome: outcome)
+                }
+            }
+        } else if !result.aborted && result.scriptError == nil {
+            testsPlaceholder("没有执行任何断言")
+        }
+        if !result.scriptLogs.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("脚本日志")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(ScriptEditorSupport.formattedLogs(result.scriptLogs))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color(nsColor: .textBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                    )
+            }
+        }
+    }
+
+    private func scriptErrorBox(title: String, error: ScriptErrorInfo) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: "exclamationmark.triangle.fill")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.orange)
+            Text(error.message)
+                .font(.callout)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if let line = error.line {
+                Text("第 \(line) 行\(error.column.map { "第 \($0) 列" } ?? "") · \(error.kind.rawValue)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let detail = error.detail, detail != error.message {
+                Text(detail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                    .lineLimit(4)
+            }
         }
     }
 
@@ -607,4 +766,43 @@ struct HeaderRow: Identifiable {
     let id: String
     let name: String
     let value: String
+}
+
+/// 断言结果的一行：✓/✗ + 名称 + 消息 + 实际 / 期望。
+private struct AssertionOutcomeRow: View {
+    let outcome: AssertionOutcome
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: outcome.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundStyle(outcome.passed ? Color.green : Color.red)
+                .font(.callout)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(outcome.name)
+                    .font(.callout.weight(.medium))
+                    .textSelection(.enabled)
+                Text(outcome.message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if outcome.actual != nil || outcome.expected != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 14) {
+                        if let actual = outcome.actual {
+                            Text("实际：\(actual)")
+                                .lineLimit(2)
+                        }
+                        if let expected = outcome.expected {
+                            Text("期望：\(expected)")
+                                .lineLimit(2)
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
 }
