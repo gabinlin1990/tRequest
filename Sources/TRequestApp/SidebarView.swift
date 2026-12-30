@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
 import TRequestCore
 
@@ -8,6 +9,117 @@ struct RequestDragPayload: Codable, Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: .data)
+    }
+}
+
+/// 侧栏列表的命名坐标系（行框与旁路指针监听的坐标都以它为准）。
+enum SidebarCoordinateSpace {
+    static let name = "tRequest.sidebar.list"
+}
+
+/// 收集侧栏各行（请求 / 分组 / 集合标题）在列表坐标系里的位置，左右双击命中判断。
+struct SidebarItemFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [UUID: CGRect] { [:] }
+
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+/// 侧栏指针旁路监听：只观察鼠标按下，不消费事件、不参与命中测试。
+///
+/// 为什么不用 SwiftUI 手势：在 `List(selection:)` 的行上挂 `.onTapGesture` /
+/// `.simultaneousGesture` 会抢走整行的鼠标事件，导致原生单选 / ⌘多选 / Shift 连选全部失效。
+/// 这里只在窗口事件流旁听并返回原事件，原生 List 选择完全不受影响。
+struct SidebarPointerMonitor: NSViewRepresentable {
+    let onPointerDown: (CGPoint, Int, NSEvent.ModifierFlags) -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.onPointerDown = onPointerDown
+        return view
+    }
+
+    func updateNSView(_ nsView: MonitorView, context: Context) {
+        nsView.onPointerDown = onPointerDown
+    }
+
+    final class MonitorView: NSView {
+        var onPointerDown: ((CGPoint, Int, NSEvent.ModifierFlags) -> Void)?
+        private var monitor: Any?
+
+        override var isFlipped: Bool { true }
+
+        /// 不参与命中测试：背景监听层不能挡住列表本身的点击 / 拖拽 / 右键。
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let point = self.convert(event.locationInWindow, from: nil)
+                self.onPointerDown?(point, event.clickCount, event.modifierFlags)
+                return event
+            }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { removeMonitor() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        private func removeMonitor() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+    }
+}
+
+/// 旁路指针按下的处理结果（纯逻辑，单测在 `SidebarPointerTests`）。
+enum SidebarPointerAction: Equatable {
+    /// 不改动（例如请求行单击：交给原生 List 选择）。
+    case none
+    /// 进入行内改名（请求行 / 标题双击）。
+    case rename(UUID)
+    /// 切换集合 / 分组折叠（标题单击）。
+    case toggleCollapse(UUID)
+}
+
+/// 侧栏行框命中与指针动作判定（纯逻辑，单测在 `SidebarPointerTests`）。
+enum SidebarPointerResolver {
+    /// 坐标落在哪个行框里；没有任何行框包含它返回 nil。
+    static func hitTest(point: CGPoint, frames: [UUID: CGRect]) -> UUID? {
+        frames
+            .filter { $0.value.contains(point) }
+            .min { $0.value.minY < $1.value.minY }?
+            .key
+    }
+
+    static func action(
+        point: CGPoint,
+        clickCount: Int,
+        modifiers: NSEvent.ModifierFlags,
+        frames: [UUID: CGRect],
+        isRequest: (UUID) -> Bool,
+        isSearching: Bool
+    ) -> SidebarPointerAction {
+        guard let id = hitTest(point: point, frames: frames) else { return .none }
+        if isRequest(id) {
+            // 请求行：单击一律交给 List 原生选择（单选 / ⌘ / Shift / 方向键）；只有双击改名
+            return clickCount == 2 ? .rename(id) : .none
+        }
+        if clickCount >= 2 { return .rename(id) }
+        guard clickCount == 1,
+              !modifiers.contains(.command),
+              !modifiers.contains(.shift),
+              !isSearching else { return .none }
+        return .toggleCollapse(id)
     }
 }
 
@@ -22,6 +134,10 @@ struct SidebarView: View {
     @State private var renameDraft = ""
     /// 拖拽悬停的目标（请求行 / 分组头 / 集合头）id，用来画落点高亮。
     @State private var dropTargetID: UUID?
+    /// 各行（请求 / 分组 / 集合标题）在列表坐标系里的位置（双击命中 / 标题单击折叠用）。
+    @State private var itemFrames: [UUID: CGRect] = [:]
+    /// 集合 / 分组标题的单击折叠任务：等过双击间隔再切，双击时取消去改名。
+    @State private var headerClickTask: Task<Void, Never>?
 
     var body: some View {
         List(selection: $model.selectedRequestIDs) {
@@ -34,7 +150,21 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .coordinateSpace(name: SidebarCoordinateSpace.name)
+        .onPreferenceChange(SidebarItemFramePreferenceKey.self) { frames in
+            itemFrames = frames
+        }
+        .background(
+            SidebarPointerMonitor { point, clickCount, modifiers in
+                handleSidebarPointer(at: point, clickCount: clickCount, modifiers: modifiers)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        )
         .searchable(text: $searchText, placement: .sidebar, prompt: "搜索请求")
+        .onDisappear {
+            headerClickTask?.cancel()
+            headerClickTask = nil
+        }
         .onKeyPress(.return) {
             // 选中一行后按 Return 进入行内改名（只在单选、且没在改名时）
             guard model.editingSidebarID == nil,
@@ -148,15 +278,12 @@ struct SidebarView: View {
         )
         .tag(request.id)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            guard model.editingSidebarID != request.id else { return }
-            beginRename(id: request.id, currentName: request.name)
-        }
         .contextMenu { rowMenu(for: request) }
 
         if isEditing {
             // 改名时不挂 draggable / dropDestination，免得和文本框里拖选文字打架
             row
+                .background(frameReader(request.id))
         } else {
             row
                 .draggable(dragPayload(for: request))
@@ -166,7 +293,19 @@ struct SidebarView: View {
                     updateDropTarget(request.id, targeted: targeted)
                 }
                 .background(dropHighlight(request.id))
+                .background(frameReader(request.id))
         }
+    }
+
+    /// 把一行（或标题）在列表坐标系里的位置记录到 preference（不参与命中测试）。
+    private func frameReader(_ id: UUID) -> some View {
+        GeometryReader { proxy in
+            Color.clear.preference(
+                key: SidebarItemFramePreferenceKey.self,
+                value: [id: proxy.frame(in: .named(SidebarCoordinateSpace.name))]
+            )
+        }
+        .allowsHitTesting(false)
     }
 
     // MARK: - 集合 / 分组标题
@@ -186,10 +325,6 @@ struct SidebarView: View {
                 Text(section.title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        beginRename(id: section.id, currentName: section.title)
-                    }
                 Spacer(minLength: 4)
                 Text("\(section.requests.count)")
                     .font(.caption)
@@ -215,6 +350,7 @@ struct SidebarView: View {
             updateDropTarget(section.id, targeted: targeted)
         }
         .background(dropHighlight(section.id))
+        .background(frameReader(section.id))
     }
 
     private func groupHeader(_ group: SidebarGroup, collectionID: UUID) -> some View {
@@ -235,10 +371,6 @@ struct SidebarView: View {
                 Text(group.name)
                     .font(.subheadline)
                     .lineLimit(1)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        beginRename(id: group.id, currentName: group.name)
-                    }
                 Spacer(minLength: 4)
             }
         }
@@ -253,6 +385,48 @@ struct SidebarView: View {
             updateDropTarget(group.id, targeted: targeted)
         }
         .background(dropHighlight(group.id))
+        .background(frameReader(group.id))
+    }
+
+    // MARK: - 旁路指针：双击改名 / 标题单击折叠
+
+    /// 旁路监听收到的鼠标按下（坐标在侧栏列表坐标系里）。
+    private func handleSidebarPointer(at point: CGPoint, clickCount: Int, modifiers: NSEvent.ModifierFlags) {
+        guard model.editingSidebarID == nil else { return }
+        let action = SidebarPointerResolver.action(
+            point: point,
+            clickCount: clickCount,
+            modifiers: modifiers,
+            frames: itemFrames,
+            isRequest: { model.sidebarItemIsRequest(id: $0) },
+            isSearching: isSearching
+        )
+        switch action {
+        case .none:
+            break
+        case .rename(let id):
+            guard let name = model.sidebarItemName(for: id) else { return }
+            headerClickTask?.cancel()
+            headerClickTask = nil
+            beginRename(id: id, currentName: name)
+        case .toggleCollapse(let id):
+            scheduleHeaderCollapseToggle(id: id)
+        }
+    }
+
+    /// 标题单击折叠：等 0.25 秒确认不是双击；如果点击本身已经被原生折叠箭头处理过
+    /// （`collapsedCollectionIDs` 已经变了），就不再重复切换。
+    private func scheduleHeaderCollapseToggle(id: UUID) {
+        headerClickTask?.cancel()
+        let wasCollapsed = model.collapsedCollectionIDs.contains(id)
+        let model = self.model
+        headerClickTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            if model.collapsedCollectionIDs.contains(id) == wasCollapsed {
+                model.toggleSidebarCollapsed(id: id)
+            }
+        }
     }
 
     // MARK: - 行内改名

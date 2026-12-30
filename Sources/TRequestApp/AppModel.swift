@@ -1116,6 +1116,20 @@ final class AppModel: ObservableObject {
         return currentGroupName(for: id)
     }
 
+    /// 侧栏里的 id 是不是一条请求（false = 集合或分组标题）。
+    func sidebarItemIsRequest(id: UUID) -> Bool {
+        request(withID: id) != nil
+    }
+
+    /// 切换侧栏集合 / 分组的折叠状态（标题单击折叠用）。
+    func toggleSidebarCollapsed(id: UUID) {
+        if collapsedCollectionIDs.contains(id) {
+            collapsedCollectionIDs.remove(id)
+        } else {
+            collapsedCollectionIDs.insert(id)
+        }
+    }
+
     /// 集合 / 分组的当前名字（找不到返回 nil）。
     func currentGroupName(for id: UUID) -> String? {
         for collection in collections {
