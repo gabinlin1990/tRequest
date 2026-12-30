@@ -29,6 +29,8 @@
 **测试**（+43 项：`Tests/TRequestAppTests/WebSocketSupportTests.swift` 16 + `WebSocketAppModelTests.swift` 27 + `WebSocketTestSupport.swift`（`FakeWebSocketSession` / `WebSocketConnectRecord`））
 - 纯逻辑 16 项：缓冲按序追加 + 递增 id / 条数上限丢最旧并计丢弃 / 文本字节预算裁剪 / 二进制不占文本预算 / 清空复位 / 文本预览（空白压缩、截断、空 / 纯空白占位）/ 二进制摘要（十六进制 + `…` + 大小）/ hex 前缀上限 / 文本详情截断 / 二进制详情说明 / 行预览分发 / 字节格式 / 耗时与时间戳格式 / 关闭码与状态说明 / 计数与 Ping 文案 / 相位标题与 `durationMs`。
 - AppModel 27 项：编辑器模式 resolve + 四选显示名 / 切模式草稿保留 / WS 模式保存与重开恢复 / `dispatchSend` 走 `startWebSocket`（GET、无 body、传 jar、超时） / 握手带 query + 头 + 前置脚本结果 / 连接 → 在线（状态码、子协议）→ 文本 + 二进制按序追加 / 条数上限裁剪 + 丢弃计数 / 文本字节预算裁剪 / 发送文本追加 sent + 调 session / 超 256 KB 内联错误不追加且连接不断 + 恰好 256 KB 可发 / 非 open 发送被拒 / 空串被拒 / Ping 延迟 / Ping 失败内联 / 服务端 close → 已断开 + 保留消息 + 记历史 / 失败 → errorMessage + 记失败历史 / 断开走 close 帧 + 记历史 / 停止取消且不记历史 + 迟到事件无效 / 连接中停止 / `cancel()` 路由到停止 / 清空消息重置时间线与计数 / 切走取消旧连接并清状态 + 切回可重连 / HTTP 新发送清 WS 状态 / 连接中再 send 被忽略 / 连接中切 HTTP 也被忽略 / `ftp://` 准备失败（不建会话、记失败历史）/ 前置脚本中止不建连接且保留 executionResult。
+- 既有测试改动 1 处：`GraphQLAppModelTests.testEditorModeResolveAndFieldsAreMutuallyExclusive` 的四选显示名断言补 `"WebSocket"`。
+- **验证**：分支 `feat/websocket-ui` `bash scripts/test.sh` **1631/1631** 绿（Core 1299 + App 332）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-wsui-dd build` **BUILD SUCCEEDED**（0 warning）。合最新 `main`（含 Git 面板 + CLI runner，CHANGELOG 冲突取并集：本节在前）后 `bash scripts/test.sh` **1717/1717** 绿（Core 1347 + App 370）。**未启动任何 GUI、未实机操作界面**：打字 / 点击 / 自动滚动 / 复制按钮 / 键盘 Enter / 图标与布局都只经编译推断，AppModel 状态机用 `FakeWebSocketSession` 覆盖，未用真实 `WebSocketClient` 走 AppModel 全链路（Core 集成测试已有真实本地 WS 服务器覆盖）。
 
 ### 新增（0.3 工程化：CLI 批量运行器 `tRequest run` —— 无界面跑集合 / 数据源 / 报告导出 / 退出码，`feat/cli-runner`）
 

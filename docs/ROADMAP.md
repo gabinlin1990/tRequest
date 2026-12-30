@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `2a1209f`（CLI 批量运行器合入后）· 单测：`scripts/test.sh` 1674 项全绿（Core 1347 + App 327）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（WebSocket App 接线 `feat/websocket-ui` 合入后）· 单测：`scripts/test.sh` 1717 项全绿（Core 1347 + App 370）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -77,7 +77,7 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 44,000 行（`Sources/` 137 个 Swift 文件），1674 个 XCTest（Core 1347 + App 327）。
+代码约 45,700 行（`Sources/` 140 个 Swift 文件），1717 个 XCTest（Core 1347 + App 370）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
