@@ -89,16 +89,30 @@ public enum HTTPHeaderValidation {
 
 /// 发送请求时的 URL 协议白名单（安全审计 L2）。
 ///
-/// 目前只允许 `http` / `https`：`file://`（本地文件读进响应体）、`ftp://`、`gopher://`、`data:` 等一律不发送。
-/// 以后加 WebSocket 时把 `ws` / `wss` 加进 `allowedSchemes` 即可（`RequestPreparer` 准备阶段、
-/// `HTTPClient.send` 发送前、重定向代理都走这一处）。
+/// 普通模式只允许 `http` / `https`：`file://`（本地文件读进响应体）、`ftp://`、`gopher://`、`data:` 等一律不发送。
+/// WebSocket 模式（`RequestMode.websocket`）额外允许 `ws` / `wss`（`http` / `https` 照样接受，由
+/// `WebSocketClient` 映射成 `ws` / `wss` 再握手）。`HTTPClient.send` / 重定向代理用的仍是 `isAllowed` /
+/// `isAllowedScheme(_:)` 的 http(s) 白名单——WebSocket 的 `ws://` URL 不会被 HTTP 层发出去。
 public enum HTTPURLPolicy {
     /// 允许的 URL 协议（全小写）。
     public static let allowedSchemes: Set<String> = ["http", "https"]
+    /// WebSocket 握手额外允许的协议（只在 `RequestMode.websocket` 下放行）。
+    public static let webSocketSchemes: Set<String> = ["ws", "wss"]
+
+    /// 某个请求模式允许的协议：`.websocket` = `http` / `https` / `ws` / `wss`；其它模式 = `http` / `https`。
+    public static func allowedSchemes(for mode: RequestMode) -> Set<String> {
+        mode == .websocket ? allowedSchemes.union(webSocketSchemes) : allowedSchemes
+    }
 
     public static func isAllowedScheme(_ scheme: String?) -> Bool {
         guard let scheme else { return false }
         return allowedSchemes.contains(scheme.lowercased())
+    }
+
+    /// 按请求模式判断协议：只有 `.websocket` 模式接受 `ws` / `wss`。
+    public static func isAllowedScheme(_ scheme: String?, mode: RequestMode) -> Bool {
+        guard let scheme else { return false }
+        return allowedSchemes(for: mode).contains(scheme.lowercased())
     }
 
     public static func isAllowed(_ url: URL?) -> Bool {

@@ -9,7 +9,7 @@ import Foundation
 ///   → `HTTPClient.send`（响应流式落盘）→ `RequestExecution.complete`（声明式断言 + 后置脚本）。
 /// - **结果不存响应体**：`RunnerItemResult` 只留状态码 / 字节数 / 耗时 / 断言摘要 / 错误摘要；
 ///   `HTTPResponse` / `ExecutionResult` 在项结束时就释放，落盘的响应临时文件随之删除。
-/// - **跳过 SSE**：`requestMode == .sse` 的请求不发（SSE 是要一直读的流，不适合批量项），
+/// - **跳过 SSE / WebSocket**：`requestMode == .sse` / `.websocket` 的请求不发（都是长连接 / 流，不适合批量项），
 ///   记为 `skipped`（`skipReason` 固定文案），不占网络。
 /// - **context 隔离**：每项拿一份独立的变量快照（`initialContext` → `configuration.overrides`
 ///   → 数据行覆盖，后者优先），互不共享；某项脚本写 `context` 的变更只记在该项的
@@ -30,6 +30,8 @@ import Foundation
 public enum Runner {
     /// SSE 请求在批量运行器里的跳过说明。
     public static let sseSkipReason = "SSE 请求暂不支持批量运行"
+    /// WebSocket 请求在批量运行器里的跳过说明（长连接不是一次请求-响应，与 SSE 一样跳过）。
+    public static let webSocketSkipReason = "WebSocket 请求暂不支持批量运行"
     /// `stopOnFirstFailure` 后没开始的项的跳过说明。
     public static let stoppedByFailureSkipReason = "前一项失败，已按 stopOnFirstFailure 跳过"
     /// 取消时在途 / 未开始项的说明。
@@ -192,12 +194,12 @@ public enum Runner {
                 let request = requestCount > 0 ? requestList[index % requestCount] : nil
                 guard let request else { return }
                 let result: RunnerItemResult
-                if request.request.requestMode == .sse {
+                if request.request.requestMode == .sse || request.request.requestMode == .websocket {
                     result = RunnerFailureFactory.skipped(
                         index: index,
                         iterationIndex: iterationIndex,
                         request: request,
-                        reason: sseSkipReason
+                        reason: request.request.requestMode == .websocket ? webSocketSkipReason : sseSkipReason
                     )
                 } else {
                     result = await executeItem(

@@ -183,7 +183,17 @@ my-project/
 - 开关：`cookieJarEnabled`（UserDefaults 键 `cookieJarEnabled`，默认 **true**）；`cookieJarForSending()` 开着给项目 jar、关掉给 nil（回到旧行为：`URLSession` ephemeral 会话内 cookie）。`startSend`（`HTTPClient.send(..., cookieJar:)`）、`startSSE`（`SSEClient.stream(..., cookieJar:)`）、`startRunner`（`Runner.execute(..., cookieJar:)`，**一次批量运行共用同一个 jar**）、历史重放（走 `dispatchSend`）都按此传；请求手写 `Cookie` 头仍优先。`clearCookies()` 清内存 + 写空文件 + 刷新计数。
 - 响应查看：`ResponsePanelView` 响应头 tab 在 `response.setCookieHeaders` 非空时顶部显示 `ResponseCookieSection`（`CookieViews.swift`，可折叠）：行由 `ResponseCookieSupport.rows(setCookieHeaders:requestURL:now:)`（`CookieSupport.swift`，用 `response.finalURL` 调 `SetCookieParser.parse`）生成——`name = value`（值超 80 字符截断，完整值悬停看原文）+ 属性摘要（Path / Domain（host-only 标「仅主机」）/ 过期时间或「会话 Cookie」/ Secure / HttpOnly / SameSite）；解析失败 / 无 URL 的条目原样显示并标「未解析」；没有 Set-Cookie 不显示小节。
 - 设置窗（`AppWindows.swift` SettingsView，`TRequestApp` 的 Settings 场景注入 `model`）：「Cookie」区 = `Toggle("自动管理 Cookie")`（`@AppStorage("cookieJarEnabled")` 同一个键）+ 当前项目条数 / 未打开项目提示 + 「清空 Cookie（N）」按钮（0 条禁用，先弹确认 alert）。未做：独立的「管理 Cookie…」窗口（逐条删除）。
-- **其他协议**（各自独立模块，不污染 REST 的 `HTTPClient`）：GraphQL 复用 HTTP 层，只是请求体/响应体结构化（`GraphQL/`）；WebSocket 走 `URLSessionWebSocketTask`（`WebSocket/`，后期）；gRPC 走 HTTP/2（后期，需评估零第三方依赖下自研 HTTP/2 帧的成本，必要时发版前单独评审是否引入依赖）。
+- **WebSocket（第一版 Core 已落地，`TRequestCore/WebSocket/`，App UI 待接线）**：
+  - 模型：`RequestMode.websocket`（`"requestMode": "websocket"`）；`RequestPreparer` 在 `.websocket` 模式下允许 `ws` / `wss`（`http` / `https` 照样接受，握手前映射成 `ws` / `wss`；其它协议抛 `WebSocketPreparationError.unsupportedScheme`），**忽略请求体**（`body` / `graphQL` 不编码、不补 `Content-Type`、不列外部文件），方法归一 `GET`；变量 / 请求头 / 凭证注入 / 继承 / `HTTPHeaderValidation` / `diagnose`（不扫 body）与 HTTP 流程一致；非 websocket 模式仍只允许 `http` / `https`（`HTTPClient` 未改，`ws://` URL 仍被它拒绝）；Runner 跳过 `.websocket`（`Runner.webSocketSkipReason`）。
+  - 客户端：`WebSocketClient(configuration:limits:networkSettings:pingTimeout:)` + `connect(preparation:timeout:cookieJar:) throws -> WebSocketSession`（`URLSessionWebSocketTask`，握手固定 GET / 无 body；手动代理预置 `Proxy-Authorization`（`ws://` 也算明文）；Cookie Jar 补 `Cookie`（手写优先）、关 URLSession 自动 cookie、101 响应 `Set-Cookie` 回存 jar；TLS / 客户端证书 / 代理挑战走 `NetworkChallengeHandler`）。
+  - 事件（`WebSocketSession.events: AsyncStream<WebSocketEvent>`，`.bufferingNewest(queuedEventLimit)` 默认 256）：`.connected(protocolName:)`（一定在第一条消息前）→ `.text(String)` / `.binary(byteCount:preview:)`（只留前 `binaryPreviewBytes` = 64 字节预览 + 总长）/ `.pong` → 最后一条 `.closed(WebSocketCloseInfo(code:reason:wasClean:))` 或 `.failed(WebSocketFailure(kind:message:statusCode:))`（`kind`：`handshakeStatus(Int)` / `timeout` / `messageTooLarge` / `transport`），之后流结束。`cancel()` 直接断连、流结束、不追加终态事件。
+  - 发送 / 控制：`send(text:)` / `send(binary:)`（文本 / 二进制各自上限 256 KB，超限抛 `WebSocketClientError.outgoingMessageTooLarge` 不发送）、`ping(timeout:)`（成功追加 `.pong`；超时抛 `pingTimeout`）、`close(code:reason:)`（`.closed(wasClean: true)`）、`cancel()`；计数 / 元信息：`droppedMessageCount` / `deliveredMessageCount` / `bufferOverflowDropCount` / `handshakeStatusCode` / `handshakeHeaders` / `negotiatedProtocolName` / `isConnected`。**调用方要一直持有 `WebSocketSession` 到连接结束**（释放 / 流终止 → 立刻 `task.cancel()` 关连接）。
+  - 实测要点（macOS 27 / Foundation）：关闭码走 `URLSessionWebSocketDelegate.didCloseWith:reason:`（`task.closeCode` 兜底）；握手失败时 error 里**没有**状态码（`NSURLErrorDomain -1011`），状态从 `webSocketTask.response`（`HTTPURLResponse`）读；客户端 `close`（`task.cancel(with:reason:)`）本地回调 1000 / reason 并关 TCP，但**服务器只看到 EOF、收不到 close 帧**；Foundation 自己限制入站消息 ≤ 1 MB——超了 `receive` 抛 `NSPOSIXErrorDomain 40 "Message too long"` 且连接断开，Core 记 `droppedMessageCount += 1` 并产 `.failed(.messageTooLarge)`；把 `limits.maxIncomingMessageBytes` 调小时由 Core 丢弃并计数、连接不断；连接超时用自有定时器（`URLRequest.timeoutInterval` 只兜底 ≥ 3600 秒）。
+  - 内存：消息不缓存于 Core（逐条 yield，事件流缓冲有界 256 条，挤出计 `bufferOverflowDropCount`）；二进制不整块留存；不落盘、不进历史。App 侧下轮 UI 需自己限最近 N 条时间线。
+  - **ATS**：实测 xctest 进程（无 Info.plist ATS 配置）连 `ws://127.0.0.1:<port>` 正常；App `Config/Info.plist` 已有 `NSAllowsArbitraryLoads = true`，ws / wss 不用加 `NSAllowsLocalNetworking`。
+  - **App 待接线（下一轮 UI）**：`RequestEditorView` 模式分段加 WebSocket（隐藏请求体 tab）；`AppModel` 增加 WS 状态机 / 消息时间线（收发方向、时间、大小、二进制预览）/ 发送框（文本 / 二进制 / ping）/ 连接 / 断开；`dispatchSend` 的 `.websocket` 分支目前临时走 `startSend`，换 `startWebSocket`（复用 `CredentialCache` / `RequestExecution.prepare` / 历史）；传 `cookieJar`。
+
+- **其他协议**（各自独立模块，不污染 REST 的 `HTTPClient`）：GraphQL 复用 HTTP 层，只是请求体/响应体结构化（`GraphQL/`）；WebSocket 走 `URLSessionWebSocketTask`（`WebSocket/`，第一版 Core 已落地，见下）；gRPC 走 HTTP/2（后期，需评估零第三方依赖下自研 HTTP/2 帧的成本，必要时发版前单独评审是否引入依赖）。
 
 ## 5. 批量运行 & 报告
 
@@ -221,7 +231,7 @@ my-project/
 - **M4 OpenAPI + 迁移导入**：3.0/3.1 导入（tags 分组、容错警告）、导出子集；Postman / Insomnia 导入（迁移入口，免费）。
 - **M5 批量运行 + 报告**：并发执行器、统计、表格报告（阈值配色）；Runner 数据驱动（CSV/JSON 数据集）+ JUnit 报告导出（增值功能，商业边界见 PRD 第四节）。
 - **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、发版管线与 appcast 更新器（签名 / 不公证说明见 `docs/RELEASE.md`；打包 / appcast / 发布脚本与 AppUpdater 更新器接入已完成：URL 依赖 `AppUpdater 0.1.0`、菜单「检查更新…」、启动自动检查、设置开关）；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
-- **M7 后期里程碑（M6 之后）**：WebSocket（连接管理、收发帧、消息时间线）、gRPC（proto 定义 / 反射、一元调用与状态码/metadata）。这两个协议已在范围内，只是排在主线之后。
+- **M7 后期里程碑（M6 之后）**：WebSocket（Core 第一版已落地 `feat/websocket-core`：模型 `.websocket` + `RequestPreparer` 接线 + `TRequestCore/WebSocket/` 的 `WebSocketClient` / `WebSocketSession`，见 §4；App UI——请求区 WS 模式、消息时间线、发送框、连接 / 断开——待接线）、gRPC（proto 定义 / 反射、一元调用与状态码/metadata）。这两个协议已在范围内，只是排在主线之后。
 
 ## 8. 明确不做的
 
