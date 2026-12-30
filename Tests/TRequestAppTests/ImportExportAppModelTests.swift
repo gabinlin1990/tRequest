@@ -148,8 +148,10 @@ final class ImportExportAppModelTests: XCTestCase {
         XCTAssertTrue(model.message?.contains("已导入 OpenAPI「Demo API」") ?? false, "\(model.message ?? "")")
 
         // 已落盘：新开一个 AppModel 读得到（重开项目按名字排序，集合成员一致）
+        // 顺序用集合比：`localizedStandardCompare` 的结果跟当前 locale 走（本机 zh 把「未分组」排最前，runner 的 en 排最后），
+        // 只断言内容一致、不断言跨机器的排序顺序。
         let reloaded = openEmptyProject(root)
-        XCTAssertEqual(reloaded.collections.map(\.name), ["未分组", "orders", "pets"])
+        XCTAssertEqual(Set(reloaded.collections.map(\.name)), Set(["未分组", "orders", "pets"]))
         XCTAssertEqual(reloaded.collections.reduce(0) { $0 + $1.flattenedRequests().count }, 3)
     }
 
