@@ -108,11 +108,16 @@ mkdir -p "${CONTENTS}/MacOS" "${CONTENTS}/Resources"
 cp "$BIN_PATH" "${CONTENTS}/MacOS/${PROJECT_NAME}"
 cp Config/Info.plist "${CONTENTS}/Info.plist"
 printf 'APPL????' > "${CONTENTS}/PkgInfo"
-if [ -f Config/AppIcon.icns ]; then
-  cp Config/AppIcon.icns "${CONTENTS}/Resources/AppIcon.icns"
-  /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "${CONTENTS}/Info.plist" >/dev/null 2>&1 \
-    || /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon" "${CONTENTS}/Info.plist"
+if [ ! -f Config/AppIcon.icns ]; then
+  echo "找不到 Config/AppIcon.icns（图标已入库；丢了可用 swift scripts/make-icon.swift 重新生成）" >&2
+  exit 1
 fi
+cp Config/AppIcon.icns "${CONTENTS}/Resources/AppIcon.icns"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "${CONTENTS}/Info.plist" >/dev/null 2>&1 \
+  || /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon" "${CONTENTS}/Info.plist"
+[ -s "${CONTENTS}/Resources/AppIcon.icns" ] || { echo "图标拷贝失败：${CONTENTS}/Resources/AppIcon.icns 为空" >&2; exit 1; }
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "${CONTENTS}/Info.plist" 2>/dev/null || true)" = "AppIcon" ] \
+  || { echo "Info.plist 的 CFBundleIconFile 不是 AppIcon" >&2; exit 1; }
 # 打包用的版本号与 VER 对齐（release.sh 会先改好 Info.plist；单独跑且传了 RELEASE_VERSION 时也不至于不一致）
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VER}" "${CONTENTS}/Info.plist"
 

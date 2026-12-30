@@ -47,8 +47,14 @@ mkdir -p "${CONTENTS_DIR}/MacOS" "${CONTENTS_DIR}/Resources"
 cp "${BIN_PATH}" "${CONTENTS_DIR}/MacOS/${APP_NAME}"
 cp Config/Info.plist "${CONTENTS_DIR}/Info.plist"
 printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
-if [[ -f Config/AppIcon.icns ]]; then
-  cp Config/AppIcon.icns "${CONTENTS_DIR}/Resources/AppIcon.icns"
+if [[ ! -f Config/AppIcon.icns ]]; then
+  echo "找不到 Config/AppIcon.icns（图标已入库；丢了可用 swift scripts/make-icon.swift 重新生成）" >&2
+  exit 1
+fi
+cp Config/AppIcon.icns "${CONTENTS_DIR}/Resources/AppIcon.icns"
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "${CONTENTS_DIR}/Info.plist")" != "AppIcon" ]]; then
+  echo "Info.plist 的 CFBundleIconFile 不是 AppIcon" >&2
+  exit 1
 fi
 
 echo "==> codesign (ad-hoc，开发用，不开沙盒)"
