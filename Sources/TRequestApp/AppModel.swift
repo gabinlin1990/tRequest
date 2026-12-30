@@ -168,6 +168,17 @@ final class AppModel: ObservableObject {
     @Published var responseError: String?
     @Published var isSending: Bool = false
 
+    // MARK: - 请求历史（`.trequest/history/history.json`，不进 Git）
+
+    /// 当前项目的历史记录（时间倒序，新 → 旧）。只存请求快照 + 响应预览，不存完整响应体。
+    @Published private(set) var historyEntries: [RequestHistoryEntry] = []
+
+    /// 发请求用的 `URLSession` 配置（单测注入 URLProtocol stub 用；默认 ephemeral）。
+    var urlSessionConfiguration: URLSessionConfiguration = .ephemeral
+
+    /// 历史最多保留条数（给界面文案用）。
+    var historyLimit: Int { historyStore?.limit ?? RequestHistoryStore.defaultLimit }
+
     // MARK: - 提示
 
     @Published var message: String?
@@ -176,6 +187,7 @@ final class AppModel: ObservableObject {
     // MARK: - 内部
 
     private var store: ProjectStore?
+    private var historyStore: RequestHistoryStore?
     private var sendTask: Task<Void, Never>?
     private var autosaveTask: Task<Void, Never>?
     /// 程序化改选区时跳过「按选区变化猜主项」的启发式。
@@ -288,6 +300,9 @@ final class AppModel: ObservableObject {
         environments = working.listEnvironments()
         warnings = working.warnings
         self.store = working
+        // 请求历史（`.trequest/history/`，不进 Git）：换项目重新载入；坏文件回退空列表。
+        historyStore = RequestHistoryStore(projectRootURL: incoming.rootURL)
+        historyEntries = historyStore?.load() ?? []
         // 恢复上次选中的环境（`.trequest/state.json`，不进 Git）。存着的环境已不在 / 没有记录 → 无环境。
         let storedSelection = working.loadLocalState().selectedEnvironmentID
         isApplyingProjectState = true
@@ -401,7 +416,14 @@ final class AppModel: ObservableObject {
     /// 发送当前草稿：先用当前环境把 `{{变量}}` 解析成最终请求（未定义变量保持原样、由请求区的提示条提示），再发出去。
     func send() {
         guard !isSending else { return }
-        let request = draftRequest()
+        startSend(request: draftRequest(), environment: selectedEnvironment, persistDraftAfterSuccess: true)
+    }
+
+    /// 发送一条请求并记录历史（成功 / 失败都记一条带结果摘要；取消不记）。
+    ///
+    /// - 记录用的是**发送那一刻**的 `request` 快照（不是草稿后续改动）；
+    /// - 历史写失败只在 `message` 里提示，不打断发送流程（响应照常显示）。
+    private func startSend(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
         responseError = nil
         response = nil
 
@@ -409,16 +431,24 @@ final class AppModel: ObservableObject {
         let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
         let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
 
+        let startedAt = Date()
         let preparation: RequestPreparation
         do {
-            preparation = try RequestPreparer.prepare(request, environment: selectedEnvironment)
+            preparation = try RequestPreparer.prepare(request, environment: environment)
         } catch {
-            responseError = "请求失败：\(describe(error))"
+            let errorText = "请求失败：\(describe(error))"
+            responseError = errorText
+            _ = appendHistory(RequestHistoryEntry.failure(
+                request: request,
+                errorMessage: errorText,
+                durationMs: nil,
+                environment: environment
+            ))
             return
         }
 
         isSending = true
-        let client = HTTPClient()
+        let client = HTTPClient(configuration: urlSessionConfiguration)
         sendTask = Task { [weak self] in
             do {
                 let result = try await client.send(preparation, timeout: timeout)
@@ -427,16 +457,33 @@ final class AppModel: ObservableObject {
                 self.responseError = nil
                 self.isSending = false
                 self.message = "响应 \(result.statusCode) · \(String(format: "%.0f", result.durationMs)) ms"
+                _ = self.appendHistory(RequestHistoryEntry.success(
+                    request: request,
+                    response: result,
+                    environment: environment
+                ))
                 // 发送成功后顺手把草稿写回集合（有项目时）。
-                self.persistDraft(announce: false)
+                if persistDraftAfterSuccess {
+                    self.persistDraft(announce: false)
+                }
             } catch is CancellationError {
                 guard let self else { return }
+                // 取消不记历史（没有结果的半次请求，留着只会污染列表）。
                 self.responseError = "请求已取消"
                 self.isSending = false
             } catch {
                 guard let self else { return }
-                self.responseError = "请求失败：\(self.describe(error))"
+                let errorText = "请求失败：\(self.describe(error))"
+                self.responseError = errorText
                 self.isSending = false
+                let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
+                _ = self.appendHistory(RequestHistoryEntry.failure(
+                    request: request,
+                    errorMessage: errorText,
+                    durationMs: elapsedMs,
+                    environment: environment,
+                    finalURL: preparation.url.absoluteString
+                ))
             }
         }
     }
@@ -446,6 +493,103 @@ final class AppModel: ObservableObject {
         sendTask?.cancel()
         sendTask = nil
         isSending = false
+    }
+
+    // MARK: - 请求历史（记录 / 重放 / 载入 / 删除 / 清空）
+
+    /// 把一条记录追加进历史并落盘（`.trequest/history/history.json`）。写失败只更新 `message`，不打断调用方。
+    @discardableResult
+    private func appendHistory(_ entry: RequestHistoryEntry) -> Bool {
+        guard let historyStore else { return true }
+        do {
+            historyEntries = try historyStore.append(entry)
+            return true
+        } catch {
+            message = "历史记录写入失败：\(describe(error))"
+            return false
+        }
+    }
+
+    /// 用**当前环境**重新发送一条历史里的请求快照：不改动当前草稿，结果照常记一条新历史（置顶）。
+    /// 结果同时写进主窗口的响应区（`response` / `responseError`），和普通发送一样。发送中 / 找不到记录返回 false。
+    @discardableResult
+    func replayHistoryEntry(id: UUID) -> Bool {
+        guard !isSending, let entry = historyEntries.first(where: { $0.id == id }) else { return false }
+        startSend(request: entry.request, environment: selectedEnvironment, persistDraftAfterSuccess: false)
+        return true
+    }
+
+    /// 把一条历史里的请求快照载入编辑器：作为**新请求**加进当前集合（与「导入 cURL」同规则：
+    /// 主选中请求所在集合 → 第一个集合 → 新建「默认集合」），保存到项目、可 ⌘Z 撤销，然后选中它。
+    /// 不复用旧请求 id；请求名重名时自动加「 2」「 3」。返回新请求 id。
+    @discardableResult
+    func loadHistoryEntryIntoEditor(id: UUID) -> UUID? {
+        guard store != nil else {
+            message = "请先新建或打开一个项目"
+            return nil
+        }
+        guard let entry = historyEntries.first(where: { $0.id == id }) else { return nil }
+        flushDraftQuietly()
+
+        let anchorID = primaryRequestID ?? selectedRequestIDs.first
+        let snapshot = entry.request
+        var createdID: UUID?
+        var createdName = snapshot.name
+        let ok = applyCollectionChange(named: "从历史载入请求") { collections in
+            let index: Int
+            if collections.isEmpty {
+                collections.append(CollectionGroup(name: "默认集合"))
+                index = 0
+            } else if let anchorID, let found = collections.firstIndex(where: { $0.request(withID: anchorID) != nil }) {
+                index = found
+            } else {
+                index = 0
+            }
+            let existingNames = Set(collections[index].flattenedRequests().map(\.request.name))
+            var request = snapshot
+            request.id = UUID()
+            request.name = RequestHistoryEditing.uniqueRequestName(snapshot.name, existing: existingNames)
+            createdName = request.name
+            collections[index].items.append(.request(request))
+            createdID = request.id
+            return true
+        }
+        guard ok, let createdID else {
+            return nil
+        }
+        if let collectionID = collectionID(containing: createdID) {
+            collapsedCollectionIDs.remove(collectionID)
+        }
+        applySelection([createdID], primary: createdID)
+        message = "已从历史载入为新请求「\(createdName)」"
+        return createdID
+    }
+
+    /// 删除一条历史（写盘失败只在 message 里提示，内存与磁盘保持一致）。
+    @discardableResult
+    func deleteHistoryEntry(id: UUID) -> Bool {
+        guard let historyStore, historyEntries.contains(where: { $0.id == id }) else { return false }
+        do {
+            historyEntries = try historyStore.remove(id: id)
+            return true
+        } catch {
+            message = "删除历史失败：\(describe(error))"
+            return false
+        }
+    }
+
+    /// 清空当前项目的全部历史（删 `.trequest/history/history.json`；调用方先确认）。
+    @discardableResult
+    func clearHistory() -> Bool {
+        guard let historyStore else { return false }
+        do {
+            try historyStore.clear()
+            historyEntries = []
+            return true
+        } catch {
+            message = "清空历史失败：\(describe(error))"
+            return false
+        }
     }
 
     // MARK: - 草稿 ↔ 模型

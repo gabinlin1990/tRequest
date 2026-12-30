@@ -161,6 +161,16 @@ struct TRequestApp: App {
             .disabled(model.projectURL == nil)
         }
 
+        // 显示 → 显示历史…（独立窗口：列表 / 搜索 / 详情 / 重新发送 / 载入到编辑器 / 清空）
+        CommandGroup(after: .toolbar) {
+            Divider()
+            Button("显示历史…") {
+                HistoryWindow.show(model: model)
+            }
+            .keyboardShortcut("h", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil)
+        }
+
         CommandGroup(replacing: .help) {
             Button("键盘快捷键…") {
                 HelpWindow.show()

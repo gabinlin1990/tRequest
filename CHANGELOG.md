@@ -5,6 +5,33 @@
 
 ## [Unreleased]
 
+### 新增（请求历史：记录 / 历史窗口 / 重放）
+
+- **`TRequestCore/History/RequestHistoryEntry.swift`（新，纯逻辑）**：`RequestHistoryEntry`（Codable / Identifiable / Hashable）——一条历史记录 = `id` + `timestamp` + `method` + `url`（原 URL，可能含 `{{变量}}`）+ `request`（**发送那一刻的 `APIRequest` 快照**：方法 / 参数 / 请求头 / 请求体 / 认证引用）+ `finalURL`（变量解析 + query 合并后实际发出的 URL，准备失败为 nil）+ `environmentID` / `environmentName` + `statusCode` / `durationMs` / `byteCount` / `errorMessage` + `responsePreview`（文本预览）+ `responseContentType`。**不存完整响应体、不存响应头**。自定义 `init(from:)` 容忍缺字段 / 坏值 / 未知字段（缺 `request` 时用顶层 `method` / `url` 兜底合成一条，不抛错）。
+  - 工厂方法：`RequestHistoryEntry.success(request:response:environment:timestamp:)`（任意状态码都算「拿到响应」，4xx/5xx 记在 `statusCode`；`byteCount` 记完整响应体大小；`responsePreview` 只留预览）与 `.failure(request:errorMessage:durationMs:environment:finalURL:timestamp:)`（`statusCode` 为 nil）。
+  - `RequestHistoryPreview.make(contentType:body:characterLimit:)`：响应预览生成器——空 body / 二进制（NUL / 控制字符）/ 非法 UTF-8 → nil；文本最多 4096 个字符（`RequestHistoryEntry.previewCharacterLimit`，按 `Character` 截断）；只在最多 `limit × 4` 字节的前缀上解码（20MB 响应体也只解前 16KB），不把整个大响应拷成字符串。
+  - `RequestHistoryEntry.displayURL`（`finalURL` → `url` 兜底）、`isSuccessStatus`（2xx）、`isFailure`（有 `errorMessage`）、`matches(searchText:)`（方法 / 请求名 / 原 URL / 最终 URL / 环境名 / 状态码 / 错误信息，大小写不敏感）。
+  - `RequestHistoryEditing.uniqueRequestName(_:existing:)`：「载入到编辑器」新建请求时名字去重（「 2」「 3」…；空名回退「历史请求」）。
+- **`TRequestCore/History/RequestHistoryStore.swift`（新）**：`.trequest/history/history.json`（`.trequest/` 已 gitignore，**不进 Git**）。
+  - 格式：单个 JSON 文件 `{ "schemaVersion": 1, "entries": [ … ] }`，条目按时间倒序（新 → 旧）；编码沿用 `JSONCoding`（格式化、键排序、ISO8601 日期、不转义斜杠）。
+  - 上限：`limit` 默认 **200** 条（`RequestHistoryStore.defaultLimit`），`append` / `save` 超出丢最旧；单条只存请求快照 + ≤ 4096 字符预览，不存完整响应体，所以文件大小有上界（一般几百 KB 量级），不随响应体大小膨胀。
+  - API：`load()`（缺失 / 损坏 / 结构不对 → 空数组，不抛错；`{schemaVersion,entries}` 和裸数组都认；逐条解码，坏条目 / 非对象条目跳过，好条目保留；读回按时间倒序）、`append(_:) -> [RequestHistoryEntry]`（插最前、同 id 替换、裁剪、原子写）、`remove(id:)`、`clear()`（删文件）、`save(_:)`；原子写 = 同目录临时文件 + `replaceItemAt`（同 `ProjectStore` 做法）。写入失败抛 `RequestHistoryStoreError.writeFailed`。
+- **App / `AppModel.swift`**：
+  - `@Published private(set) var historyEntries: [RequestHistoryEntry]` + `historyStore`；`apply(store:)` 打开项目时载入（换项目跟着换），`historyLimit` 给界面文案；`urlSessionConfiguration`（默认 `.ephemeral`，单测注入 URLProtocol stub）。
+  - `send()` 拆成 `startSend(request:environment:persistDraftAfterSuccess:)`：**发送成功 / 网络失败 / 请求准备失败都记一条历史**，用的是发送那一刻的 `draftRequest()` 快照（之后再改草稿不影响）；成功记状态码 / 耗时 / 字节数 / 最终 URL / 环境 / 响应预览，失败记 `errorMessage` + 墙钟耗时；**取消不记**。历史写入失败只把 `message` 改成「历史记录写入失败：…」，不打断发送（响应照常显示）。
+  - `replayHistoryEntry(id:) -> Bool`：用**当前环境**重新准备并发送历史里的请求快照（不碰当前草稿），结果写进主窗口响应区并照常记一条新历史（置顶）。
+  - `loadHistoryEntryIntoEditor(id:) -> UUID?`：「载入到编辑器」= 把快照作为**新请求**（新 UUID、重名自动编号）加进当前集合（主选中所在集合 → 第一个集合 → 新建「默认集合」，同「导入 cURL」规则），写盘、可 ⌘Z 撤销，选中并切到它。
+  - `deleteHistoryEntry(id:)` / `clearHistory()`：写盘成功才改内存，失败只在 `message` 提示。
+- **`TRequestApp/HistoryView.swift`（新）**：独立「请求历史」窗口（`HistoryWindow.show(model:)`，菜单 **显示 → 显示历史…** ⇧⌘H；写法同 `EnvironmentManagerWindow`：单例 NSWindow、关闭不释放）。
+  - 左侧列表（时间倒序）：方法色块 + URL（等宽、中间截断）+ 状态码胶囊（2xx 绿 / 3xx 蓝 / 4xx·5xx 红 / 无状态码失败灰「失败」）+ 耗时 + 环境名 + 时间（今天 `HH:mm:ss` / 昨天 `昨天 HH:mm` / 今年 `M月d日 HH:mm` / 更早 `yyyy年M月d日 HH:mm`）；顶部搜索框过滤（方法 / URL / 状态码 / 环境 / 错误信息），⌘F 聚焦搜索框；空状态「还没有历史记录」；没有项目时提示先打开项目。
+  - 右侧详情：请求快照（请求名 / 方法 / 原 URL / 最终 URL / 参数 / 请求头 / 请求体只读预览：raw 文本、form、multipart 分段、binary 占位）+ 响应摘要（状态码 / 耗时 / 大小 / Content-Type / 响应预览只读文本；失败显示 `errorMessage`）+ 按钮「重新发送」「载入到编辑器」。
+  - 右键菜单：重新发送 / 载入到编辑器 / 删除此条 / 清空历史…；底部工具条：删除选中、清空全部（`alert` 先确认，说明文件位置与不可撤销）、计数 +「最多保留 200 条 · .trequest/history/（不进 Git）」。
+  - 重放后新记录到达时自动选中列表第一条。`HistoryFormatting`（App 侧纯逻辑，单测覆盖）：时间 / 字节 / 状态色 / 请求体摘要。
+- **`TRequestApp/TRequestApp.swift`**：`CommandGroup(after: .toolbar)` 在「显示」菜单加「显示历史…」（⇧⌘H，未打开项目时禁用）；`AppWindows.swift` 快捷键帮助补「显示历史… ⇧⌘H」。
+- **测试**：`Tests/TRequestCoreTests/RequestHistoryStoreTests.swift` 22 项（追加倒序 + 落盘 + 重开读回、字段往返、同 id 替换、上限裁剪 3 条 / 默认 200 条、save 裁剪、坏文件 / 结构不对回退空、坏条目跳过好条目保留、缺字段容忍、裸数组、乱序文件按时间倒序、删除单条、清空删文件、预览截断 4096 / 按 Character 切 emoji / 空 / 二进制 / 非法 UTF-8、20MB 大响应性能、success 工厂（4xx、二进制、50KB 响应体文件 < 20KB）、failure 工厂、搜索匹配、请求名去重）；`Tests/TRequestAppTests/HistoryAppModelTests.swift` 12 项（发送成功记录摘要 + 预览 + 落盘 + 环境、发送时刻快照不受后续草稿改动影响、网络失败记 errorMessage、准备失败不发网络也记、取消不记、重开项目恢复历史 + 换项目隔离、重放用当前环境 + 记新历史 + 不动草稿、载入到编辑器新建请求 + 重名编号 + 落盘 + 撤销、空集合载入、删除 / 清空写盘、历史写入失败不打断发送且 message 提示、显示格式化辅助）。合计 311 → **345**（Core 280 → 302，App 31 → 43）。
+- **文档**：README 增加「请求历史」一节；`docs/ARCHITECTURE.md` 新增 §10「请求历史（M1 落地）」（存储位置 / 格式 / 上限 / 不存完整响应体）。
+- 验证：`bash scripts/test.sh` 345/345 绿；`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED（0 warning）。**未实机**（未启动任何 GUI）：历史窗口的列表 / 详情绘制、搜索框 ⌘F 聚焦、右键菜单与底部按钮、清空确认 alert、菜单「显示 → 显示历史…」与 ⇧⌘H 快捷键、重放后主窗口响应区刷新只能编译推断。
+
 ### 新增（cURL 导入与复制为 cURL）
 
 - **`TRequestCore/Curl/CurlParser.swift`（新，纯逻辑、不联网、不读文件）**：`CurlParser.parse(_:) -> CurlParseResult`（`request: APIRequest?` + `warnings` + `errors`；`isSuccess`）。解析一条 `curl …` 命令成请求草稿；另有 `suggestedName(for:)`（`host/path` 摘要，解析不出 host 退回「导入的请求」）。
