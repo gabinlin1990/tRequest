@@ -5,6 +5,35 @@
 
 ## [Unreleased]
 
+### 新增（0.3 工程化：GitHub Actions CI + 静态检查 `scripts/lint.sh` + 覆盖率 `scripts/coverage.sh`，`chore/ci`）
+
+**CI（`.github/workflows/ci.yml`）**
+- 触发 `push`（仅 `main`）/ `pull_request` / `workflow_dispatch`；`concurrency: ci-${{ github.workflow }}-${{ github.ref }}` + `cancel-in-progress: true`；`permissions: contents: read`；两个 job 都 `runs-on: macos-15`、`timeout-minutes: 45`。
+- job `test`：`actions/checkout@v4` → 打印 `xcode-select -p` / `xcodebuild -version` / `swift --version` → `actions/cache@v4` 缓存 `~/Library/Caches/org.swift.swiftpm` + `.build`（key 带 `Package.resolved` / `Package.swift` 哈希 + `github.sha`，前缀 restore）→ `bash scripts/test.sh` → `bash scripts/lint.sh` → `bash scripts/coverage.sh --out "$RUNNER_TEMP/coverage" --lcov`（`continue-on-error: true` 非阻塞；默认门槛 `COVERAGE_MIN=0` 只报告）→ `actions/upload-artifact@v4` 上传 `coverage-report`（保留 7 天）。
+- job `app-build`：同款检出 + 工具链打印 + release 缓存 → `bash scripts/build-app.sh`（ad-hoc、不开沙盒、**不启动 GUI**）→ 校验可执行文件 / 图标 / `codesign --verify` / `CFBundleShortVersionString` → 上传 `tRequest-app`（`build/tRequest.app`，保留 7 天）。
+- **不做发布**：`make-release.sh` 需要 Apple Development 证书与 appcast Ed25519 私钥（本机 `~/.config/trequest`），`release.sh` 还要 push + 建 Release，不进 CI（理由写进 `docs/CI.md` §5）。`scripts/test.sh` 未改：它的 `DEVELOPER_DIR` 探测在 GH runner 上直接命中 Xcode 的 `xcode-select -p`（含 XCTest），本机仍回退 `/Applications/Xcode.app/Contents/Developer`。
+
+**`scripts/lint.sh`（纯 bash + 系统 grep / awk / git；退出码 0/1，严重项失败、风格项告警）**
+- 严重（✗）：明文密钥 / 令牌 7 类（私钥头、`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`、`github_pat_`、`sk-` 长串、`AKIA…`、`xox…`、`AIza…`；只扫 `git grep` 的跟踪文件，扫前排除本脚本）；禁止入库的被跟踪文件（`.env*` 除 `.example`/`.sample`/`.template`、`secrets.json`、`cookies.json`、`.trequest/`、`*.p8`/`*.p12`/`*.pem`/`*.key`/`*.mobileprovision`、`*.profdata`/`*.profraw`、`appcast-signing-key`、`id_rsa` 等）；仓库根 `.gitignore` 含 `.trequest/` 且 `ProjectTemplates.swift` 默认 `.gitignore` 含 `".trequest/"`；`Sources/` 的 `print(`（只豁免 `SelfTestEntry.swift` 的 `print(line)`、`SelfTestRunner.swift` 的 `Swift.print($0)` echo、代码生成器里的字符串模板）与 `fatalError(`（只允许 `init(coder:)` / `init?(coder:)` 前 3 行内）；`scripts/*.sh` 的 `bash -n` 与可执行位；`.github/workflows/*.yml` YAML 可解析（`ruby -ryaml`，无 ruby 时 python3+yaml）+ 有 `run:` 步骤 + 无硬编码令牌。
+- 告警（!，不影响退出码）：`TODO` / `FIXME` / `HACK`、`try!` / `as!`（基线均为 0）、工作区里未跟踪的 `.trequest/` / `secrets.json` / `cookies.json` / `.env`。
+- 豁免：命中行带 `lint:allow-secret` / `lint:allow-print` / `lint:allow-fatal` 注释。基线 `ae9b18b` 实跑：严重失败 0、告警 0。负向探测（临时跟踪一个带 `print(` / 裸 `fatalError(` / `ghp_` 假令牌 / 私钥头的文件）4 项全部被检出，探测文件已删。
+- `scripts/lint.sh` / `scripts/coverage.sh` 设为 755（`test.sh` / `build-app.sh` / `make-release.sh` / `release.sh` / `bench.sh` 原本就是 755）。
+
+**`scripts/coverage.sh`（`swift test --enable-code-coverage` + Xcode 自带 `llvm-cov`）**
+- 参数：`--min <百分比>`（默认读 `COVERAGE_MIN`，未设 = 0 不设门槛；低于门槛退出码 1）、`--out <目录>`（默认 `.build/coverage`，在 `.build/` 下已被 gitignore，不往仓库目录写报告、profdata 不入库）、`--lcov`（写 `lcov.info`）、`--skip-test`（复用上次 profdata）、`--print`（逐文件表）、`--help`。
+- 定位：`swift test --show-codecov-path` 兼容 `.profdata` 文件 / `codecov/` 目录 / 目录下 json（Xcode 27 实测给的是 `.build/out/Products/Debug/codecov/tRequest.json`，profdata 在同目录 `default.profdata`），兜底 `find .build -name default.profdata`；测试二进制在 `swift build --show-bin-path` 下找 `*.xctest/Contents/MacOS/*`（`TRequestCoreTests` + `TRequestAppTests`），**每个都以 `-object` 传给 `llvm-cov`**（只传第一个会漏掉 `TRequestApp` 43 个文件）；`-ignore-filename-regex='(\.build/|/Tests/|checkouts)'` 只统计 `Sources/TRequestCore` + `Sources/TRequestApp`。
+- 产物：`<out>/coverage.txt`（llvm-cov report 全文）、`<out>/summary.txt`（`line_coverage=` / `lines_covered=` / `lines_total=` / `lines_missed=` / `region_coverage=` / `function_coverage=`）、可选 `<out>/lcov.info`（本机 2.2 MB）；stdout 打总览 + 行覆盖率最低 15 个文件。
+- 工具链探测与 `test.sh` 相同（CLT 没有 XCTest 时切 `/Applications/Xcode.app/Contents/Developer`）。
+- **实测基线**（main `ae9b18b`，2026-12-31，macOS 27.3.1 arm64 / Xcode 27.3）：**行覆盖率 57.21%（26,093–26,094 / 45,613 行，未覆盖 19,519–19,520）**、区域 67.24%、函数 60.02–60.06%（两次实跑：异步 / 时序分支略有浮动，差 1 行）；138 个源文件（Core 95 + App 43）；`swift test --enable-code-coverage` 1717 项全绿（Core 1347 + App 370），约 1 分 41 秒。App 的 SwiftUI 视图 15 个文件未被单测实例化（0%）拉低总行覆盖率，Core 逻辑普遍 80–98%。`--skip-test --lcov` 复跑输出一致；`--min 99` 时退出码 1（门槛生效）。报告 / profdata 在 `.build/coverage` 与 `.build/out/Products/Debug/codecov`，随 worktree `.build` 清理，未入库。
+
+**文档**
+- 新 `docs/CI.md`：workflow 结构 / 触发 / 权限 / 缓存策略、防守范围（`不发布 / 不启动 GUI / 不跑 bench`）、首次在 GitHub 上运行的注意事项（仓库需先建、`macos-15` 镜像是 Xcode 16.x + macOS 15 SDK、actions 版本）、`lint.sh` 规则表与基线、`coverage.sh` 用法与实测数字、为什么 release 不在 CI、锁屏 / 无 GUI 约定。
+- `docs/ROADMAP.md` 0.3 清单：「CI：GitHub Actions」→ 已落地（`ci.yml`：`test` = `test.sh` + `lint.sh` + 非阻塞 `coverage.sh`，`app-build` = `build-app.sh` + artifact；仍缺无窗口 bench job 与 GitHub 上首次真跑验证）；「覆盖率统计（`llvm-cov`）+ 静态检查脚本」→ 已落地（`scripts/coverage.sh` 行 57.21% + `scripts/lint.sh` 基线 0 失败 0 告警 + `docs/CI.md`）。
+
+**验证**
+- worktree `chore/ci`（基于 main `ae9b18b`）：`bash scripts/test.sh` **1717/1717** 绿（Core 1347 + App 370）；`bash scripts/lint.sh` 通过（严重 0 / 告警 0）；`bash scripts/coverage.sh`（完整跑到 `--enable-code-coverage`）行 57.21%；`ruby -ryaml -e 'YAML.load_file(...)' .github/workflows/ci.yml` 通过。
+- **未做 / 未验证**：仓库不在本机 runner 上，workflow 没有在 GitHub Actions 真跑过（只做了 YAML 语法 + 本地等价命令验证）；`app-build` job 对应的 `build-app.sh` 本轮未在本地重跑（避免与别的线程的 `.build` 抢目录）；未启动任何 GUI；未改 `Sources/`、`Tests/`、`scripts/test.sh`、`scripts/build-app.sh`、`scripts/make-release.sh`。
+
 ### 新增（0.3 协议：WebSocket App 接线 —— 请求区 WS 模式 / 消息时间线 / 发送框 / 连接·断开，`feat/websocket-ui`）
 
 **请求编辑区（四选模式）**
