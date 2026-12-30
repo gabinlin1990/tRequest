@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+### 新增（接入 AppUpdater 更新器）
+
+- **`Package.swift`**：`TRequestApp` 增加本地路径依赖 `.package(path: "../AppUpdater")`（`AppUpdaterCore` + `AppUpdaterUI`，单独仓库）；新增 `Tests/TRequestAppTests`（依赖 `TRequestApp` + `AppUpdaterCore`）。本地开发要求 AppUpdater 与 tRequest 同级，worktree 里需在上一级放软链接；正式发布前换 GitHub URL 依赖 / submodule（见 README 与 `docs/ARCHITECTURE.md`「AppUpdater 集成」）。
+- **`Sources/TRequestApp/UpdateSupport.swift`**：更新器唯一接入点。配置：`appName = tRequest`、bundle id `io.github.gabinlin1990.trequest`、签名域 `tRequest-appcast-v1`、公钥 `/KUX5CRzkScizdF1GwI97SQ7nJrfpiuXbDhSz2CbqMQ=`（`scripts/appcast-public-key.txt`）、GitHub 源 `gabinlin1990/tRequest`（`.github(owner:repo:)`；Gitee 暂不启用）、Team `47P7D42GZW`、默认中文文案；DEBUG 下 `allowAdHocInstall = true` + 回环 appcast 覆盖（`-TREQUESTAppcastURL` / `-TREQUESTReleasesPageURL`），Release 保持 fail-closed（`allowAdHocInstall = false`、无覆盖）。启动后延迟 1.5s 调 `autoCheckIfDue()`（24h 内最多一次，失败静默）。
+- **菜单 / 设置**：应用菜单「关于 tRequest」下加「检查更新…」（`AppUpdaterSupport.shared.checkForUpdates()`）；设置窗新增「更新」区：`UpdaterSettingsModel` 的「自动检查更新」开关（默认开，对应 AppUpdater 偏好 `tRequest.update.preferences.v1` 的 `autoRemindersDisabled` 反向）、当前版本、检查更新按钮。更新面板 / HUD / 进度窗全用 AppUpdaterUI，自身不画更新窗口。
+- **测试**：`Tests/TRequestAppTests/UpdaterConfigTests.swift` 6 项（配置值、GitHub 源 URL、公钥与脚本一致且是合法 Ed25519 公钥、签名域与 `make-release.sh` 一致、仓库名 / GITEE_REPO 与 `release.conf` 一致、`autoCheckIsDue` / 偏好间隔）。
+- **文档**：README / AGENTS / `docs/ARCHITECTURE.md` / `docs/RELEASE.md` 补「AppUpdater 集成」说明与发版前清单更新。
+- 验证：`scripts/test.sh` 111/111 绿（105 + 6）；xcodebuild `TRequestApp` BUILD SUCCEEDED；`build-app.sh` / `make-release.sh` 产物自包含（AppUpdater 静态编进可执行文件，`otool -L` 只有系统库；release 通用二进制 x86_64+arm64）；生成的 `appcast.json` 用 AppUpdaterCore 的 `AppcastVerifier` 以 App 内配置的公钥 / 签名域验签通过。
+
 ### 新增（签名 / 打包 / 发版管线，照 tShot）
 
 - **`tRequest.entitlements`**（仓库根）：只给需要的三项 + 书签——`com.apple.security.app-sandbox`、`com.apple.security.network.client`、`com.apple.security.files.user-selected.read-write`、`com.apple.security.files.bookmarks.app-scope`（记用户授权过的项目文件夹）。不含麦克风 / 摄像头 / 下载目录等 tRequest 用不到的权限。
