@@ -46,10 +46,10 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
 
 ## 更新器（AppUpdater）
 
-应用内更新走自研更新器包 [AppUpdater](../AppUpdater)（独立仓库，`AppUpdaterCore` 纯逻辑 + `AppUpdaterUI` AppKit 面板），不引入 Sparkle。
+应用内更新走自研更新器包 [AppUpdater](https://github.com/gabinlin1990/AppUpdater)（独立仓库，`AppUpdaterCore` 纯逻辑 + `AppUpdaterUI` AppKit 面板，Apache-2.0），不引入 Sparkle。
 
-- **依赖方式**：`Package.swift` 用本地路径依赖 `.package(path: "../AppUpdater")`。本地开发时 `AppUpdater` 仓库必须和 `tRequest` 同级（如 `~/Projects/mac/AppUpdater` 与 `~/Projects/mac/tRequest`）。在 `~/Projects/mac/tRequest-worktrees/<分支>` 这类 worktree 里构建时，也要在 worktree 上一级放一个指向 AppUpdater 的软链接（`ln -s ~/Projects/mac/AppUpdater ../AppUpdater`）。
-- **正式发布前**：把 AppUpdater 推到 GitHub 后，把 `Package.swift` 的路径依赖换成 URL 依赖（`.package(url: "https://github.com/gabinlin1990/AppUpdater.git", ...)`）或 git submodule，否则别人 clone 下来无法编译。
+- **依赖方式**：`Package.swift` 用版本化 URL 依赖 `.package(url: "https://github.com/gabinlin1990/AppUpdater.git", from: "0.1.0")`，解析到哪个提交由根目录 `Package.resolved` 锁定（当前 `0.1.0` / `a6d0a66`，已入库）。clone 本仓库后直接 `swift build` / `swift test` 即可，不需要本地先放一份 AppUpdater。
+- **本地同时改 AppUpdater**：不用改 `Package.swift`，在仓库根执行 `swift package edit AppUpdater --path ../AppUpdater` 切成本地路径编辑模式，改完 `swift package unedit AppUpdater` 还原；或临时把依赖改回 `.package(path: "../AppUpdater")`（提交前改回来）。
 - **配置位置**：`Sources/TRequestApp/UpdateSupport.swift`。值必须和发版脚本一致：签名域标签 `tRequest-appcast-v1`（`scripts/make-release.sh` 的 `APPCAST_SIGNING_TAG`）、Ed25519 公钥（`scripts/appcast-public-key.txt`）、GitHub 源 `gabinlin1990/tRequest`（`scripts/release.conf` 的 `REPO`；Gitee 暂时留空不启用）、签名 Team `47P7D42GZW`。`Tests/TRequestAppTests/UpdaterConfigTests.swift` 会对照这些脚本文件校验。
 - **入口**：
   - 菜单「tRequest → 检查更新…」（应用菜单里「关于 tRequest」下面）：调 `AppUpdaterSupport.shared.checkForUpdates()`；检查中 HUD、发现新版本 / 更新说明面板、下载进度面板、安装与重启都由 AppUpdaterUI 提供，tRequest 自己不画更新窗口。

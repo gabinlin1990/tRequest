@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### 变更（AppUpdater 改为 GitHub URL 依赖）
+
+- **`Package.swift`**：`.package(path: "../AppUpdater")` 换成 `.package(url: "https://github.com/gabinlin1990/AppUpdater.git", from: "0.1.0")`，product 引用不变；别人 clone 后可直接解析编译，不再要求本地同级放 AppUpdater。新增并入库 `Package.resolved`（锁定 `AppUpdater` `0.1.0` / `a6d0a66`）。
+- **文档**：README / AGENTS / `docs/ARCHITECTURE.md` / `docs/RELEASE.md` / `UpdateSupport.swift` 注释改为 URL 依赖表述，补本地同时改 AppUpdater 的做法（`swift package edit AppUpdater --path ../AppUpdater` / `unedit`）；发版清单里「换 URL 依赖」一项勾掉。
+
 ### 新增（接入 AppUpdater 更新器）
 
 - **`Package.swift`**：`TRequestApp` 增加本地路径依赖 `.package(path: "../AppUpdater")`（`AppUpdaterCore` + `AppUpdaterUI`，单独仓库）；新增 `Tests/TRequestAppTests`（依赖 `TRequestApp` + `AppUpdaterCore`）。本地开发要求 AppUpdater 与 tRequest 同级，worktree 里需在上一级放软链接；正式发布前换 GitHub URL 依赖 / submodule（见 README 与 `docs/ARCHITECTURE.md`「AppUpdater 集成」）。

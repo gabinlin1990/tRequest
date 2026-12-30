@@ -5,7 +5,7 @@
 
 发布管线照 tShot 抄：**Apple Development 证书签名 + Hardened Runtime + 去掉 `get-task-allow` + App Sandbox，不公证**；
 应用内更新用**自研 appcast**（`appcast.json` + Ed25519 验签 + zip 的 SHA-256），**不引入 Sparkle**（零第三方运行时依赖仍成立）。
-更新器本体是独立仓库 `~/Projects/mac/AppUpdater`（当前 `Package.swift` 用本地路径依赖 `../AppUpdater`，发版前要换 GitHub URL 依赖 / submodule，见 README「更新器」）；tRequest 侧配置与入口在 `Sources/TRequestApp/UpdateSupport.swift`（签名域标签 / 公钥 / GitHub 源 / Team 必须与下面脚本里的值一致，`Tests/TRequestAppTests` 会校验）。
+更新器本体是独立仓库 https://github.com/gabinlin1990/AppUpdater（`Package.swift` 用版本化 URL 依赖，当前 `from: "0.1.0"`，`Package.resolved` 锁定版本并入库，见 README「更新器」）；tRequest 侧配置与入口在 `Sources/TRequestApp/UpdateSupport.swift`（签名域标签 / 公钥 / GitHub 源 / Team 必须与下面脚本里的值一致，`Tests/TRequestAppTests` 会校验）。
 
 ## 0) 两种构建，别混
 
@@ -129,7 +129,7 @@ gh release create v0.1.0 build/release/tRequest-0.1.0.zip build/release/appcast.
 - [ ] `gh auth status` 确认 `gh` 已登录 `gabinlin1990`（对本仓库有写权限）
 - [ ] 决定要不要 Gitee 镜像：要的话填 `GITEE_REPO`、放 `~/.config/trequest/gitee-token`、确认 Gitee 仓库存在与 SSH 可推
 - [x] 更新器配置已写进 `Sources/TRequestApp/UpdateSupport.swift`：公钥 `/KUX5CRzkScizdF1GwI97SQ7nJrfpiuXbDhSz2CbqMQ=`、签名域标签 `tRequest-appcast-v1`、GitHub 源 `gabinlin1990/tRequest`、Team `47P7D42GZW`（`Tests/TRequestAppTests/UpdaterConfigTests.swift` 会对照本目录的脚本校验；建 GitHub 仓库后若改名要同步改 `scripts/release.conf` 和 `UpdateSupport.swift`）
-- [ ] 更新器依赖目前是本地路径 `.package(path: "../AppUpdater")`；发版前把 AppUpdater 推到 GitHub 并把 `Package.swift` 换成 URL 依赖 / submodule（见 README「更新器」、`docs/ARCHITECTURE.md`「AppUpdater 集成」）
+- [x] 更新器依赖已换成 GitHub URL 依赖（`https://github.com/gabinlin1990/AppUpdater.git`，`from: "0.1.0"`，`Package.resolved` 已入库）
 - [ ] 备份 `~/.config/trequest/appcast-signing-key`（丢了就没法再给已安装用户发可验签的更新）
 - [ ] 用 `bash scripts/release.sh --dry-run` 过一遍，再 `bash scripts/release.sh --yes`
 - [ ] 发版后下载 GitHub Release 的 `appcast.json` / zip 核对 sha256 与验签（更新器真机验证在更新器完成后做）

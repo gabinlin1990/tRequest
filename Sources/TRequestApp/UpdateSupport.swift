@@ -5,7 +5,7 @@ import AppUpdaterUI
 
 /// AppUpdater 在 tRequest 里的唯一接入点：配置、全局控制器、启动后的自动检查。
 ///
-/// 更新逻辑与弹窗都在 AppUpdater 包里（`~/Projects/mac/AppUpdater`），这里只放 tRequest 自己的配置值。
+/// 更新逻辑与弹窗都在 AppUpdater 包里（https://github.com/gabinlin1990/AppUpdater），这里只放 tRequest 自己的配置值。
 /// 这些值必须和发版脚本保持一致（`Tests/TRequestAppTests/UpdaterConfigTests.swift` 会对照脚本文件校验）：
 /// - 签名域标签 `tRequest-appcast-v1`：`scripts/make-release.sh` 的 `APPCAST_SIGNING_TAG`
 /// - Ed25519 公钥：`scripts/appcast-public-key.txt`（私钥只在发版机 `~/.config/trequest/appcast-signing-key`）
