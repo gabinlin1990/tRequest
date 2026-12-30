@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### 工程化（CI 首次 GitHub 真跑 + 兼容修复；`chore/ci-verify`）
+
+CI 从「只做过 YAML 校验」变成「GitHub 上真跑绿」：`workflow_dispatch` run `52839661759`（`a998cb1`）两个 job 全绿（`test` 10m16s / `app-build` 4m58s）。真跑暴露 3 个必须修的兼容问题，全部小改：
+
+- **runner 换 `macos-15-intel`（`.github/workflows/ci.yml`）**：`macos-15`（arm64）在验证时排队 15 分钟拿不到机（前 4 次 main push run + 1 次文档 push run 全部 `The job was not acquired by Runner of type hosted even after multiple attempts`，annotation `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`；一次 matrix 探针：`macos-15` / `macos-26` / `xcode-27` 都排队，`macos-15-intel` 1 分钟内拿到机）。改成 `macos-15-intel`（x86_64 / macOS 15.8.3 / 默认 Xcode 16.4 → Swift 6.1.2）后正常调度（1–2.5 分钟起跑）。`test.sh` / `coverage.sh` / `build-app.sh` 的 `DEVELOPER_DIR` 探测、覆盖率 `profdata` 定位、artifact 上传在 runner 上原样工作，无需改脚本。
+- **`Sources/TRequestApp/RequestEditorView.swift`：`body` 的 24 个 `.onChange(of:)` 串成一条链拆成 3 段**（`editorLayout` → `draftObservedContent` → `draftGraphQLObservedContent`，`body` 挂剩余字段 + `.onAppear`）。Xcode 16.4 / Swift 6.1.2 对该链报 `the compiler is unable to type-check this expression in reasonable time`（本机 Xcode 27 / Swift 6.4 不报）；行为不变。
+- **两个环境相关的测试断言钉死**：`BodyEditorAppModelTests.testBase64DecodedByteCountMatchesDataDecodingForAssortedInputs` 不再拿 `Data(base64Encoded:options:[.ignoreUnknownCharacters])?.count` 当参照（macOS 27 Foundation 遇到补位就停：`"YQ==YQ=="`→1 / `"YQ==="`→1 / `"YQ==YWJj"`→1；runner 的 macOS 15.8 Foundation →4 / 0 / 6），改为按本实现语义的固定期望表；`ImportExportAppModelTests.testOpenAPIImportStagesPreviewThenWritesCollectionsPerTag` 重开项目后的集合顺序改 `Set` 比（`localizedStandardCompare` 受 locale 影响：本机 zh 把「未分组」排前、runner en 排后）。
+- **runner 实测**：`test.sh` 1797 项 0 失败（1 skipped）；`lint.sh` 严重失败 0 / 告警 0；`coverage.sh` 行 57.77%（27,370 / 47,375）、区域 67.47%、函数 60.16%（与本机 57.21% / 45,613 行口径不同，只作趋势）；artifact `coverage-report` 259 KB、`tRequest-app` 5.06 MB 均已上传。
+- **文档**：`docs/CI.md` 新增「GitHub 上首次真跑」节（run 列表 / 根因 / 3 处兼容改动 / runner 数字 / 查 run 的 `gh` 命令 / arm64 排队注意点），并更新 runner 行与本地复跑说明；`docs/ROADMAP.md` 0.3 CI 行由「首次真跑待验证」改为已真跑绿（仍缺无窗口 bench job）。未启动 GUI。
+
 ### 文档（0.3 收尾：英文 README、gRPC / 公证评估、手动 UI 验收清单、ROADMAP 整理；`docs/closeout`）
 
 纯文档改动，**不动 `Sources/` / `Tests/`**，没有启动 GUI。
