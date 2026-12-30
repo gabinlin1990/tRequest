@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 新增（响应体图片预览：`image/*` 不再只显示「二进制响应」占位）
+
+- **`TRequestCore/JSON/ResponseBodyDisplay.swift`**：`ResponseBodyKind` 新增 `.image`；新增 `ResponseImageFormat`（png / jpeg / gif / webp / heic / heif / tiff / bmp / ico，带 `fileExtension`（jpeg→jpg）、`mimeType`、`init?(mimeSubtype:)`）。分类顺序：Content-Type essence 是 `image/*` 且不含 `svg` → `.image`（`text == nil`、`totalCharacterCount == 0`、`isTruncated == false`，标签「图片（image/png）」；大小写 / `; charset=binary` 等参数不影响）；否则 UTF-8 解码失败时若字节是 PNG / JPEG / GIF / WebP 魔数 → 也归 `.image`（按魔数识别格式，标签用规范 MIME）；其余仍走原文本 / JSON / HTML / XML / 二进制逻辑。`image/svg+xml` 不做图片预览，仍按 XML 文本处理。新增 `isImage` / `isImagePreviewable`（`.image` + 已知栅格格式）/ `imageMIMEType` / `imageFormat`；未知 `image/x-foo` 仍为 `.image` 但 `imageFormat == nil`（App 回退「无法解码 / 不支持预览」）。
+- **`TRequestApp/ResponseImageView.swift`（新）**：图片预览区。`NSImage(data:)` 解码 `response.body`；成功显示信息行「1200×800 像素 · 45.2 KB · image/png」（像素尺寸优先取 `CGImage`）+ 棋盘格底（Canvas，浅 / 深色自适应）预览：小图原始尺寸居中、宽图按容器宽度等比缩小、竖向可滚动。解码失败 / 未知格式 → 占位「无法解码这张图片（image/png，N 字节）」+ 提示可另存；超过 `previewByteLimit`（32 MB）不解码，提示「图片较大…已跳过预览」。`decodedImage` / `pixelSize` / `infoText` / `byteText` / `pointSize` 为静态纯逻辑（单测覆盖）。
+- **`TRequestApp/ResponsePanelView.swift`**：`bodyTab` 增加 `display.isImage` 分支（渲染 `ResponseImageView`），隐藏 Pretty / Raw / Text 分段与「显示行号」开关（图片只有「预览」）；Content-Type 标签保留；图片响应「复制」改为把解码后的 `NSImage` 写入剪贴板（解码失败 / 不支持格式 / 过大则禁用）；「另存为…」仍写 `response.body` 原始字节，默认文件名按图片类型给扩展名（png / jpg / gif / webp / heic / heif / tiff / bmp / ico / svg，魔数识别的图用检测格式兜底，如 `response.png`）；`suggestedSaveName(for:detectedImageFormat:)` 新增可选参数（旧调用不变）。
+- **测试**：`Tests/TRequestCoreTests/ResponseBodyDisplayTests.swift`（原 PNG→binary 用例改为 image 用例，新增 8 项：PNG 分类、带参数 / 大小写、合法 UTF-8 字节仍归图片、12 种 MIME→格式映射、未知 `image/x-foo`、SVG 仍 XML、四种魔数嗅探 + 短字节 / 非 WEBP RIFF 不误判）；`Tests/TRequestAppTests/ResponseImageViewTests.swift`（新，7 项：2×3 PNG 解码与像素尺寸、坏字节解码失败、未知子类型不解码、超 32 MB 不解码、信息行文案、`AppModel.responseDisplay` 图片分类、另存名扩展名）。合计 428 → **442**（Core 372 → 379，App 56 → 63）。
+- 验证：`bash scripts/test.sh` 442/442 绿；`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED（0 warning）。**未实机**（不启动 GUI）：NSImage / CGImage 解码与像素尺寸已在单测里跑过，但预览排版、棋盘格配色、剪贴板写 NSImage、NSSavePanel 面板、模式隐藏只编译推断。
+
 ### 新增（凭证仓库 M2 第一版：Keychain 主密钥 + AES-GCM 密文 + 认证注入）
 
 - **`TRequestCore/Credentials/MasterKeyProviding.swift`（新）**：`MasterKeyProviding`（`masterKey() throws -> Data`，32 字节 AES-256 主密钥）+ `MasterKeyError`（`invalidKeyLength` / `randomGenerationFailed` / `keychainFailure(status:operation:)`，中文可读文案，不含密钥字节；`describe(_:)` 把常见 `OSStatus` 翻成人话）。

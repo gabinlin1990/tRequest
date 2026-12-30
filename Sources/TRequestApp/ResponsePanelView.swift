@@ -114,7 +114,7 @@ struct ResponsePanelView: View {
 
             Spacer()
 
-            if tab == .body && model.response != nil && bodyMode != .text {
+            if tab == .body && model.response != nil && bodyMode != .text && !(model.responseDisplay?.isImage ?? false) {
                 Toggle("显示行号", isOn: $showLineNumbers)
                     .toggleStyle(.checkbox)
                     .font(.caption)
@@ -165,7 +165,8 @@ struct ResponsePanelView: View {
     // MARK: - 响应体
 
     private func availableModes(_ display: ResponseBodyDisplay) -> [ResponseBodyMode] {
-        display.isJSON ? [.pretty, .raw] : [.text, .raw]
+        if display.isImage { return [] }
+        return display.isJSON ? [.pretty, .raw] : [.text, .raw]
     }
 
     private func effectiveMode(_ display: ResponseBodyDisplay) -> ResponseBodyMode {
@@ -183,7 +184,7 @@ struct ResponsePanelView: View {
         return VStack(alignment: .leading, spacing: 0) {
             bodyToolbar(display, mode: mode)
             Hairline()
-            bodyContent(display, mode: mode)
+            bodyContent(response, display: display, mode: mode)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if let note = bodyFooterNote(display, mode: mode) {
                 Hairline()
@@ -206,18 +207,21 @@ struct ResponsePanelView: View {
 
     private func bodyToolbar(_ display: ResponseBodyDisplay, mode: ResponseBodyMode) -> some View {
         HStack(spacing: 10) {
-            Picker("显示方式", selection: Binding(
-                get: { mode },
-                set: { bodyMode = $0 }
-            )) {
-                ForEach(availableModes(display)) { item in
-                    Text(item.rawValue).tag(item)
+            // 图片响应只有「预览」一种展示方式，不显示 Pretty / Raw / Text 分段
+            if !display.isImage {
+                Picker("显示方式", selection: Binding(
+                    get: { mode },
+                    set: { bodyMode = $0 }
+                )) {
+                    ForEach(availableModes(display)) { item in
+                        Text(item.rawValue).tag(item)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 140)
+                .help("Pretty：格式化 + 高亮；Raw：原始文本")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 140)
-            .help("Pretty：格式化 + 高亮；Raw：原始文本")
 
             // Content-Type 小标签（短标签 + 悬停看完整头）
             Text(display.label)
@@ -233,29 +237,48 @@ struct ResponsePanelView: View {
 
             Spacer(minLength: 0)
 
-            Button {
-                copyDisplayedText(display, mode: mode)
-            } label: {
-                Label("复制", systemImage: "doc.on.doc")
-            }
-            .controlSize(.small)
-            .disabled(displayedText(display, mode: mode).isEmpty)
-            .help("复制当前显示的文本")
+            if display.isImage {
+                Button {
+                    copyImage()
+                } label: {
+                    Label("复制", systemImage: "doc.on.doc")
+                }
+                .controlSize(.small)
+                .disabled(!isImageCopyable(display, data: model.response?.body))
+                .help("复制图片到剪贴板")
 
-            Button {
-                saveResponseBody()
-            } label: {
-                Label("另存为…", systemImage: "square.and.arrow.down")
+                Button {
+                    saveResponseBody()
+                } label: {
+                    Label("另存为…", systemImage: "square.and.arrow.down")
+                }
+                .controlSize(.small)
+                .help("把图片原始字节另存为文件…")
+            } else {
+                Button {
+                    copyDisplayedText(display, mode: mode)
+                } label: {
+                    Label("复制", systemImage: "doc.on.doc")
+                }
+                .controlSize(.small)
+                .disabled(displayedText(display, mode: mode).isEmpty)
+                .help("复制当前显示的文本")
+
+                Button {
+                    saveResponseBody()
+                } label: {
+                    Label("另存为…", systemImage: "square.and.arrow.down")
+                }
+                .controlSize(.small)
+                .help("把响应原始字节另存为文件…")
             }
-            .controlSize(.small)
-            .help("把响应原始字节另存为文件…")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
     }
 
     private func displayedText(_ display: ResponseBodyDisplay, mode: ResponseBodyMode) -> String {
-        guard !display.isBinary else { return "" }
+        guard !display.isBinary, !display.isImage else { return "" }
         switch mode {
         case .pretty:
             return display.prettyText ?? display.text ?? ""
@@ -265,8 +288,10 @@ struct ResponsePanelView: View {
     }
 
     @ViewBuilder
-    private func bodyContent(_ display: ResponseBodyDisplay, mode: ResponseBodyMode) -> some View {
-        if display.isBinary {
+    private func bodyContent(_ response: HTTPResponse, display: ResponseBodyDisplay, mode: ResponseBodyMode) -> some View {
+        if display.isImage {
+            ResponseImageView(data: response.body, display: display)
+        } else if display.isBinary {
             VStack(spacing: 6) {
                 Image(systemName: "doc")
                     .font(.system(size: 28))
@@ -343,14 +368,36 @@ struct ResponsePanelView: View {
         pasteboard.setString(text, forType: .string)
     }
 
+    private func isImageCopyable(_ display: ResponseBodyDisplay, data: Data?) -> Bool {
+        guard let data else { return false }
+        return ResponseImageView.decodedImage(from: data, display: display) != nil
+    }
+
+    /// 图片响应的「复制」：把解码后的 NSImage 写进剪贴板（可贴进预览 / 文档）。
+    private func copyImage() {
+        guard let response = model.response,
+              let display = model.responseDisplay,
+              let image = ResponseImageView.decodedImage(from: response.body, display: display) else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.writeObjects([image])
+        model.message = "已复制图片到剪贴板"
+    }
+
     /// 另存为：写响应原始字节（完整 body，不是截断后的显示文本）。
     private func saveResponseBody() {
         guard let response = model.response else { return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.nameFieldStringValue = Self.suggestedSaveName(for: response.contentType)
+        let detectedImageFormat = model.responseDisplay?.imageFormat
+        panel.nameFieldStringValue = Self.suggestedSaveName(
+            for: response.contentType,
+            detectedImageFormat: detectedImageFormat
+        )
         if let essence = Self.mimeEssence(response.contentType), let type = UTType(mimeType: essence) {
+            panel.allowedContentTypes = [type]
+        } else if let ext = detectedImageFormat?.fileExtension, let type = UTType(filenameExtension: ext) {
             panel.allowedContentTypes = [type]
         }
         let completion: (NSApplication.ModalResponse) -> Void = { [model] result in
@@ -382,29 +429,39 @@ struct ResponsePanelView: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// 「另存为…」默认文件名：按 Content-Type 给个像样的扩展名。
-    static func suggestedSaveName(for contentType: String?) -> String {
+    /// 「另存为…」默认文件名：按 Content-Type 给个像样的扩展名；
+    /// `detectedImageFormat` 是 Core 按魔数识别出的图片格式（没有 image Content-Type 时兜底扩展名）。
+    static func suggestedSaveName(for contentType: String?, detectedImageFormat: ResponseImageFormat? = nil) -> String {
         let essence = mimeEssence(contentType) ?? ""
         let ext: String
-        switch essence {
-        case "application/json", "text/json": ext = "json"
-        case "text/html", "application/xhtml+xml": ext = "html"
-        case "application/xml", "text/xml": ext = "xml"
-        case "text/plain": ext = "txt"
-        case "text/csv": ext = "csv"
-        case "text/javascript", "application/javascript": ext = "js"
-        case "image/jpeg": ext = "jpg"
-        default:
-            if essence.contains("json") {
-                ext = "json"
-            } else if essence.contains("html") {
-                ext = "html"
-            } else if essence.contains("xml") {
-                ext = "xml"
-            } else if essence.hasPrefix("image/"), let subtype = essence.split(separator: "/").last, !subtype.isEmpty {
-                ext = String(subtype)
+        if essence.hasPrefix("image/"), let subtype = essence.split(separator: "/").last, !subtype.isEmpty {
+            if essence.contains("svg") {
+                ext = "svg"
+            } else if let format = ResponseImageFormat(mimeSubtype: String(subtype)) {
+                ext = format.fileExtension
             } else {
-                ext = "bin"
+                ext = String(subtype)
+            }
+        } else {
+            switch essence {
+            case "application/json", "text/json": ext = "json"
+            case "text/html", "application/xhtml+xml": ext = "html"
+            case "application/xml", "text/xml": ext = "xml"
+            case "text/plain": ext = "txt"
+            case "text/csv": ext = "csv"
+            case "text/javascript", "application/javascript": ext = "js"
+            default:
+                if essence.contains("json") {
+                    ext = "json"
+                } else if essence.contains("html") {
+                    ext = "html"
+                } else if essence.contains("xml") {
+                    ext = "xml"
+                } else if let detectedImageFormat {
+                    ext = detectedImageFormat.fileExtension
+                } else {
+                    ext = "bin"
+                }
             }
         }
         return "response.\(ext)"
