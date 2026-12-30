@@ -1,9 +1,20 @@
 import SwiftUI
 import AppKit
+import ImageIO
 import TRequestCore
 
+/// 解码后的图片预览：下采样缩略图 + 原图像素尺寸（来自元数据，不解整图）。
+struct ResponseImagePreview {
+    /// 下采样后的缩略图（`NSImage` 包一层 `CGImage`）。
+    let image: NSImage
+    /// 原图像素宽高（`CGImageSource` 元数据；拿不到时退回缩略图尺寸）。
+    let pixelSize: CGSize
+}
+
 /// 响应体是图片（`.image`）时的预览区：
-/// - 用 `NSImage(data:)` 解码 `response.body`，成功显示「信息行 + 棋盘格底的自适应预览」；
+/// - 用 ImageIO 按需下采样（`CGImageSourceCreateThumbnailAtIndex`，长边最多 `maxThumbnailPixelSize`），
+///   不把大图整张解码进内存；原图像素宽高只读元数据属性（不解码像素）。
+/// - 成功显示「信息行 + 棋盘格底的自适应预览」；
 /// - 解码失败 / 格式不在预览支持范围 / 图片过大（不解码）时显示占位说明（仍可「另存为…」）。
 ///
 /// 只对「已知栅格格式」（`display.isImagePreviewable`，PNG / JPEG / GIF / WebP / HEIC / HEIF / TIFF / BMP / ICO）
@@ -11,30 +22,57 @@ import TRequestCore
 struct ResponseImageView: View {
     /// 超过这个大小就不解码预览（避免一张特大图卡住界面），只给提示 + 让用户另存。
     static let previewByteLimit = 32 * 1024 * 1024
+    /// 下采样上限：缩略图长边最多这么多像素（RGBA 最坏约 2048×2048×4 ≈ 16 MB，与原图尺寸无关）。
+    static let maxThumbnailPixelSize = 2048
 
     let data: Data
     let display: ResponseBodyDisplay
-    private let image: NSImage?
+    private let preview: ResponseImagePreview?
 
     init(data: Data, display: ResponseBodyDisplay) {
         self.data = data
         self.display = display
-        self.image = Self.decodedImage(from: data, display: display)
+        self.preview = Self.makePreview(from: data, display: display)
     }
 
-    /// 按展示信息 + 大小上限解码；不满足条件或解码失败返回 nil。
-    static func decodedImage(from data: Data, display: ResponseBodyDisplay) -> NSImage? {
-        guard display.isImagePreviewable, data.count <= previewByteLimit else { return nil }
-        return NSImage(data: data)
-    }
-
-    /// 像素尺寸：优先取 `CGImage` 的像素宽高，拿不到再退回 `NSImage.size`（点）。
-    static func pixelSize(of image: NSImage) -> CGSize? {
-        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil), cg.width > 0, cg.height > 0 {
-            return CGSize(width: cg.width, height: cg.height)
+    /// ImageIO 下采样解码：长边限制在 `maxPixelSize`，带 EXIF 方向校正；失败返回 nil。
+    static func makePreview(
+        from data: Data,
+        display: ResponseBodyDisplay,
+        maxPixelSize: Int = maxThumbnailPixelSize
+    ) -> ResponseImagePreview? {
+        guard display.isImagePreviewable, data.count <= previewByteLimit, !data.isEmpty else { return nil }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0 else { return nil }
+        let originalPixelSize = sourcePixelSize(source)
+        let cap = max(maxPixelSize, 1)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: cap,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
         }
-        let size = image.size
-        return size.width > 0 && size.height > 0 ? size : nil
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        let pixelSize = originalPixelSize ?? CGSize(width: cgImage.width, height: cgImage.height)
+        return ResponseImagePreview(image: image, pixelSize: pixelSize)
+    }
+
+    /// 只读元数据里的原始像素宽高（`kCGImagePropertyPixelWidth/Height`），不解码像素。
+    static func sourcePixelSize(_ source: CGImageSource) -> CGSize? {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+              width > 0, height > 0 else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    /// 缩略图 CGImage 的像素尺寸（单测用来验证下采样生效）。
+    static func thumbnailPixelSize(of preview: ResponseImagePreview) -> CGSize? {
+        guard let cg = preview.image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return CGSize(width: cg.width, height: cg.height)
     }
 
     /// 信息行：`1200×800 像素 · 45.2 KB · image/png`。
@@ -59,23 +97,23 @@ struct ResponseImageView: View {
     }
 
     var body: some View {
-        if let image {
+        if let preview {
             VStack(alignment: .leading, spacing: 0) {
-                infoRow(image: image)
+                infoRow(preview: preview)
                 Hairline()
-                preview(image: image)
+                imagePreview(preview: preview)
             }
         } else {
             placeholder
         }
     }
 
-    private func infoRow(image: NSImage) -> some View {
+    private func infoRow(preview: ResponseImagePreview) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "photo")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(Self.infoText(pixelSize: Self.pixelSize(of: image), byteCount: data.count, mime: mime))
+            Text(Self.infoText(pixelSize: preview.pixelSize, byteCount: data.count, mime: mime))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -87,17 +125,17 @@ struct ResponseImageView: View {
         .padding(.vertical, 6)
     }
 
-    private func preview(image: NSImage) -> some View {
+    private func imagePreview(preview: ResponseImagePreview) -> some View {
         GeometryReader { geo in
             let inset: CGFloat = 16
             let availableWidth = max(geo.size.width - inset * 2, 1)
-            let natural = Self.pointSize(of: image)
+            let natural = preview.pixelSize
             // 小图原始尺寸居中；宽图按容器宽度等比缩小（高度可能超出 → 竖向滚动）
             let scale = natural.width > 0 ? min(1, availableWidth / natural.width) : 1
             let width = max(natural.width * scale, 1)
             let height = max(natural.height * scale, 1)
             ScrollView(.vertical) {
-                Image(nsImage: image)
+                Image(nsImage: preview.image)
                     .resizable()
                     .interpolation(.high)
                     .frame(width: width, height: height)
@@ -146,13 +184,6 @@ struct ResponseImageView: View {
             return "该图片格式暂不支持预览，可点「另存为…」保存原始文件"
         }
         return "可点「另存为…」保存原始文件"
-    }
-
-    /// 显示用的自然尺寸（点）：`NSImage.size` 有效就用它，否则退回像素尺寸。
-    static func pointSize(of image: NSImage) -> CGSize {
-        let size = image.size
-        if size.width > 0 && size.height > 0 { return size }
-        return pixelSize(of: image) ?? CGSize(width: 1, height: 1)
     }
 }
 
