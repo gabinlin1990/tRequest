@@ -26,6 +26,64 @@ struct RequestEditorView: View {
     @State private var timeoutError: String?
 
     var body: some View {
+        draftGraphQLObservedContent
+            .onChange(of: model.draftTimeoutOverride) { _, _ in
+                syncTimeoutField()
+                draftDidChange()
+            }
+            .onChange(of: model.draftRedirectPolicyOverride) { _, _ in draftDidChange() }
+            .onChange(of: model.draftID) { _, _ in syncTimeoutField() }
+            .onChange(of: model.draftBodyKind) { _, _ in draftDidChange() }
+            .onChange(of: model.draftBodyText) { _, _ in draftDidChange() }
+            .onChange(of: model.draftTextContentType) { _, _ in draftDidChange() }
+            .onChange(of: model.draftFormItems) { _, _ in draftDidChange() }
+            .onChange(of: model.draftMultipartParts) { _, _ in draftDidChange() }
+            .onChange(of: model.draftBinaryBase64) { _, _ in draftDidChange() }
+            .onChange(of: model.draftAuth) { _, _ in draftDidChange() }
+            .onChange(of: model.draftPreRequestScript) { _, _ in draftDidChange() }
+            .onChange(of: model.draftPostResponseScript) { _, _ in draftDidChange() }
+            .onChange(of: model.draftAssertions) { _, _ in draftDidChange() }
+            .onAppear { syncTimeoutField() }
+    }
+
+    // `.onChange` 链拆成 3 段（编辑器骨架 + 2 段观察者）：24 个 onChange 串成一条链时，
+    // Swift 6.1（Xcode 16.4，CI runner 的默认工具链）类型检查会超时
+    // （"the compiler is unable to type-check this expression in reasonable time"），拆开每段都能过。
+
+    /// 骨架 + 请求目标相关字段的观察者（url / 参数 / 请求头 / 变量 / GraphQL）。
+    private var draftGraphQLObservedContent: some View {
+        draftObservedContent
+            .onChange(of: model.draftGraphQLQuery) { _, _ in draftDidChange() }
+            .onChange(of: model.draftGraphQLVariables) { _, _ in draftDidChange() }
+            .onChange(of: model.draftGraphQLOperationName) { _, _ in draftDidChange() }
+            .onChange(of: model.draftURL) { _, _ in draftDidChange() }
+            .onChange(of: model.draftQueryItems) { _, _ in draftDidChange() }
+            .onChange(of: model.draftHeaders) { _, _ in draftDidChange() }
+            .onChange(of: model.draftVariables) { _, _ in draftDidChange() }
+    }
+
+    /// 骨架 + 名称 / 方法 / 模式 / GraphQL 开关的观察者。
+    private var draftObservedContent: some View {
+        editorLayout
+            .onChange(of: model.draftName) { _, _ in draftDidChange() }
+            .onChange(of: model.draftMethod) { _, _ in draftDidChange() }
+            .onChange(of: model.draftRequestMode) { _, newValue in
+                // SSE / WebSocket 不发送请求体：切到它们时把停在「请求体」tab 的视图挪到「参数」。
+                if newValue != .http, tab == .body { tab = .params }
+                draftDidChange()
+            }
+            .onChange(of: model.draftGraphQLEnabled) { _, enabled in
+                // GraphQL 用专用编辑页替代「请求体」：切进 GraphQL 从请求体挪过去，切走时从 GraphQL 挪回请求体（SSE / WS 去参数）。
+                if enabled, tab == .body {
+                    tab = .graphql
+                } else if !enabled, tab == .graphql {
+                    tab = model.draftRequestMode == .http ? .body : .params
+                }
+                draftDidChange()
+            }
+    }
+
+    private var editorLayout: some View {
         VStack(spacing: 0) {
             nameBar
             tabBar
@@ -38,46 +96,6 @@ struct RequestEditorView: View {
         }
         // 自动保存 + 变量提示：草稿字段变化后防抖落盘（0.6s）并防抖重算未解析占位符提示（0.3s）。
         // 提示是缓存值（`model.draftVariableHint`）：视图只读，不在 body 里逐键扫描草稿 / 查凭证（审计 Q2）。
-        .onChange(of: model.draftName) { _, _ in draftDidChange() }
-        .onChange(of: model.draftMethod) { _, _ in draftDidChange() }
-        .onChange(of: model.draftRequestMode) { _, newValue in
-            // SSE / WebSocket 不发送请求体：切到它们时把停在「请求体」tab 的视图挪到「参数」。
-            if newValue != .http, tab == .body { tab = .params }
-            draftDidChange()
-        }
-        .onChange(of: model.draftGraphQLEnabled) { _, enabled in
-            // GraphQL 用专用编辑页替代「请求体」：切进 GraphQL 从请求体挪过去，切走时从 GraphQL 挪回请求体（SSE / WS 去参数）。
-            if enabled, tab == .body {
-                tab = .graphql
-            } else if !enabled, tab == .graphql {
-                tab = model.draftRequestMode == .http ? .body : .params
-            }
-            draftDidChange()
-        }
-        .onChange(of: model.draftGraphQLQuery) { _, _ in draftDidChange() }
-        .onChange(of: model.draftGraphQLVariables) { _, _ in draftDidChange() }
-        .onChange(of: model.draftGraphQLOperationName) { _, _ in draftDidChange() }
-        .onChange(of: model.draftURL) { _, _ in draftDidChange() }
-        .onChange(of: model.draftQueryItems) { _, _ in draftDidChange() }
-        .onChange(of: model.draftHeaders) { _, _ in draftDidChange() }
-        .onChange(of: model.draftVariables) { _, _ in draftDidChange() }
-        .onChange(of: model.draftTimeoutOverride) { _, _ in
-            syncTimeoutField()
-            draftDidChange()
-        }
-        .onChange(of: model.draftRedirectPolicyOverride) { _, _ in draftDidChange() }
-        .onChange(of: model.draftID) { _, _ in syncTimeoutField() }
-        .onChange(of: model.draftBodyKind) { _, _ in draftDidChange() }
-        .onChange(of: model.draftBodyText) { _, _ in draftDidChange() }
-        .onChange(of: model.draftTextContentType) { _, _ in draftDidChange() }
-        .onChange(of: model.draftFormItems) { _, _ in draftDidChange() }
-        .onChange(of: model.draftMultipartParts) { _, _ in draftDidChange() }
-        .onChange(of: model.draftBinaryBase64) { _, _ in draftDidChange() }
-        .onChange(of: model.draftAuth) { _, _ in draftDidChange() }
-        .onChange(of: model.draftPreRequestScript) { _, _ in draftDidChange() }
-        .onChange(of: model.draftPostResponseScript) { _, _ in draftDidChange() }
-        .onChange(of: model.draftAssertions) { _, _ in draftDidChange() }
-        .onAppear { syncTimeoutField() }
     }
 
     /// 草稿字段改动：触发自动保存（0.6s 防抖）与变量提示重算（0.3s 防抖）。

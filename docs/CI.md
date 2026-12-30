@@ -10,7 +10,7 @@
 | 触发 | `push` 到 `main`、`pull_request`、`workflow_dispatch`（手动） |
 | 并发 | `concurrency: ci-${{ github.workflow }}-${{ github.ref }}`，`cancel-in-progress: true`（同一 ref 只留最新一次） |
 | 权限 | `permissions: contents: read`（最小权限；不写 issue / package / release） |
-| runner | `macos-15`（GitHub 托管，自带完整 Xcode；不用 `macos-latest`，避免镜像升级悄悄换 Xcode 大版本） |
+| runner | `macos-15-intel`（GitHub 托管 x86_64 镜像：macOS 15.8.3 / 默认 Xcode 16.4 → Swift 6.1.2；`xcode-select -p` = `/Applications/Xcode_16.4.app/Contents/Developer`）。**不用 `macos-15`（arm64）**：2026-12-31 实测 arm64 镜像排队 15 分钟拿不到机器（见下「GitHub 上首次真跑」）；不用 `macos-latest`，避免镜像升级悄悄换 Xcode 大版本 |
 | 超时 | 每个 job `timeout-minutes: 45` |
 
 两个 job（互不依赖，并行）：
@@ -20,7 +20,7 @@
 | `test` | 1) 打印工具链（`xcode-select -p` / `xcodebuild -version` / `swift --version`）2) `bash scripts/test.sh` 3) `bash scripts/lint.sh` 4) `bash scripts/coverage.sh --out "$RUNNER_TEMP/coverage" --lcov`（`continue-on-error: true`，非阻塞） | artifact `coverage-report`（`coverage.txt` + `summary.txt` + `lcov.info`，保留 7 天） |
 | `app-build` | `bash scripts/build-app.sh` 打 `build/tRequest.app`（ad-hoc、不开沙盒，**不启动 GUI**），再校验可执行文件 / 图标 / `codesign --verify` / 版本号 | artifact `tRequest-app`（`build/tRequest.app`，保留 7 天） |
 
-工具链：`scripts/test.sh` 的 `DEVELOPER_DIR` 探测逻辑在 GitHub runner 上直接命中——runner 的 `xcode-select -p` 指向完整 Xcode（如 `/Applications/Xcode_16.x.app/Contents/Developer`），里面有 `XCTest.framework`，所以脚本原样可用，不需要改 `test.sh`，也不需要 workflow 里设 `DEVELOPER_DIR`。本机默认 `xcode-select` 是 CommandLineTools 时，脚本照旧回退 `/Applications/Xcode.app/Contents/Developer`（`coverage.sh` / `build-app.sh` 用同一套探测）。
+工具链：`scripts/test.sh` 的 `DEVELOPER_DIR` 探测逻辑在 GitHub runner 上直接命中——runner 的 `xcode-select -p` 指向完整 Xcode（macos-15-intel 上是 `/Applications/Xcode_16.4.app/Contents/Developer`，里面有 `XCTest.framework`），所以不需要改 `test.sh`，也不需要 workflow 里设 `DEVELOPER_DIR`。`build-app.sh` 优先用 `/Applications/Xcode.app/Contents/Developer`，在 macos-15-intel 镜像上 `Xcode.app` 就是 16.4（同一套 16.4 工具链）。本机默认 `xcode-select` 是 CommandLineTools 时，脚本照旧回退 `/Applications/Xcode.app/Contents/Developer`（`coverage.sh` / `build-app.sh` 用同一套探测）。
 
 缓存（`actions/cache@v4`）：缓存 `~/Library/Caches/org.swift.swiftpm`（依赖仓库缓存）与 `.build`；key = `<job 前缀>-${{ runner.os }}-hashFiles('Package.resolved','Package.swift')-${{ github.sha }}`，`restore-keys` 按 `<job 前缀>-<os>-<依赖哈希>-` 前缀复用最近一次缓存。`test` 与 `app-build` 用不同前缀（`swift-test-` / `swift-app-`），互不覆盖；`Package.resolved` 或 `Package.swift` 一变 key 就变，旧缓存只作 restore 来源。
 
@@ -31,14 +31,61 @@
 - **不跑 bench**：`scripts/bench.sh` 的 GUI 部分依赖真实窗口，无窗口部分耗时也长，暂不进 CI（ROADMAP 0.3 仍留作后续）。
 - 除 SwiftPM 拉取 AppUpdater（`Package.swift` 里唯一的 GitHub 依赖）外不联网；测试只连 `127.0.0.1`。
 
-### 首次在 GitHub 上运行的注意事项（未在本机验证）
+### GitHub 上首次真跑（2026-12-31，`chore/ci-verify`）
 
-本机没有 GitHub Actions runner，workflow 只做了 YAML 解析校验（见 §3），本地用等价命令实跑过（§4）。真跑时留意：
+**结论：已真跑绿。** `chore/ci-verify` 的 run [52839661759](https://github.com/gabinlin1990/tRequest/actions/runs/52839661759)（`a998cb1`，`workflow_dispatch`）两个 job 全绿；`test` job 10m16s、`app-build` job 4m58s。下面是踩过的坑与为 CI 做的兼容改动。
 
-- **仓库要先存在并推上去**：`docs/RELEASE.md` 记录 GitHub 仓库当时还没建；建好后 `push`/`pull_request` 才会触发。
-- **`macos-15` 镜像的 Xcode 版本**：镜像默认 Xcode 16.x（macOS 15 SDK），本项目 `platforms: [.macOS(.v14)]`。若代码用到了更新的 SDK API（本机 macOS 27 / Xcode 27 工具链）导致 runner 编译不过，把 `runs-on` 改成更新镜像（如 `macos-26` / `macos-latest`）或补一行 `sudo xcode-select -s /Applications/Xcode_<版本>.app`。
-- **`actions/*` 版本**：用 `checkout@v4` / `cache@v4` / `upload-artifact@v4`（Node 20 运行时）；node20 被 runner 弃用后需按 GitHub 提示升到对应大版本。
-- **`--lcov` 产物大小**：本机实测 `lcov.info` 约 2.2 MB（含经 `-ignore-filename-regex` 过滤后的 138 个源文件），随 artifact 上传没问题。
+| # | run | 触发 / commit | 结果 | 耗时 | 说明 |
+|---|---|---|---|---|---|
+| 1 | 52823992922 | push main `41e277b` | ✗ failure（未起跑） | 15m4s | `The job was not acquired by Runner of type hosted even after multiple attempts`（两个 job 都是） |
+| 2 | 52828333739 | push main `f2f7bd9` | ✗ failure（未起跑） | 15m2s | 同上 |
+| 3 | 52831584741 | push main `c36b639` | ✗ failure（未起跑） | 15m3s | 同上 |
+| 4 | 52835199156 | push main `0887299` | ⊘ cancelled（未起跑） | 16m24s | 排队中被下一次 main push（`35f6325`）的 `concurrency` 组取消 |
+| 5 | 52837849501 | push main `35f6325`（0.3 文档收尾） | ✗ failure（未起跑） | 15m2s | 同上（这一步尚未带 runner 修复，仍 `macos-15`） |
+| — | 52835873851 | 探针（`chore/ci-verify` 临时提交 `ca2c575`，matrix：`macos-15` / `macos-26` / `macos-15-intel` / `xcode-27` 各跑 `sw_vers` + `xcode-select -p`） | 3 个 arm64 标签排队 15 分钟未获得；`macos-15-intel` 1 分钟内拿到 runner、`success` | — | 结论：**arm64 镜像当时容量不足，x86_64 的 `macos-15-intel` 能正常调度** |
+| 6 | 52836288652 | 换 `macos-15-intel` 后首次（`85cb411`） | ✗ failure | 8m | 两个 job 都在编译 `RequestEditorView.swift:28` 报 `the compiler is unable to type-check this expression in reasonable time`（Xcode 16.4 / Swift 6.1.2 对 24 个 `.onChange` 串成一条链的 `body` 类型检查超时；本机 Xcode 27 / Swift 6.4 不报错） |
+| 7 | 52838274620 | 修 `onChange` 链后（`005e792`） | ✗ failure | 7m | `app-build` ✅（4m58s）；`test` job 的 `test.sh` 编译过了、跑出 1797 项 4 个断言失败（见下） |
+| 8 | 52839661759 | 钉死两处断言后（`a998cb1`） | **✓ success** | 10m16s（test）/ 4m58s（app-build） | 全绿，见下 |
+
+第 4 条的 run 是 `08:37` 左右排队、随后被新 push 取消；第 1–5 条**一次代码都没跑**，纯粹是 arm64 镜像拿不到机器（Annotations 里有 `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`）。`gh api repos/gabinlin1990/tRequest/actions/permissions` → `{"enabled":true,"allowed_actions":"all"}`，Actions 权限本身没问题。
+
+#### 为 CI 做的兼容改动（真跑暴露的，都是小改）
+
+1. **`Sources/TRequestApp/RequestEditorView.swift`**：`body` 里 24 个 `.onChange(of:)` 串成一条修饰链，Xcode 16.4 / Swift 6.1.2 类型检查超时。拆成 3 段（`editorLayout` 骨架 → `draftObservedContent`（名称 / 方法 / 模式 / GraphQL 开关）→ `draftGraphQLObservedContent`（GraphQL / URL / 参数 / 头 / 变量），`body` 再挂剩余字段 + `.onAppear`）。行为、顺序完全不变；本机 Xcode 27 编译 + 1797 项测试绿。
+2. **`Tests/TRequestAppTests/BodyEditorAppModelTests.swift`**（`testBase64DecodedByteCountMatchesDataDecodingForAssortedInputs`）：原来拿 `Data(base64Encoded:options: [.ignoreUnknownCharacters])?.count` 当参照，但 Foundation 新旧版本对畸形输入结果不同——macOS 27 / Xcode 27：`"YQ==YQ=="`→1、`"YQ==="`→1、`"YQ==YWJj"`→1（补位处停，同本实现）；runner 的 macOS 15.8 / Xcode 16.4：→4 / 0 / 6（补位后还接着吃）。改成固定期望表（按本实现语义钉死：补位处停、有效字符数非 4 倍数算 0）。
+3. **`Tests/TRequestAppTests/ImportExportAppModelTests.swift`**（`testOpenAPIImportStagesPreviewThenWritesCollectionsPerTag`）：重开项目后集合顺序断言写死 `["未分组","orders","pets"]`，但 `ProjectStore` 用 `localizedStandardCompare` 排序，中文名位置跟 runner 的 locale 走（本机 zh 在前，runner en 在后）。改成 `Set` 比集合内容。
+
+#### runner 上第 8 条（绿）的实测数字
+
+| 项 | runner（macos-15-intel / macOS 15.8.3 / Xcode 16.4 / x86_64） |
+|---|---|
+| 排队 | 21:04:40 触发 → 21:04:46 起跑（上一次 20:43:44 排队 → 20:46:17 起跑，约 2.5 分钟） |
+| `test` job | 10m16s（21:04:46 → 21:15:02）：缓存 1s；`test.sh` 4m56s（`swift build` 1m51s + `swift test` 1m57s，1797 项 0 失败，1 skipped）；`lint.sh` 2s（严重失败 0、告警 0）；`coverage.sh` 4m38s（含重新编译 + 1797 项） |
+| `app-build` job | 4m58s（21:04:46 → 21:09:44）：`build-app.sh` 4m24s（release 编译 + 组装 + ad-hoc 签名 + 校验）、产物校验 0s、上传 3s |
+| 覆盖率（runner） | 行 **57.77%**（27,370 / 47,375 行，未覆盖 20,005）、区域 67.47%、函数 60.16%；profdata 在 `.build/x86_64-apple-macosx/debug/codecov/default.profdata`；测试二进制 1 个（`tRequestPackageTests`，含 Core + App 两个 target） |
+| artifact | `coverage-report` 259 KB（`coverage.txt` / `summary.txt` / `lcov.info`）、`tRequest-app` 5.06 MB（`build/tRequest.app`） |
+| 工具链选择 | `test.sh`：`DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer`（`xcode-select -p`）；`build-app.sh`：`/Applications/Xcode.app/Contents/Developer`（16.4） |
+
+口径说明：runner 的 47,375 行 / 57.77% 与本机 macOS 27 / Xcode 27 的 45,613 行 / 57.21% **不是同一把尺子**（llvm-cov 版本不同，行统计口径不一样），只看趋势即可，别直接相减比较。
+
+#### 以后怎么查
+
+```bash
+gh run list --repo gabinlin1990/tRequest --limit 10                                  # 最近几次 run（queued / in_progress / success / failure）
+gh run view <run-id> --repo gabinlin1990/tRequest                                    # job 列表 + annotations（拿不到机时这里会写 not acquired）
+gh run view <run-id> --repo gabinlin1990/tRequest --log-failed                       # 失败时只打失败步骤日志
+gh api repos/gabinlin1990/tRequest/actions/runs/<run-id>/jobs --jq '.jobs[] | {name,status,conclusion,started_at,completed_at}'
+gh run watch <run-id> --repo gabinlin1990/tRequest                                   # 阻塞跟随到结束
+```
+
+网页：`https://github.com/gabinlin1990/tRequest/actions`（artifact 在 run 页面底部下载，保留 7 天）。
+
+#### 仍要知道的注意点
+
+- **arm64 镜像可能排队**：`macos-15`（arm64）在 2026-12-31 这次验证里持续 15 分钟拿不到机（GitHub 给的 annotation：`Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`）。现在用 `macos-15-intel`（x86_64）；如果以后要用 arm64（更接近本机 Apple Silicon），先手动 `workflow_dispatch` 试一次能不能及时拿到机再切，不要直接改回去。
+- **runner 的 Xcode 是 16.4（Swift 6.1.2）**，比本机（Xcode 27 / Swift 6.4）旧两代：本地写 SwiftUI 时别把太多 `.onChange` / 修饰符串成一条链（类型检查会超时），测试里也别依赖「当前 Foundation / locale 的具体行为」当参照——这点已踩过（上面 2、3）。
+- **`actions/*` 版本**：用 `checkout@v4` / `cache@v4` / `upload-artifact@v4`（Node 20 运行时）；node20 被 runner 弃用后按 GitHub 提示升大版本。
+- **`--lcov` 产物大小**：runner 上 `coverage-report` 整包 259 KB（比本机 2.2 MB 小，因 llvm-cov 版本略不同），上传没问题。
 
 ## 2. 静态检查 `scripts/lint.sh`
 
@@ -90,6 +137,7 @@ bash scripts/coverage.sh --out DIR       # 改输出目录（默认 .build/cover
 | 测试 | `swift test --enable-code-coverage` 1717 项全绿（Core 1347 + App 370），耗时约 1 分 41 秒（干净 `.build` 含编译） |
 | 统计文件 | 138 个源文件（Core 95 + App 43） |
 | 复跑浮动 | 两次完整实跑行覆盖都是 57.21%（26,093 / 26,094 差 1 行）、函数 60.02% vs 60.06%：异步 / 时序相关分支略有浮动，属正常 |
+| CI runner（2026-12-31，macos-15-intel / Xcode 16.4） | 行 57.77%（27,370 / 47,375 行）、区域 67.47%、函数 60.16%——llvm-cov 版本不同、行统计口径不同，只跟本机看趋势，别直接相减；详见 §1「GitHub 上首次真跑」 |
 
 为什么只有 57%：`TRequestCore` 逻辑层覆盖不错（多数文件 80–98%），但 `TRequestApp` 的 SwiftUI 视图（`ContentView.swift`、`GitPanelView.swift`、`WebSocketViews.swift`、`Components.swift` 等 15 个文件）没有任何单测实例化，行覆盖为 0%，把总行数拉低了；App 侧可测的逻辑都走 `AppModel` / `*Support.swift`（`AppModel.swift` 79.6%、`AppModel+Git.swift` 95.7%）。所以门槛建议：CI 里默认 `COVERAGE_MIN=0`（只报告）；要卡门槛从实测值下方起步（如 55），并且**只对改动涉及的模块**（Core 逻辑）单独看，别用总行数一刀切。
 
@@ -102,7 +150,7 @@ bash scripts/coverage.sh                   # 覆盖率（CI test job 第 3 步�
 bash scripts/build-app.sh                  # 开发打包（CI app-build job）
 ```
 
-本机（锁屏 / 无 GUI 环境）验过：`test.sh` 1717 项全绿；`lint.sh` 严重失败 0、告警 0；`coverage.sh --skip-test --lcov` 输出 57.21%（`--min 99` 时退出码 1，门槛生效）；`ruby -ryaml -e 'YAML.load_file(...)' .github/workflows/ci.yml` 可解析。`build-app.sh` 不在本轮重跑（无签名环境、需 release 编译几分钟），CI 里作为 `app-build` job 验证。
+本机（锁屏 / 无 GUI 环境，macOS 27.3.1 / Xcode 27.3）验过：`test.sh` 1797 项全绿；`lint.sh` 严重失败 0、告警 0；`coverage.sh --skip-test --lcov` 输出 57.21%（`--min 99` 时退出码 1，门槛生效）；`ruby -ryaml -e 'YAML.load_file(...)' .github/workflows/ci.yml` 可解析。`build-app.sh` 在 GitHub runner 的 `app-build` job 上已实跑成功（本轮本地未重跑）。GitHub 上的首次真跑结果见 §1 末尾「GitHub 上首次真跑」。
 
 ## 5. 为什么 release 不在 CI
 

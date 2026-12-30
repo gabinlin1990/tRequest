@@ -424,21 +424,28 @@ final class BodyEditorAppModelTests: XCTestCase {
         XCTAssertEqual(BodyEditorSupport.formatByteCount(20 * 1024 * 1024), "20.0 MB")
     }
 
-    /// Q4：字节数是「数有效字符」算出来的（不真的解码），语义要和 `Data(base64Encoded:)` 对齐。
+    /// Q4：字节数是「数有效字符」算出来的（不真的解码），按下面这张**固定表**断言（不跟 `Data(base64Encoded:)` 比）。
+    ///
+    /// 为什么不用 `Data(base64Encoded:options: [.ignoreUnknownCharacters])?.count` 当参照：它的结果随 Foundation 版本变。
+    /// 本机 macOS 27 / Xcode 27：`"YQ==YQ=="` → 1、`"YQ==="` → 1、`"YQ==YWJj"` → 1（补位处就停，跟本实现一致）；
+    /// GitHub runner 的 macOS 15.8 / Xcode 16.4（Swift 6.1.2）：同样输入 → 4 / 0 / 6（补位后还接着吃）。
+    /// 两种都说得通（都是畸形 base64），所以这里把本实现的语义钉死：补位处停、有效字符数不是 4 的倍数算 0。
     func testBase64DecodedByteCountMatchesDataDecodingForAssortedInputs() {
-        let inputs = [
-            "", " ", "  ", "YQ==", "YQ", "YWI=", "YWI", "YWJj", "YWJj\n", "!!!not-base64!!!",
-            "YQ==YQ==", "YQ==\n", "YWJjZA==", "YWJjZA", "Y", "YWJjZ", "YQ=", "YQ===",
-            "YWJj YWJj", "-_-_", "YQ==YWJj",
-            Data(repeating: 0xAB, count: 1000).base64EncodedString(),
-            Data(repeating: 0x00, count: 3).base64EncodedString(),
-            Data(repeating: 0x7F, count: 2).base64EncodedString()
+        let expected: [(input: String, bytes: Int)] = [
+            ("", 0), (" ", 0), ("  ", 0),
+            ("YQ==", 1), ("YQ", 0), ("YWI=", 2), ("YWI", 0),
+            ("YWJj", 3), ("YWJj\n", 3), ("!!!not-base64!!!", 0),
+            ("YQ==YQ==", 1), ("YQ==\n", 1), ("YWJjZA==", 4), ("YWJjZA", 0),
+            ("Y", 0), ("YWJjZ", 0), ("YQ=", 0), ("YQ===", 1),
+            ("YWJj YWJj", 6), ("-_-_", 0), ("YQ==YWJj", 1),
+            (Data(repeating: 0xAB, count: 1000).base64EncodedString(), 1000),
+            (Data(repeating: 0x00, count: 3).base64EncodedString(), 3),
+            (Data(repeating: 0x7F, count: 2).base64EncodedString(), 2)
         ]
-        for input in inputs {
-            let expected = Data(base64Encoded: input, options: [.ignoreUnknownCharacters])?.count ?? 0
-            XCTAssertEqual(BodyEditorSupport.base64DecodedByteCount(input), expected, "输入：\(input.debugDescription)")
+        for entry in expected {
+            XCTAssertEqual(BodyEditorSupport.base64DecodedByteCount(entry.input), entry.bytes, "输入：\(entry.input.debugDescription)")
         }
-        // 大输入也只扫字符、不解码（20 MB base64 的结果与 Data 一致即可；耗时留给基准）
+        // 大输入也只扫字符、不解码（20 MB base64 的结果与固定规则一致即可；耗时留给基准）
         let big = Data(repeating: 0x5A, count: 300_000).base64EncodedString()
         XCTAssertEqual(BodyEditorSupport.base64DecodedByteCount(big), 300_000)
     }
