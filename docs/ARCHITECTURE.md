@@ -3,6 +3,7 @@
 ## 0. 工程形态
 
 - **SwiftPM 包**（`Package.swift`），不维护 `.xcodeproj`：`swift build` / `swift test` 即可开发，`scripts/build-app.sh` 负责组装 `.app`、签名、公证。
+- `swift build` 用 CommandLineTools 就能跑；`swift test` 需要 XCTest，只有完整 Xcode 提供，所以 `scripts/test.sh` 在找不到 XCTest 时会自动把 `DEVELOPER_DIR` 指到 `/Applications/Xcode.app/Contents/Developer`（不必改全局 `xcode-select`）。
 - 语言模式：Swift 6 工具链、`swiftLanguageModes: [.v5]`（先不啃严格并发），最低 **macOS 14**。
 - 零第三方运行时依赖（和 tShot 一致的做法）。JS 用系统 `JavaScriptCore`，加密用 `CryptoKit`，网络 `URLSession`，Git 走 `/usr/bin/git`。唯一例外是发版阶段引入 Sparkle（`binaryTarget`，只在 App 目标里）。
 - 工程目录：
@@ -92,7 +93,7 @@ my-project/
 
 ## 7. 里程碑
 
-- **M0 骨架**（本轮）：SwiftPM 工程 + 核心模型 + `ProjectStore` + `.gitignore` 模板 + GET/POST 发送 + 最小 SwiftUI 窗口，能跑能测。
+- **M0 骨架**（已落地）：SwiftPM 工程 + 核心模型 + `ProjectStore` + `.gitignore` 模板 + GET/POST 发送 + 最小 SwiftUI 窗口，能跑能测。落地时的两点偏差：`.trequest/certs` 目录留到 M2 客户端证书一起建；M0 未注入鉴权头（`APIAuthRef` 只做存取）。
 - **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。
 - **M2 凭证仓库**：Keychain + 加密 vault、Basic/API Key/Bearer、凭证引用解析、鉴权头注入。
 - **M3 脚本 + 断言**：JSC 沙箱、前置/后置、断言套件、上下文链式传递。
