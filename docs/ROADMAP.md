@@ -1,0 +1,196 @@
+# tRequest 路线图与待办总表
+
+> 更新：2026-12-30（Asia/Shanghai）· 基线：`main` `a44015f` · 单测：`scripts/test.sh` 428 项全绿
+> 用途：一眼看清「做了什么 / 还差什么 / 下一步做什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
+> 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
+> 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ 用户。
+
+---
+
+## 1. 已完成（截至 2026-12-30）
+
+代码约 12,400 行（`Sources/` 51 个 Swift 文件），428 个 XCTest。
+
+| 块 | 内容 | 提交 |
+|---|---|---|
+| M0 工程与核心 | SwiftPM 包（`TRequestCore` 纯逻辑 + `TRequestApp` 壳）；`ProjectStore` 原子写 + 自动 `.gitignore` + `project.json`；`{{var}}` 插值；`URLSession` HTTP 发送、body 编码（raw / form / multipart / binary）、重定向策略模型 | `2b1ae31` |
+| Xcode 直跑 | `-sectcreate __TEXT __info_plist` 内嵌 Info.plist，⌘R 直接出正常 app 窗口 | `96d91a7` |
+| mac 原生 UI 重排 | unified toolbar + 分段 tab + 侧栏搜索/右键/拖拽 + 设置窗（⌘,）+ 帮助/快捷键表 | `3c1519e` |
+| 侧栏交互 | 多选（⌘/⇧ 点）、右键分组、行内改名（Return/双击）、集合级撤销（⌘Z） | `59fd3fa` |
+| `--self-test` | 无界面自检模式（内置 127.0.0.1 测试服务，不弹窗，退出码 0/1） | `fc1d93b` |
+| 发版管线 | 签名 / 打包 / appcast / 一键发版（照 tShot：Apple Development + Hardened Runtime + 断言无 `get-task-allow` + appcast Ed25519 验签） | `0bec9c1` |
+| 更新器 | 独立包 AppUpdater 接入：菜单「检查更新…」、启动延迟自动检查、设置「更新」区开关 | `1b9c12e` |
+| URL 依赖 | AppUpdater 改 GitHub 版本化依赖 `0.1.0` + 入库 `Package.resolved`（零第三方运行时依赖不变） | `5aa5e1e` |
+| 公开仓库 | GitHub 公开仓库 `gabinlin1990/tRequest` 与 `gabinlin1990/AppUpdater`（Apache-2.0，README/LICENSE 已入库） | 仓库层面 |
+| M1 环境与变量 | 环境切换（按项目持久化）+ `RequestPreparer`（URL/头/体统一解析 + 未解析诊断）+ 环境管理窗（增删改名、防抖落盘）+ 未定义变量小字提示 | `e130d31` |
+| M1 JSON 编辑器与响应查看器 | `CodeTextEditor`（等宽 / 行号 / 查找条 ⌘F / JSON 高亮 / 自带撤销）；JSON 工具（保序格式化、压缩、校验报行列，不走 `JSONSerialization`）；响应体 Pretty/Raw/Text、200,000 字符截断提示、复制、另存为原始字节 | `b5ccb83` |
+| M1 cURL | `CurlParser` 导入窗口（⇧⌘I）、`CurlGenerator` 复制为 cURL（⇧⌘C / 侧栏右键 / 编辑区按钮）、环境解析与警告 | `804b883` |
+| M1 请求历史 | `.trequest/history/history.json`（不入 Git，最多 200 条，只存请求快照 + ≤4096 字预览）；历史窗口（⇧⌘H）搜索 / 重放 / 载入到编辑器 / 删除 / 清空 | `9b4f87f` |
+| M2 第一版 凭证 | Keychain 主密钥 + AES-256-GCM vault（AAD 绑定凭证 id、0600/0700、原子写）；Basic / Bearer / API Key 注入（显式头优先）；`{{cred:id}}`；凭证管理窗（⇧⌘K）+ 认证 tab 下拉 | `94af314` |
+
+---
+
+## 2. 进行中
+
+| 项 | 线程 / 分支 | 现状 | 待办 |
+|---|---|---|---|
+| 请求体类型编辑器（无 / JSON / 文本 / 表单 / multipart / 二进制文件选择） | #27 · `feat/body-editor`（worktree `husky-aardwolf`） | 已改 `AppModel.swift`、新增 `BodyEditorSupport.swift`，未提交 | 补齐 + 单测 + 合并 |
+| 响应体图片预览 | #28 · `feat/image-preview`（worktree `junior-dormouse`） | 刚起，worktree 还没有改动 | 同上 |
+| **真机验收** | — | **所有 UI 交互从头到尾只做过编译 + 纯逻辑单测，从未启动过 GUI 点过**（开发环境无 GUI 权限） | 见 §6，发版前必须逐项走 |
+
+---
+
+## 3. 待做（Backlog，按模块）
+
+### 3.1 传输与请求
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| 流式上传 / 下载 + 进度条 + 随时取消；`URLSessionDownloadTask` / `uploadTask`；大响应落 `.trequest/cache/` 拿引用 | P0 | PRD §1 · 架构§4 |
+| 请求级覆盖：超时 / 重定向 / 代理 / 证书（现在超时只有全局设置，重定向只有 `HTTPRedirectPolicy` 模型） | P1 | PRD §1 · 架构§4 |
+| 代理配置（`URLSessionConfiguration` 级 + 请求级覆盖） | P1 | PRD §1 |
+| 客户端证书（`.trequest/certs/` 目录 + `URLSessionDelegate` 挑战处理） | P1 | PRD §1 · 架构§1 |
+| Cookie Jar + 响应 Cookie 查看 | P2 | 竞品调研 |
+| TLS / 自签证书选项（跳过校验、自定义 CA，默认拒绝） | P1 | PRD §1（客户端证书）· 架构§4 |
+| HTTP/2 验证（为 gRPC 铺路，确认 `URLSession` 实际协商结果） | P2 | 架构§4 |
+
+### 3.2 协议
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| SSE（`AsyncBytes` 逐行解析 `text/event-stream`，增量展示事件、可停止） | P1 | PRD §1 · 架构§4（M1 顺带 / M3） |
+| GraphQL（M2.5）：query / mutation 编辑区 + variables + operationName，响应 `data` / `errors` 分区，schema 内省可后置 | P1 | PRD §1.1 · 架构§7 |
+| WebSocket（M7）：连接管理、收发文本/二进制帧、消息时间线 | P2 | PRD §1.1 · 架构§7 |
+| gRPC（M7）：`.proto` / 服务端反射一元调用，状态码 + metadata；**需先评估零依赖下自研 HTTP/2 帧的成本** | P2 | PRD §1.1 · 架构§4/§7 |
+
+### 3.3 脚本与断言（差异化重点）
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| JavaScriptCore 沙箱：白名单桥接（`request` / `env` / `context` / `cred` / `assert`），不暴露文件系统 / fetch / 进程，`terminateExecution` 超时 | P0 | PRD §5 · 架构§3（M3） |
+| 前置脚本（改参数 / 头 / 调凭证）与后置脚本（提取响应字段写 `context`） | P0 | PRD §5 · 架构§3 |
+| 断言：状态码、JSONPath、响应时间阈值、字段存在性 | P0 | PRD §5 · 架构§3 |
+| 上下文链式传递：上一请求输出变量给下一请求用 | P0 | PRD §5 |
+
+### 3.4 变量与组织
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| 多级作用域：集合 / 项目 / 全局（`RequestPreparer.mergedContext` 预留了合并口）+ 请求级覆盖 | P1 | PRD §8 · 架构§9 |
+| secret 变量：值只存本地 vault、界面打码、不写项目文件 | P1 | PRD §8 |
+| 变量自动补全（编辑器里 `{{` 弹候选） | P1 | PRD §8 · 竞品调研 |
+| 未定义变量提示增强（已有顶部小字 `draftVariableHint`；补内联定位 / 一键新建变量） | P1 | 竞品调研 · 用户 |
+| Collection / Folder 级认证与公共请求头继承（请求可覆盖） | P1 | PRD §8 · 竞品调研 |
+| Postman / Insomnia 导入（集合、环境、请求） | P1 | PRD §8 · 竞品调研（M4） |
+
+### 3.5 代码生成与 OpenAPI
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| 代码生成：cURL 已有（`CurlGenerator`），补 Swift / Python / JavaScript 片段（只读展示 + 复制） | P1 | PRD §8 · 竞品调研 |
+| OpenAPI 3.0 / 3.1 导入：按 `tags` 初始分组、可拖拽重排、非标准字段跳过并给警告 | P1 | PRD §2 · 架构§7（M4） |
+| OpenAPI 导出（项目内集合 → 规范子集） | P2 | PRD §2（M4） |
+
+### 3.6 批量与报告（付费增值项）
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| 批量并发运行器（`TaskGroup` + 信号量，默认并发 4，只做集成测试不做压测） | P1 | PRD §6 · 架构§5（M5） |
+| 统计：总数 / 成功数 / 成功率 / 状态码分布 / 平均 / p70 / p95 | P1 | PRD §6 |
+| 内置表格报告 + 阈值配色（超时标红）；原始大响应不嵌报告 | P1 | PRD §6 |
+| Runner 数据驱动（CSV / JSON 数据集）+ JUnit XML 报告导出 | P2 | PRD §8（增值） |
+| license 校验 / 付费边界 | P2 | PRD §4（发版前再切，现阶段不写 paywall） |
+
+### 3.7 Git
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| 项目内 Git 操作入口：status / diff / add / commit / pull / push / 切换分支；**冲突只提示列文件，不自动合并** | P1 | PRD §3 · 架构§6（M6） |
+| `TRequestCore` 里目前只有 `ProjectStore` 的 `git init`，还没有 `Git/` 模块 | — | 现状 |
+
+### 3.8 凭证
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| Keychain 主密钥 + 凭证窗口真机验证（首次创建是否弹授权、沙盒容器下的 vault 路径） | P0 | 架构§2（未实机） |
+| OAuth2 授权码 + PKCE（`ASWebAuthenticationSession`） | P2 | PRD §4 · 架构§7（M6） |
+| 自定义 HTTP 凭证提供者：本地端点 `127.0.0.1` + JSONPath 取 token / 过期时间（`CredentialKind` 已有占位） | P2 | PRD §4 · 架构§2（M6） |
+| 凭证审计日志 / 批量凭证管理 | P2 | PRD §4（增值） |
+
+### 3.9 体验
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| App 图标 `Config/AppIcon.icns`（脚本已支持，文件还没有） | P0 | 分布式一致（发版前） |
+| 真机验收 checklist（§6） | P0 | 用户 |
+| macOS 原生交互缺口（HIG 调研里未做项）：**全 App 无 `accessibilityLabel`**、响应头 `Table` 不能点表头排序、拖拽无插入指示线、多选后不能整组拖 | P1 | HIG 调研 |
+| 记住上次打开的项目（重启后要重新选） | P1 | 早期记录 |
+| 菜单 / 快捷键补全与检查（菜单项禁用态、帮助表同步） | P2 | 用户 · HIG 调研 |
+| 设置项补全：外观（跟随系统 / 浅 / 深）、等宽字体选择（现有：超时、正文字号、响应体行号、更新） | P2 | PRD §7 · 用户 |
+| 大响应性能（现 200,000 字符截断；再进一步：落盘 + 增量/虚拟化渲染） | P2 | PRD §7 |
+| 首次引导 / 空状态引导（新建项目、示例请求） | P2 | 用户 |
+| 撤销覆盖更多动作（现在覆盖集合操作与重命名；环境 / 凭证 / 历史未纳入） | P2 | 用户 |
+| 品牌 / 关于窗口 | P2 | PRD §7 |
+
+### 3.10 分发
+
+| 项 | 优先级 | 来源 |
+|---|---|---|
+| **首版发不发 0.1.0 / 何时发**（现在 `Config/Info.plist` 是 `0.1.0` build 1，还没有任何 tag / Release） | P0（待用户定） | 用户 |
+| 公证：现阶段 PRD 定「Apple Development 签名 + Hardened Runtime，不公证，有 Developer ID 再升级」 | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
+| Gitee 镜像（`scripts/release.conf` 的 `GITEE_REPO` 留空，`GITEE_TOKEN_FILE` 指向 `~/.config/trequest/gitee-token`） | P2 | 用户 |
+| 沙盒版（`scripts/make-release.sh`）实机验证：凭证 vault 落容器 `~/Library/Containers/io.github.gabinlin1990.trequest/Data/…`、`TREQUEST_PROJECT_PATH` 被沙盒挡、文件授权书签 | P0（发版前） | 架构§0/§2 |
+
+---
+
+## 4. 已知未修的旧账（2026-12-30 逐条看代码确认仍在）
+
+| 问题 | 位置 | 现状（已核实） | 影响 / 优先级 |
+|---|---|---|---|
+| `HTTPResponse.displayText` 注释说「按 Content-Type 猜」，实现只 UTF-8 一次 + 替换非法字节 | `Sources/TRequestCore/HTTP/HTTPClient.swift:34` | 仍在；且显示路径已改走 `ResponseBodyDisplay`，全仓库只有定义处引用它 → 死代码 | 不崩；P2：删掉或按注释实现 |
+| `ProjectStore.runGit` 先 `waitUntilExit()` 再读管道，stdout+stderr 同一个 `Pipe` | `Sources/TRequestCore/Store/ProjectStore.swift:353` | 仍在 | 输出 >~64KB 会死锁；目前只用于 `git init --quiet`（输出极小）风险低，**做 Git 操作入口前必修**；P1 |
+| `KeyValueItem.isUsable` 只看 `enabled && key 非空`，不判解析后的空名 | `Models/KeyValueItem.swift:31`；调用处 `RequestPreparer.swift:174/183/284/288` | 仍在：`key` 全是 `{{var}}` 且解析为空时，仍会 `setHeader(name: "")` / 追加空名 query 参数 | 会发出空名头；P1 |
+| `initGitIfNeeded` 只查自己目录有没有 `.git` | `Sources/TRequestCore/Store/ProjectStore.swift:128` | 仍在 | 在已有仓库的子目录里建项目会形成嵌套仓库；P2 |
+| 重定向策略没有自动化测试 | `HTTPClient.swift` 的 `HTTPRedirectPolicy` | 仍在：`Tests/` 里没有任何 `redirect` 相关用例 | P1（和流式/请求级覆盖一起补） |
+
+---
+
+## 5. 非 tRequest 事项
+
+| 事项 | 状态 |
+|---|---|
+| 邮件菜单栏通知器 | **等用户在确认公司 IMAP 细节后再决定**；调研报告 `~/alma/scratch/mail-notifier-recon/REPORT.md` |
+| 清理类 App | 已放弃 |
+| 批量并发压测 | 不做（PRD 第三节边界：不做高并发压测 / 负载生成） |
+
+---
+
+## 6. 真机验收 checklist（发版前）
+
+所有 UI 都只看过编译和单测，按功能走一遍（建议先合并 #27 / #28 再一起走）：
+
+- [ ] 启动、打开 / 新建项目、侧栏多选、右键分组、行内改名、⌘Z 撤销
+- [ ] 请求编辑各 tab：参数 / 头 / JSON 校验与格式化（⌘⇧F）/ 请求体类型切换与文件选择
+- [ ] 发送：成功 / 失败 / 取消；未定义变量小字提示；环境切换落盘与恢复
+- [ ] 响应查看：Pretty / Raw / Text、⌘F 查找、行号、复制、另存为、截断提示、图片预览
+- [ ] cURL 导入窗（⇧⌘I）与复制为 cURL（⇧⌘C）
+- [ ] 历史窗（⇧⌘H）：搜索、重放、载入到编辑器、删除、清空
+- [ ] 凭证：首次建 Keychain 主密钥（是否弹授权）、保存 / 读取 / 删除、认证下拉、⇧⌘K 窗口、沙盒容器路径
+- [ ] 环境管理窗（管理环境…）、设置窗（超时 / 字号 / 行号 / 更新开关）、帮助快捷键表
+- [ ] 更新器：菜单「检查更新…」、启动延迟自动检查、真实 GitHub 源（有 Release 之后）
+- [ ] 发版包：`make-release.sh` 产物装到 `/Applications` 后同样跑一遍
+
+---
+
+## 7. 建议的下 3 步（按顺序）
+
+1. **合并 #27 请求体编辑器与 #28 图片预览，然后走一遍 §6 真机验收 checklist。**
+   理由：这两项补齐了「请求能搭全、响应能看全」的最后一环，之后工作台就是可用状态；至今 428 项单测全是纯逻辑，**唯一没验证过的是界面本身**，越晚实机验收，越可能一次性爆出一堆交互问题；而且 App Sandbox / Keychain / 文件选择这些只有真机能暴露。验收发现的坑优先级高于任何新功能。
+2. **补齐 PRD 的 HTTP 硬能力：流式上传 / 下载 + 进度 + 取消（大响应落盘），顺带代理、客户端证书、请求级覆盖，并补重定向自动化测试、修 `runGit` 与空名头旧账。**
+   理由：PRD §1 明文要求、目前是最大一块缺口；它决定了工具能不能处理真实接口（大文件、慢接口、内网证书、走公司代理）；`runGit` 和空名头是两处小改动，趁这一轮一起清掉，为 Git 入口和后续请求级覆盖铺路。
+3. **做 M3 脚本沙箱 + 断言（前置 / 后置脚本、断言、上下文链式传递），之后接 M4 OpenAPI + Postman/Insomnia 导入、M5 批量运行与报告。**
+   理由：脚本 + 断言是 PRD 定位的**差异化重点**（「集成测试」而不是「手动点接口」），没有它批量运行和报告也无从判断成败；OpenAPI 导入解决「已有项目迁进来」，批量运行则是付费增值的主项。三者按这个依赖顺序排。
+4. **最后发首版 0.1.0**（GitHub Release，Gitee 镜像与是否公证由用户定），发版前补 `AppIcon.icns` 与沙盒版实机验证。
+   理由：更新器（appcast + Ed25519）只有存在第一个 Release 之后才真正能被验证；首版可以先发「手动搭请求 + 环境 + 凭证 + 历史 + cURL」这一档，把真实使用反馈带进后面几轮。
+
+> 如果时间只够做一件事：**先做第 1 步**——把手上未合并的两项合掉、走真机验收。功能再多，界面没点过就不能算完成。
