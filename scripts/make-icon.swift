@@ -1,8 +1,12 @@
 #!/usr/bin/env swift
 // 生成 tRequest 的 App 图标（Config/AppIcon.icns）。
 //
-// 纯 CoreGraphics 离屏绘制（不引第三方库、不联网）：Big Sur 风格圆角方形（超椭圆 squircle），
-// 靛蓝渐变底 + 柔和内高光 + 轻投影，中心是白色花括号 `{ }` 中间一支向右的箭头（请求 → 代码/接口）。
+// 纯 CoreGraphics 离屏绘制（不引第三方库、不联网）。
+// 设计沿 tShot 那套「同一作者」的底子：整块铺满画布的深石板色圆角方形（圆角半径 225/1024，
+// 与 tShot 一致）、上浅下深的板岩渐变、四角一组圆头取景角标（tShot 的招牌），
+// 配色只用板岩底 + 纯白 + 暖橙（tShot 的橙 #FF5A3C）——暖橙做主符号的钩爪，纯白做被抓住的地球。
+// 主符号：一只圆润的三指小抓手（爪）从右上方伸下来，勾住一颗带经纬线的地球（白色实心球，
+// 经纬线是「挖空」露出底色），呼应 tRequest = 抓接口 / 拉网络请求。
 //
 // 用法：
 //   swift scripts/make-icon.swift                  # 重新生成 Config/AppIcon.icns
@@ -51,133 +55,189 @@ func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> CGColor {
     return CGColor(colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, components: [r, g, b, alpha])!
 }
 
-/// 超椭圆（squircle）路径：|x/a|^n + |y/b|^n = 1，n 越大越方，n≈5 接近 macOS Big Sur 图标外轮廓。
-func squirclePath(center: CGPoint, a: CGFloat, b: CGFloat, n: CGFloat = 5, segments: Int = 720) -> CGPath {
+let canvas: CGFloat = 1024
+let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+
+// 调色板：与 tShot 图标同族（深板岩底 / 浅板岩角标 / 暖橙 + 纯白符号）
+let slateTop = rgb(0x444953)
+let slateMid = rgb(0x1F2229)
+let slateBottom = rgb(0x15171C)
+let bracketColor = rgb(0x6F7986)
+let accentOrange = rgb(0xFF5A3C)
+let symbolWhite = rgb(0xFFFFFF)
+
+/// 整块底板：从顶到底的板岩渐变 + 顶部柔光 + 底部压暗。
+/// 也用来「挖空」白色球体上的经纬线和钩爪周围的留白缝——同一套渐变重画一遍，
+/// 挖出来的地方和底下的背景严丝合缝。
+func drawBackdrop(in ctx: CGContext) {
+    let area = CGRect(x: 0, y: 0, width: canvas, height: canvas)
+    let base = CGGradient(colorsSpace: sRGB,
+                          colors: [slateTop, slateMid, slateBottom] as CFArray,
+                          locations: [0, 0.55, 1])!
+    ctx.saveGState()
+    ctx.clip(to: area)
+    ctx.drawLinearGradient(base,
+                           start: CGPoint(x: 512, y: 1024),
+                           end: CGPoint(x: 512, y: 0),
+                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    let glow = CGGradient(colorsSpace: sRGB,
+                          colors: [rgb(0xFFFFFF, alpha: 0.07), rgb(0xFFFFFF, alpha: 0)] as CFArray,
+                          locations: [0, 1])!
+    ctx.drawRadialGradient(glow,
+                           startCenter: CGPoint(x: 512, y: 1010), startRadius: 0,
+                           endCenter: CGPoint(x: 512, y: 1010), endRadius: 520,
+                           options: [])
+    let shade = CGGradient(colorsSpace: sRGB,
+                           colors: [rgb(0x090B10, alpha: 0), rgb(0x090B10, alpha: 0.38)] as CFArray,
+                           locations: [0, 1])!
+    ctx.drawLinearGradient(shade,
+                           start: CGPoint(x: 512, y: 320),
+                           end: CGPoint(x: 512, y: 0),
+                           options: [])
+    ctx.restoreGState()
+}
+
+/// 四个圆头取景角标（tShot 图标的招牌元素）：中心线距边 140，臂长 104，线宽 26。
+func cornerBrackets() -> CGPath {
+    let inset: CGFloat = 140
+    let arm: CGFloat = 104
+    let lo = inset
+    let hi = canvas - inset
     let path = CGMutablePath()
-    for i in 0...segments {
-        let t = CGFloat(i) / CGFloat(segments) * 2 * .pi
-        let c = cos(t), s = sin(t)
-        let x = center.x + a * (c >= 0 ? 1 : -1) * pow(abs(c), 2 / n)
-        let y = center.y + b * (s >= 0 ? 1 : -1) * pow(abs(s), 2 / n)
-        if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
-    }
-    path.closeSubpath()
+    // 左上
+    path.move(to: CGPoint(x: lo + arm, y: hi))
+    path.addLine(to: CGPoint(x: lo, y: hi))
+    path.addLine(to: CGPoint(x: lo, y: hi - arm))
+    // 右上
+    path.move(to: CGPoint(x: hi - arm, y: hi))
+    path.addLine(to: CGPoint(x: hi, y: hi))
+    path.addLine(to: CGPoint(x: hi, y: hi - arm))
+    // 右下
+    path.move(to: CGPoint(x: hi, y: lo + arm))
+    path.addLine(to: CGPoint(x: hi, y: lo))
+    path.addLine(to: CGPoint(x: hi - arm, y: lo))
+    // 左下
+    path.move(to: CGPoint(x: lo, y: lo + arm))
+    path.addLine(to: CGPoint(x: lo, y: lo))
+    path.addLine(to: CGPoint(x: lo + arm, y: lo))
     return path
 }
 
-/// 左花括号 `{`（右花括号按 x → 1024 - x 镜像）。
-func leftBracePath() -> CGPath {
-    let p = CGMutablePath()
-    let armX: CGFloat = 452
-    let stemX: CGFloat = 364
-    let tipX: CGFloat = 288
-    let top: CGFloat = 752
-    let bottom: CGFloat = 272
-    p.move(to: CGPoint(x: armX, y: top))
-    p.addCurve(to: CGPoint(x: stemX, y: 648),
-               control1: CGPoint(x: 392, y: top), control2: CGPoint(x: stemX, y: 716))
-    p.addLine(to: CGPoint(x: stemX, y: 578))
-    p.addCurve(to: CGPoint(x: tipX, y: 512),
-               control1: CGPoint(x: stemX, y: 544), control2: CGPoint(x: 330, y: 512))
-    p.addCurve(to: CGPoint(x: stemX, y: 446),
-               control1: CGPoint(x: 330, y: 512), control2: CGPoint(x: stemX, y: 480))
-    p.addLine(to: CGPoint(x: stemX, y: 376))
-    p.addCurve(to: CGPoint(x: armX, y: bottom),
-               control1: CGPoint(x: stemX, y: 308), control2: CGPoint(x: 392, y: bottom))
-    return p
+// 地球：略偏左下的白色实心球
+let globeCenter = CGPoint(x: 436, y: 424)
+let globeRadius: CGFloat = 204
+let globeLineWidth: CGFloat = 26
+
+// 小抓手：一只圆润的三指爪从右上方伸下来，勾住地球的右上沿
+let clawWidth: CGFloat = 58          // 每根手指的笔画粗细
+let clawHubCenter = CGPoint(x: 716, y: 712)
+let clawHubRadius: CGFloat = 76      // 手背/掌根那坨圆润的橙色
+
+/// 三根手指（圆头粗笔画，从左到右依次勾住地球顶 / 右上 / 右沿）。
+func clawFingers() -> [CGPath] {
+    var fingers: [CGPath] = []
+
+    // ① 最长的一根：越过球顶再往下勾
+    let f1 = CGMutablePath()
+    f1.move(to: CGPoint(x: 706, y: 738))
+    f1.addCurve(to: CGPoint(x: 452, y: 606),
+                control1: CGPoint(x: 612, y: 806),
+                control2: CGPoint(x: 474, y: 766))
+    fingers.append(f1)
+
+    // ② 中间一根：勾在球的右上象限
+    let f2 = CGMutablePath()
+    f2.move(to: CGPoint(x: 724, y: 700))
+    f2.addCurve(to: CGPoint(x: 560, y: 548),
+                control1: CGPoint(x: 628, y: 700),
+                control2: CGPoint(x: 582, y: 660))
+    fingers.append(f2)
+
+    // ③ 最短的一根：贴着球的右沿
+    let f3 = CGMutablePath()
+    f3.move(to: CGPoint(x: 736, y: 652))
+    f3.addCurve(to: CGPoint(x: 614, y: 466),
+                control1: CGPoint(x: 706, y: 580),
+                control2: CGPoint(x: 678, y: 536))
+    fingers.append(f3)
+
+    return fingers
 }
 
-func mirrored(_ path: CGPath) -> CGPath {
-    var transform = CGAffineTransform(translationX: 1024, y: 0).scaledBy(x: -1, y: 1)
-    return path.copy(using: &transform) ?? path
+func stroked(_ path: CGPath, width: CGFloat) -> CGPath {
+    path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)
+}
+
+/// 用底色重画一遍 = 在当前上下文里挖空给定路径（调用前已 clip 到要挖的区域）。
+func carve(_ ctx: CGContext, _ region: CGPath) {
+    ctx.saveGState()
+    ctx.addPath(region)
+    ctx.clip()
+    ctx.beginPath()
+    drawBackdrop(in: ctx)
+    ctx.restoreGState()
 }
 
 func drawIcon(in ctx: CGContext) {
     ctx.setAllowsAntialiasing(true)
     ctx.setShouldAntialias(true)
     ctx.interpolationQuality = .high
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
 
-    let tileCenter = CGPoint(x: 512, y: 512)
-    let tileHalf: CGFloat = 412  // 四周留 100 设计单位 → 约 9.8% 留白
-    let tile = squirclePath(center: tileCenter, a: tileHalf, b: tileHalf, n: 5)
-    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    // 1) 铺满画布的圆角方形底板（圆角半径 225，四角透明）
+    let tile = CGPath(roundedRect: CGRect(x: 0, y: 0, width: canvas, height: canvas),
+                      cornerWidth: 225, cornerHeight: 225, transform: nil)
 
-    // 1) 柔和投影（先画一次带阴影的底板，影子落在留白里）
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -16), blur: 30, color: rgb(0x0B1030, alpha: 0.32))
-    ctx.addPath(tile)
-    ctx.setFillColor(rgb(0x3E4FE0))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // 2) 渐变底板：左上亮靛蓝 → 右下深靛紫
     ctx.saveGState()
     ctx.addPath(tile)
     ctx.clip()
-    let baseColors = [rgb(0x5C7CFF), rgb(0x3F55F2), rgb(0x3326B8)] as CFArray
-    let gradient = CGGradient(colorsSpace: colorSpace, colors: baseColors, locations: [0, 0.55, 1])!
-    ctx.drawLinearGradient(gradient,
-                           start: CGPoint(x: 240, y: 850),
-                           end: CGPoint(x: 830, y: 180),
-                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-
-    // 3) 顶部柔和内高光（径向，越往上越亮一点，避免扁平）
-    let glowColors = [rgb(0xFFFFFF, alpha: 0.24), rgb(0xFFFFFF, alpha: 0)] as CFArray
-    let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0, 1])!
-    ctx.drawRadialGradient(glow,
-                           startCenter: CGPoint(x: 430, y: 800), startRadius: 0,
-                           endCenter: CGPoint(x: 430, y: 800), endRadius: 520,
-                           options: [])
-
-    // 4) 底部压暗，给图标一点落地感
-    let shadeColors = [rgb(0x14105A, alpha: 0), rgb(0x14105A, alpha: 0.28)] as CFArray
-    let shade = CGGradient(colorsSpace: colorSpace, colors: shadeColors, locations: [0, 1])!
-    ctx.drawLinearGradient(shade,
-                           start: CGPoint(x: 512, y: 330),
-                           end: CGPoint(x: 512, y: 100),
-                           options: [])
-
-    // 5) 内描边：细白线让边缘在浅色/深色桌面上都立得住
-    ctx.addPath(tile)
-    ctx.setStrokeColor(rgb(0xFFFFFF, alpha: 0.22))
-    ctx.setLineWidth(8)
-    ctx.strokePath()
+    drawBackdrop(in: ctx)
     ctx.restoreGState()
 
-    // 6) 白色符号：{ → }
-    let symbolStroke: CGFloat = 56
-    let arrowStroke: CGFloat = 48
-    let brace = leftBracePath()
-    let arrow = CGMutablePath()
-    arrow.move(to: CGPoint(x: 456, y: 512))
-    arrow.addLine(to: CGPoint(x: 568, y: 512))
-    arrow.move(to: CGPoint(x: 568, y: 512))
-    arrow.addLine(to: CGPoint(x: 522, y: 466))
-    arrow.move(to: CGPoint(x: 568, y: 512))
-    arrow.addLine(to: CGPoint(x: 522, y: 558))
+    // 2) 地球：白色实心球
+    ctx.setFillColor(symbolWhite)
+    ctx.fillEllipse(in: CGRect(x: globeCenter.x - globeRadius, y: globeCenter.y - globeRadius,
+                               width: globeRadius * 2, height: globeRadius * 2))
 
+    // 3) 挖出经纬线（赤道 + 一条竖向经线圈），裁剪限制在球内，球的外轮廓保持完整
+    var lines = CGMutablePath()
+    lines.move(to: CGPoint(x: globeCenter.x - globeRadius, y: globeCenter.y))
+    lines.addLine(to: CGPoint(x: globeCenter.x + globeRadius, y: globeCenter.y))
+    let meridianRect = CGRect(x: globeCenter.x - 92, y: globeCenter.y - globeRadius,
+                              width: 184, height: globeRadius * 2)
+    lines.addEllipse(in: meridianRect)
+    let lineRegion = stroked(lines, width: globeLineWidth)
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -8), blur: 16, color: rgb(0x0B1030, alpha: 0.30))
-    ctx.setStrokeColor(rgb(0xFFFFFF))
-    ctx.setLineCap(.round)
-    ctx.setLineJoin(.round)
-    ctx.setLineWidth(symbolStroke)
-    ctx.addPath(brace)
-    ctx.strokePath()
-    ctx.addPath(mirrored(brace))
-    ctx.strokePath()
-    ctx.setLineWidth(arrowStroke)
-    ctx.addPath(arrow)
-    ctx.strokePath()
+    let innerDisc = CGPath(ellipseIn: CGRect(x: globeCenter.x - (globeRadius - globeLineWidth / 2),
+                                             y: globeCenter.y - (globeRadius - globeLineWidth / 2),
+                                             width: (globeRadius - globeLineWidth / 2) * 2,
+                                             height: (globeRadius - globeLineWidth / 2) * 2),
+                           transform: nil)
+    ctx.addPath(innerDisc)
+    ctx.clip()
+    carve(ctx, lineRegion)
     ctx.restoreGState()
+
+    // 4) 钩爪 + 手背：暖橙色圆头粗笔画，压在白色地球上（橙 / 白强对比，不用再加描边）
+    let fingerPaths = clawFingers().map { stroked($0, width: clawWidth) }
+    ctx.setFillColor(accentOrange)
+    for p in fingerPaths { ctx.addPath(p); ctx.fillPath() }
+    ctx.fillEllipse(in: CGRect(x: clawHubCenter.x - clawHubRadius, y: clawHubCenter.y - clawHubRadius,
+                               width: clawHubRadius * 2, height: clawHubRadius * 2))
+
+    // 5) 四角取景角标
+    ctx.setStrokeColor(bracketColor)
+    ctx.setLineWidth(26)
+    ctx.addPath(cornerBrackets())
+    ctx.strokePath()
 }
 
 // MARK: - 输出 PNG / iconset / icns
 
 func writePNG(size: Int, to url: URL) {
-    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
-                              bytesPerRow: 0, space: colorSpace,
+                              bytesPerRow: 0, space: sRGB,
                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
         fatalError("无法创建 \(size)×\(size) 位图上下文")
     }
