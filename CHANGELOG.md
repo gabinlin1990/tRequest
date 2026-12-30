@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+### 新增（0.3 工程化：i18n —— App 层界面文案 zh-Hans + en 双语、L10n 机制、语言设置，`feat/i18n`）
+
+**机制（新 `Sources/TRequestApp/L10n.swift`）**
+- `AppLanguage`：`.system` / `.simplifiedChinese`（`"zh-Hans"`）/ `.english`（`"en"`）；`displayName` 给设置窗下拉（「跟随系统 / Follow System」随语言，语言自称「简体中文」「English」不翻）。存储 `UserDefaults` 键 `appLanguage`（默认 `.system`，缺省 / 未知原始值回退）。
+- `L10n.effectiveLanguage`：测试 override > 显式设置 > `.system` 看 `Locale.preferredLanguages.first`（`zh*` → 简体中文，其余 → 英文）；进程内缓存，`language` setter / override / `invalidateCache()` 失效。
+- 文案表 = 调用点即表：`L10n.t("中文", "English")`（不需要 key 文件 / `.strings` 资源）；`L10n.tf(zh, en, args...)` / `String(format: L10n.t(..), ..)` 处理占位符；`L10n.t(language:preferredLanguages:zh:en:)` 纯函数；`L10n.isChinese`（英文下 `HistoryFormatting` 日期格式换 `en_US_POSIX` locale）；`L10n.normalize(_:)`。`CommandMenu` 用 `LocalizedStringKey(L10n.t(..))`。
+- 切换刷新：`L10n.language` setter 写 UserDefaults + 值真变了才发 `tRequest.languageDidChange`；`AppModel` 新增 `@Published var appLanguage`、`installLanguageObserver()`（`init` 里挂通知）、`setAppLanguage(_:)`、`syncLanguageState()`（同步 `appLanguage` / 未打开项目占位 `projectName` / `refreshUndoState()` 的撤销·重做菜单标题）；观察 AppModel 的视图（主窗、设置窗、`.environmentObject(model)` 的辅助窗与 sheet）自动重算。`HelpView`（无 model、`items` 为 `let`）重开生效；已生成为字符串的状态消息（`message` / `statusMessage` / Git·Runner 操作说明）不重写。
+- 设置窗（`SettingsView.languageSection`，AppWindows.swift）新增「语言」区：Picker「界面语言」→ `model.setAppLanguage(_:)`。
+
+**全 App 文案抽取**
+- `Sources/TRequestApp/**` 里面向用户的中文文案全部改 `L10n.t(zh, en)`：约 1256 处 `L10n.t` / `L10n.tf` 调用，覆盖 38 个源码文件——`AppModel`（149 处：状态消息 / 面板 title·message·prompt / 默认名）及 `+Git` / `+ImportExport` / `+Runner` / `+WebSocket`、`TRequestApp.swift`（菜单 / 关于面板 credits）、`AppWindows.swift`（设置窗 / HelpView 快捷键表）、`ContentView`、`SidebarView`、`Components`、`RequestEditorView`、`BodyEditor*`、`GraphQL*`、`ScriptEditor*`、`ResponsePanelView`、`ResponseImageView`、`SSE*`、`WebSocket*`、`GitPanelView`、`GitSupport`（`GitErrorText` 15 case / `GitTimeFormat` 相对时间 / `GitDiffSupport` / `GitChangeSection`）、`RunnerView` / `RunnerSupport`、`HistoryView`（`HistoryFormatting`）、`ImportExportSupport` / `ImportExportViews`、`CredentialManagerView`、`EnvironmentManagerView`、`ScopeSettingsView`、`NetworkSettingsView`（含 `validate` 文案）、`CurlImportView`、`OAuth2Authorizer`、`CookieSupport` / `CookieViews`。
+- 保留不翻：`RequestTab` / `ResponseTab` / `ScriptPhaseTab` / `SettingsSection` 枚举 `rawValue`（稳定标识，界面走已本地化的 `title(for:)`）、产品名 / HTTP 方法 / MIME / `Cookie`·`GraphQL`·`SSE`·`WebSocket`·`cURL` 等专名、快捷键符号、示例 URL。
+- 纯逻辑 Support 里 `static let` 改成计算属性避免语言定死：`GraphQLResponsePresentation.truncationNote`、`WSDisplaySupport` 关闭码表、`ImportExportSupport.defaultPostmanEnvironmentName`；`GitTimeFormat.relative` / `GitErrorText.fileList` 英文按复数分支（中文输出不变）。
+- 规则 / 英文术语表 / 覆盖与未抽部分：新 **`docs/I18N.md`**；`docs/ARCHITECTURE.md` §0 界面语言改写 + 新增 §15；`docs/ROADMAP.md` 0.3 i18n ✅ + 计数；README 头部 + 文档入口。
+- 未抽（写进 I18N.md §5）：`TRequestCore` 的错误 / 警告 / 校验文案（App 层 `describe(error)` 落回中文 `localizedDescription`）、`AppUpdaterUI` 更新区文案。
+
+**测试**（App 370 → 391，+21 项 `Tests/TRequestAppTests/L10nTests.swift`；Core 1347 不变）
+- 语言设置读写（默认 `.system` / 存 `appLanguage` / 未知值回退）、`resolve` 纯解析（`zh*` → zh-Hans、en/ja/fr/空 → en、显式设置、override 优先、未知 override 归一）、override 生效 / 重置 / 缓存失效、`t` / `tf` 中英输出、通知（值变才发 / override 也发）、`displayName`、AppModel 联动（读存储、`setAppLanguage` 持久化 + 占位标题、外部改设置跟通知刷新、撤销菜单标题本地化、已开项目不重写 `projectName`）。
+- 26 个原先断言中文文案的 App 测试文件 `setUp` 里 `L10n.setLanguageOverride(.simplifiedChinese)` 钉死中文（不依赖宿主 / CI 语言）；中文参数逐字符保留所以既有断言不改。
+- 合并后 `bash scripts/test.sh` 1738 绿（Core 1347 + App 391）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-i18n-dd build` BUILD SUCCEEDED 0 warning。未起 GUI（界面渲染 / 菜单即时刷新只编译与单测推断）。
+
 ### 新增（0.3 协议：WebSocket App 接线 —— 请求区 WS 模式 / 消息时间线 / 发送框 / 连接·断开，`feat/websocket-ui`）
 
 **请求编辑区（四选模式）**

@@ -29,17 +29,17 @@ extension AppModel {
     /// 文件菜单「导入 OpenAPI…」：选一个 .json / .yaml / .yml 文件。
     func chooseOpenAPIImportFile() {
         guard store != nil else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return
         }
         let panel = NSOpenPanel()
-        panel.title = "导入 OpenAPI"
-        panel.message = "选择 OpenAPI 3.0 / 3.1 文档（JSON 或 YAML，最大 10 MB）"
+        panel.title = L10n.t("导入 OpenAPI", "Import OpenAPI")
+        panel.message = L10n.t("选择 OpenAPI 3.0 / 3.1 文档（JSON 或 YAML，最大 10 MB）", "Choose an OpenAPI 3.0 / 3.1 document (JSON or YAML, up to 10 MB)")
         panel.allowedContentTypes = Self.openAPIImportContentTypes
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.prompt = "导入"
+        panel.prompt = L10n.t("导入", "Import")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await stageOpenAPIImport(from: url) }
     }
@@ -47,17 +47,17 @@ extension AppModel {
     /// 文件菜单「导入 Postman…」：选 Postman Collection v2.1 或 Postman Environment 的 JSON。
     func choosePostmanImportFile() {
         guard store != nil else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return
         }
         let panel = NSOpenPanel()
-        panel.title = "导入 Postman"
-        panel.message = "选择 Postman Collection v2.1 或 Postman Environment 的 JSON 文件（最大 10 MB）"
+        panel.title = L10n.t("导入 Postman", "Import Postman")
+        panel.message = L10n.t("选择 Postman Collection v2.1 或 Postman Environment 的 JSON 文件（最大 10 MB）", "Choose a Postman Collection v2.1 or Postman Environment JSON file (up to 10 MB)")
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.prompt = "导入"
+        panel.prompt = L10n.t("导入", "Import")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await stagePostmanImport(from: url) }
     }
@@ -65,7 +65,7 @@ extension AppModel {
     /// 后台读文件 + 解析 OpenAPI（≤10 MB，超限 / 读不了 / 解析失败都变成带错误的计划），回主线程设 `importPlan`。
     func stageOpenAPIImport(from url: URL) async {
         guard store != nil else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return
         }
         let existingNames = collections.map(\.name)
@@ -94,7 +94,7 @@ extension AppModel {
     /// 后台读文件 + 解析 Postman（自动识别 Collection / Environment），回主线程设 `importPlan`。
     func stagePostmanImport(from url: URL) async {
         guard store != nil else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return
         }
         let existingCollectionNames = collections.map(\.name)
@@ -135,14 +135,16 @@ extension AppModel {
         importPlan = nil
         guard plan.isSuccess else { return false }
         guard let store else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return false
         }
 
         var importedCollections: [CollectionGroup] = []
         if !plan.collections.isEmpty {
             flushDraftQuietly()
-            let actionName = plan.kind == .openAPI ? "导入 OpenAPI" : "导入 Postman"
+            let actionName = plan.kind == .openAPI
+                ? L10n.t("导入 OpenAPI", "Import OpenAPI")
+                : L10n.t("导入 Postman", "Import Postman")
             let ok = applyCollectionChange(named: actionName) { collections in
                 let names = ImportExportSupport.uniqueNames(
                     plan.collections.map(\.name),
@@ -168,7 +170,7 @@ extension AppModel {
                 do {
                     try store.save(environment: candidate)
                 } catch {
-                    message = "保存环境失败：\(ImportExportSupport.describe(error))"
+                    message = L10n.t("保存环境失败：\(ImportExportSupport.describe(error))", "Failed to save environment: \(ImportExportSupport.describe(error))")
                     if importedEnvironmentNames.isEmpty && importedCollections.isEmpty {
                         return false
                     }
@@ -202,12 +204,12 @@ extension AppModel {
     /// 项目里一个请求都没有时只提示、不弹 sheet。
     func beginOpenAPIExport(scopeCollectionID: UUID? = nil) {
         guard store != nil else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return
         }
         let totalRequests = collections.reduce(0) { $0 + $1.flattenedRequests().count }
         guard totalRequests > 0 else {
-            message = "项目里还没有请求，无法导出 OpenAPI"
+            message = L10n.t("项目里还没有请求，无法导出 OpenAPI", "There are no requests in this project yet — nothing to export as OpenAPI")
             return
         }
         let scopes = ImportExportSupport.exportScopes(collections: collections, projectName: projectName)
@@ -246,12 +248,12 @@ extension AppModel {
     func chooseOpenAPIExportDestination() {
         guard let sheet = exportSheet, !sheet.isExporting, sheet.outcome == nil else { return }
         let panel = NSSavePanel()
-        panel.title = "导出 OpenAPI"
-        panel.message = "选择导出的 OpenAPI JSON 文件位置"
+        panel.title = L10n.t("导出 OpenAPI", "Export OpenAPI")
+        panel.message = L10n.t("选择导出的 OpenAPI JSON 文件位置", "Choose where to save the exported OpenAPI JSON file")
         panel.nameFieldStringValue = sheet.suggestedFilename
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
-        panel.prompt = "导出"
+        panel.prompt = L10n.t("导出", "Export")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await exportOpenAPI(scopeID: sheet.selectedScopeID, to: url) }
     }
@@ -293,7 +295,7 @@ extension AppModel {
             let text = ImportExportSupport.describe(error)
             latest.errorMessage = text
             exportSheet = latest
-            message = "导出 OpenAPI 失败：\(text)"
+            message = L10n.t("导出 OpenAPI 失败：\(text)", "OpenAPI export failed: \(text)")
         }
     }
 

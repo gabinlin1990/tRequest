@@ -10,6 +10,11 @@ final class CLIEntryTests: XCTestCase {
 
     // MARK: - 不该被拦截（交回原启动流程）
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testEmptyArgumentsFallThroughToGUI() {
         XCTAssertNil(CLIEntry.runIfRequested(arguments: ["/Applications/tRequest.app/Contents/MacOS/tRequest"]))
     }

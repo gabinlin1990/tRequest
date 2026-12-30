@@ -97,10 +97,10 @@ enum GitChangeSection: String, CaseIterable, Equatable, Hashable {
 
     var title: String {
         switch self {
-        case .conflicted: return "冲突"
-        case .staged: return "已暂存"
-        case .modified: return "修改"
-        case .untracked: return "未跟踪"
+        case .conflicted: return L10n.t("冲突", "Conflict")
+        case .staged: return L10n.t("已暂存", "Staged")
+        case .modified: return L10n.t("修改", "Modified")
+        case .untracked: return L10n.t("未跟踪", "Untracked")
         }
     }
 
@@ -177,51 +177,96 @@ enum GitErrorText {
     /// 文件列表摘要：最多列 4 个，其余写「等 N 个」。
     static func fileList(_ files: [String], limit: Int = 4) -> String {
         guard !files.isEmpty else { return "" }
-        let shown = files.prefix(limit).joined(separator: "、")
-        return files.count > limit ? "\(shown) 等 \(files.count) 个" : shown
+        let shown = files.prefix(limit).joined(separator: L10n.t("、", ", "))
+        return files.count > limit
+            ? L10n.t("\(shown) 等 \(files.count) 个", "\(shown) and \(files.count - limit) more")
+            : shown
     }
 
     /// 把 `GitError`（或任意错误）映射成界面用的中文提示。
     static func message(for error: Error) -> String {
         guard let git = error as? GitError else {
-            return "Git 操作失败：\(error.localizedDescription)"
+            return L10n.t(
+                "Git 操作失败：\(error.localizedDescription)",
+                "Git operation failed: \(error.localizedDescription)"
+            )
         }
         switch git {
         case .gitNotFound(let path):
-            return "找不到 git（\(path)）：请先安装 Xcode 命令行工具（xcode-select --install）"
+            return L10n.t(
+                "找不到 git（\(path)）：请先安装 Xcode 命令行工具（xcode-select --install）",
+                "Git not found at \(path). Install the Xcode Command Line Tools (xcode-select --install) first."
+            )
         case .notARepository(let path):
-            return "当前项目不是 Git 仓库：\(path)"
+            return L10n.t(
+                "当前项目不是 Git 仓库：\(path)",
+                "The current project isn't a Git repository: \(path)"
+            )
         case .invalidArgument(let message):
-            return "Git 参数不合法：\(message)"
+            return L10n.t("Git 参数不合法：\(message)", "Invalid Git argument: \(message)")
         case .timeout(let command, let seconds):
-            return "Git 命令超时（\(command)，\(formatSeconds(seconds)) 秒），已终止"
+            return L10n.t(
+                "Git 命令超时（\(command)，\(formatSeconds(seconds)) 秒），已终止",
+                "Git command timed out (\(command), \(formatSeconds(seconds))s) and was terminated"
+            )
         case .commandFailed(let command, let exitCode, let stderrSummary):
             if stderrSummary.isEmpty {
-                return "Git 命令失败（\(command)，退出码 \(exitCode)）"
+                return L10n.t(
+                    "Git 命令失败（\(command)，退出码 \(exitCode)）",
+                    "Git command failed (\(command), exit code \(exitCode))"
+                )
             }
-            return "Git 命令失败（\(command)，退出码 \(exitCode)）：\(stderrSummary)"
+            return L10n.t(
+                "Git 命令失败（\(command)，退出码 \(exitCode)）：\(stderrSummary)",
+                "Git command failed (\(command), exit code \(exitCode)): \(stderrSummary)"
+            )
         case .conflict(let files):
-            return "合并冲突（\(files.count) 个文件）：\(fileList(files))。已保留冲突标记、未自动解决——请手动编辑解决后用终端 / git 收尾，或点「中止合并」。"
+            let fileCountText = files.count == 1 ? "1 file" : "\(files.count) files"
+            return L10n.t(
+                "合并冲突（\(files.count) 个文件）：\(fileList(files))。已保留冲突标记、未自动解决——请手动编辑解决后用终端 / git 收尾，或点「中止合并」。",
+                "Merge conflict (\(fileCountText)): \(fileList(files)). Conflict markers were left in place and nothing was resolved automatically — resolve them by hand, then finish in a terminal or with git, or click “Abort Merge”."
+            )
         case .noRemote:
-            return "仓库没有配置远端（remote）：先在终端添加远端（git remote add origin <url>）再拉取 / 推送。"
+            return L10n.t(
+                "仓库没有配置远端（remote）：先在终端添加远端（git remote add origin <url>）再拉取 / 推送。",
+                "This repository has no remote configured: add one in a terminal (git remote add origin <url>) before pulling or pushing."
+            )
         case .noUpstream(let branch):
-            return "分支 \(branch) 没有上游分支：首次推送请用「推送并设上游」（git push -u）。"
+            return L10n.t(
+                "分支 \(branch) 没有上游分支：首次推送请用「推送并设上游」（git push -u）。",
+                "Branch \(branch) has no upstream branch: for the first push use “Push and Set Upstream” (git push -u)."
+            )
         case .authFailed(let stderrSummary):
-            let detail = stderrSummary.isEmpty ? "" : "（\(stderrSummary)）"
-            return "需要 Git 凭据 / 账号：tRequest 不会弹交互输入，请先在终端配置 SSH key 或 credential helper 并确认能访问远端\(detail)"
+            let detail = stderrSummary.isEmpty ? "" : L10n.t("（\(stderrSummary)）", " (\(stderrSummary))")
+            return L10n.t(
+                "需要 Git 凭据 / 账号：tRequest 不会弹交互输入，请先在终端配置 SSH key 或 credential helper 并确认能访问远端\(detail)",
+                "Git credentials are required: tRequest never prompts interactively — configure an SSH key or a credential helper in a terminal and make sure the remote is reachable\(detail)"
+            )
         case .identityMissing(let stderrSummary):
-            let detail = stderrSummary.isEmpty ? "" : "（\(stderrSummary)）"
-            return "未配置 git user.name / user.email：请先 `git config --global user.name` 与 `user.email` 再提交\(detail)"
+            let detail = stderrSummary.isEmpty ? "" : L10n.t("（\(stderrSummary)）", " (\(stderrSummary))")
+            return L10n.t(
+                "未配置 git user.name / user.email：请先 `git config --global user.name` 与 `user.email` 再提交\(detail)",
+                "git user.name / user.email isn't configured: run `git config --global user.name` and `user.email` before committing\(detail)"
+            )
         case .nothingToCommit:
-            return "没有可提交的改动：请先暂存要提交的文件。"
+            return L10n.t(
+                "没有可提交的改动：请先暂存要提交的文件。",
+                "Nothing to commit: stage the files you want to commit first."
+            )
         case .fastForwardNotPossible:
-            return "无法快进拉取：本地与远端已分叉（没有进入合并状态）。可改用「合并并拉取」——冲突只提示，不会自动合并。"
+            return L10n.t(
+                "无法快进拉取：本地与远端已分叉（没有进入合并状态）。可改用「合并并拉取」——冲突只提示，不会自动合并。",
+                "Can't fast-forward: the local and remote branches have diverged (no merge was started). Use “Merge and Pull” instead — conflicts are reported, never merged automatically."
+            )
         case .branchNotFound(let name):
-            return "分支不存在：\(name)"
+            return L10n.t("分支不存在：\(name)", "Branch not found: \(name)")
         case .detachedHEAD:
-            return "当前处于 detached HEAD：无法确定要操作的分支，请先切到一个本地分支。"
+            return L10n.t(
+                "当前处于 detached HEAD：无法确定要操作的分支，请先切到一个本地分支。",
+                "You're on a detached HEAD: there's no branch to work on — switch to a local branch first."
+            )
         case .noMergeInProgress:
-            return "当前没有进行中的合并。"
+            return L10n.t("当前没有进行中的合并。", "There's no merge in progress.")
         }
     }
 
@@ -283,10 +328,19 @@ enum GitTimeFormat {
     static func relative(_ date: Date?, now: Date = Date()) -> String {
         guard let date else { return "" }
         let seconds = now.timeIntervalSince(date)
-        if seconds < 60 { return "刚刚" }
-        if seconds < 3600 { return "\(Int(seconds / 60)) 分钟前" }
-        if seconds < 86_400 { return "\(Int(seconds / 3600)) 小时前" }
-        if seconds < 86_400 * 30 { return "\(Int(seconds / 86_400)) 天前" }
+        if seconds < 60 { return L10n.t("刚刚", "Just now") }
+        if seconds < 3600 {
+            let minutes = Int(seconds / 60)
+            return L10n.t("\(minutes) 分钟前", minutes == 1 ? "1 minute ago" : "\(minutes) minutes ago")
+        }
+        if seconds < 86_400 {
+            let hours = Int(seconds / 3600)
+            return L10n.t("\(hours) 小时前", hours == 1 ? "1 hour ago" : "\(hours) hours ago")
+        }
+        if seconds < 86_400 * 30 {
+            let days = Int(seconds / 86_400)
+            return L10n.t("\(days) 天前", days == 1 ? "1 day ago" : "\(days) days ago")
+        }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
@@ -299,6 +353,6 @@ enum GitTimeFormat {
         var parts: [String] = []
         if let ahead, ahead > 0 { parts.append("↑\(ahead)") }
         if let behind, behind > 0 { parts.append("↓\(behind)") }
-        return parts.isEmpty ? "已同步" : parts.joined(separator: " ")
+        return parts.isEmpty ? L10n.t("已同步", "Up to date") : parts.joined(separator: " ")
     }
 }

@@ -21,6 +21,11 @@ final class ResponseImageViewTests: XCTestCase {
         ResponseBodyDisplay.classify(contentType: contentType, body: body(Self.png2x3))
     }
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testValidPNGDecodesWithImageIOAndReportsOriginalPixelSize() {
         let display = imageDisplay()
         XCTAssertEqual(display.kind, .image)

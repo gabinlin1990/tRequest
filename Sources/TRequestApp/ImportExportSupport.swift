@@ -51,17 +51,17 @@ enum ImportExportError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .fileTooLarge(let fileName, let bytes, let limitBytes):
-            return "文件「\(fileName)」有 \(ImportExportSupport.formatBytes(bytes))，超过 \(ImportExportSupport.formatBytes(limitBytes)) 上限，未导入"
+            return L10n.t("文件「\(fileName)」有 \(ImportExportSupport.formatBytes(bytes))，超过 \(ImportExportSupport.formatBytes(limitBytes)) 上限，未导入", "File “\(fileName)” is \(ImportExportSupport.formatBytes(bytes)), over the \(ImportExportSupport.formatBytes(limitBytes)) limit, so it wasn't imported")
         case .fileUnreadable(let fileName, let reason):
-            return "读取文件「\(fileName)」失败：\(reason)"
+            return L10n.t("读取文件「\(fileName)」失败：\(reason)", "Couldn't read “\(fileName)”: \(reason)")
         case .fileNotUTF8(let fileName):
-            return "文件「\(fileName)」不是 UTF-8 文本，无法解析"
+            return L10n.t("文件「\(fileName)」不是 UTF-8 文本，无法解析", "“\(fileName)” isn't UTF-8 text, so it can't be parsed")
         case .scopeNotFound:
-            return "找不到要导出的集合（可能已经被删掉）"
+            return L10n.t("找不到要导出的集合（可能已经被删掉）", "The collection to export can't be found (it may have been deleted)")
         case .noRequestsInScope(let scopeName):
-            return "\(scopeName)里还没有可导出的请求"
+            return L10n.t("\(scopeName)里还没有可导出的请求", "\(scopeName) has no requests to export")
         case .writeFailed(let fileName, let reason):
-            return "写入「\(fileName)」失败：\(reason)"
+            return L10n.t("写入「\(fileName)」失败：\(reason)", "Couldn't write “\(fileName)”: \(reason)")
         }
     }
 }
@@ -76,8 +76,8 @@ enum ImportPlanKind: String, Equatable, Sendable {
     var displayName: String {
         switch self {
         case .openAPI: return "OpenAPI"
-        case .postmanCollection: return "Postman 集合"
-        case .postmanEnvironment: return "Postman 环境"
+        case .postmanCollection: return L10n.t("Postman 集合", "Postman Collection")
+        case .postmanEnvironment: return L10n.t("Postman 环境", "Postman Environment")
         }
     }
 }
@@ -133,16 +133,16 @@ struct ImportPlan: Identifiable, Equatable, Sendable {
     var summaryText: String {
         var parts: [String] = []
         if !collections.isEmpty {
-            parts.append("\(collections.count) 个集合")
-            parts.append("\(requestCount) 个请求")
+            parts.append(L10n.t("\(collections.count) 个集合", "\(collections.count) collection(s)"))
+            parts.append(L10n.t("\(requestCount) 个请求", "\(requestCount) request(s)"))
         }
         if !environments.isEmpty {
-            parts.append("\(environments.count) 个环境")
+            parts.append(L10n.t("\(environments.count) 个环境", "\(environments.count) environment(s)"))
             if collections.isEmpty {
-                parts.append("\(variableCount) 个变量")
+                parts.append(L10n.t("\(variableCount) 个变量", "\(variableCount) variable(s)"))
             }
         }
-        return parts.isEmpty ? "没有可导入的内容" : parts.joined(separator: " · ")
+        return parts.isEmpty ? L10n.t("没有可导入的内容", "Nothing to Import") : parts.joined(separator: " · ")
     }
 }
 
@@ -164,7 +164,7 @@ enum ImportExportSupport {
     /// 导出范围里「整个项目」的固定 id。
     static let allScopeID = "all"
     /// Postman 环境缺少 name 时的默认名字。
-    static let defaultPostmanEnvironmentName = "Postman 环境"
+    static var defaultPostmanEnvironmentName: String { L10n.t("Postman 环境", "Postman Environment") }
 
     // MARK: 读文件
 
@@ -178,7 +178,7 @@ enum ImportExportSupport {
             throw ImportExportError.fileUnreadable(fileName: fileName, reason: error.localizedDescription)
         }
         if let isRegular = values.isRegularFile, !isRegular {
-            throw ImportExportError.fileUnreadable(fileName: fileName, reason: "不是普通文件")
+            throw ImportExportError.fileUnreadable(fileName: fileName, reason: L10n.t("不是普通文件", "Not a regular file"))
         }
         if let size = values.fileSize, size > maxBytes {
             throw ImportExportError.fileTooLarge(fileName: fileName, bytes: size, limitBytes: maxBytes)
@@ -207,7 +207,7 @@ enum ImportExportSupport {
         var result: [String] = []
         for raw in names {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let stem = trimmed.isEmpty ? "未命名" : trimmed
+            let stem = trimmed.isEmpty ? L10n.t("未命名", "Untitled") : trimmed
             var candidate = stem
             var suffix = 2
             while taken.contains(candidate) {
@@ -232,7 +232,7 @@ enum ImportExportSupport {
     static func makeOpenAPIPlan(text: String, sourceName: String, existingCollectionNames: [String]) -> ImportPlan {
         let result = OpenAPIImporter.importSpec(text)
         guard result.isSuccess else {
-            let errors = result.errors.isEmpty ? ["无法导入这份 OpenAPI 文档"] : result.errors
+            let errors = result.errors.isEmpty ? [L10n.t("无法导入这份 OpenAPI 文档", "Couldn't import this OpenAPI document")] : result.errors
             return ImportPlan(
                 kind: .openAPI,
                 sourceName: sourceName,
@@ -271,7 +271,7 @@ enum ImportExportSupport {
         }
         let result = PostmanImporter.parse(jsonData: text)
         guard result.isSuccess else {
-            let errors = result.errors.isEmpty ? ["无法识别为 Postman 集合或 Postman 环境"] : result.errors
+            let errors = result.errors.isEmpty ? [L10n.t("无法识别为 Postman 集合或 Postman 环境", "Not recognized as a Postman collection or Postman environment")] : result.errors
             return ImportPlan(
                 kind: .postmanCollection,
                 sourceName: sourceName,
@@ -318,17 +318,17 @@ enum ImportExportSupport {
         existingEnvironmentNames: [String]
     ) -> PostmanEnvironmentParseResult {
         guard value.objectMembers != nil else {
-            return PostmanEnvironmentParseResult(errors: ["不是合法的 Postman 环境：顶层不是 JSON 对象"])
+            return PostmanEnvironmentParseResult(errors: [L10n.t("不是合法的 Postman 环境：顶层不是 JSON 对象", "Not a valid Postman environment: the top level isn't a JSON object")])
         }
         guard let values = value.array("values") else {
-            return PostmanEnvironmentParseResult(errors: ["不是合法的 Postman 环境：缺少 values 数组"])
+            return PostmanEnvironmentParseResult(errors: [L10n.t("不是合法的 Postman 环境：缺少 values 数组", "Not a valid Postman environment: the values array is missing")])
         }
 
         var warnings: [String] = []
         let rawName = (value.string("name") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let baseName = rawName.isEmpty ? defaultPostmanEnvironmentName : rawName
         if rawName.isEmpty {
-            warnings.append("环境缺少 name，使用「\(defaultPostmanEnvironmentName)」")
+            warnings.append(L10n.t("环境缺少 name，使用「\(defaultPostmanEnvironmentName)」", "The environment has no name; using “\(defaultPostmanEnvironmentName)”"))
         }
         let uniqueName = uniqueNames([baseName], existing: Set(existingEnvironmentNames)).first ?? baseName
 
@@ -350,14 +350,14 @@ enum ImportExportSupport {
             if type == "secret" || type == "vault" {
                 // 明文凭证不写进项目文件：值留空，用户自己填或用凭证引用。
                 variables.append(KeyValueItem(key: key, value: "", enabled: enabled))
-                warnings.append("变量「\(key)」是 \(type)，值未导入（已留空，请手动填写或改用凭证引用）")
+                warnings.append(L10n.t("变量「\(key)」是 \(type)，值未导入（已留空，请手动填写或改用凭证引用）", "Variable “\(key)” is \(type): its value wasn't imported (it's left empty — fill it in manually or switch to a credential reference)"))
                 continue
             }
             let rawValue = item.member("value")?.exampleText ?? ""
             variables.append(KeyValueItem(key: key, value: rawValue, enabled: enabled))
         }
         if skipped > 0 {
-            warnings.append("跳过 \(skipped) 个缺少 key 的变量")
+            warnings.append(L10n.t("跳过 \(skipped) 个缺少 key 的变量", "Skipped \(skipped) variable(s) with no key"))
         }
 
         let environment = APIEnvironment(name: uniqueName, variables: variables)
@@ -398,21 +398,21 @@ enum ImportExportSupport {
         switch plan.kind {
         case .openAPI:
             let requestCount = importedCollections.reduce(0) { $0 + $1.flattenedRequests().count }
-            parts.append("已导入 OpenAPI「\(plan.title)」：\(importedCollections.count) 个集合、\(requestCount) 个请求")
+            parts.append(L10n.t("已导入 OpenAPI「\(plan.title)」：\(importedCollections.count) 个集合、\(requestCount) 个请求", "Imported OpenAPI “\(plan.title)”: \(importedCollections.count) collection(s), \(requestCount) request(s)"))
         case .postmanCollection:
             let requestCount = importedCollections.reduce(0) { $0 + $1.flattenedRequests().count }
-            parts.append("已导入 Postman 集合「\(plan.title)」：\(requestCount) 个请求")
+            parts.append(L10n.t("已导入 Postman 集合「\(plan.title)」：\(requestCount) 个请求", "Imported Postman collection “\(plan.title)”: \(requestCount) request(s)"))
         case .postmanEnvironment:
             let variableCount = plan.variableCount
-            parts.append("已导入 Postman 环境：\(variableCount) 个变量")
+            parts.append(L10n.t("已导入 Postman 环境：\(variableCount) 个变量", "Imported Postman environment: \(variableCount) variable(s)"))
         }
         if !importedEnvironmentNames.isEmpty {
-            let names = importedEnvironmentNames.map { "「\($0)」" }.joined(separator: "、")
-            parts.append("环境 \(names)")
+            let names = importedEnvironmentNames.map { L10n.t("「\($0)」", "“\($0)”") }.joined(separator: L10n.t("、", ", "))
+            parts.append(L10n.t("环境 \(names)", "environment \(names)"))
         }
-        var text = parts.joined(separator: "；")
+        var text = parts.joined(separator: L10n.t("；", "; "))
         if !plan.warnings.isEmpty {
-            text += "（\(plan.warnings.count) 条提示）"
+            text += L10n.t("（\(plan.warnings.count) 条提示）", " (\(plan.warnings.count) warning(s))")
         }
         return text
     }
@@ -427,7 +427,7 @@ enum ImportExportSupport {
             OpenAPIExportScope(
                 id: allScopeID,
                 collectionID: nil,
-                title: projectLabel.isEmpty ? "当前项目" : "当前项目（\(projectLabel)）",
+                title: projectLabel.isEmpty ? L10n.t("当前项目", "Current Project") : L10n.t("当前项目（\(projectLabel)）", "Current Project (\(projectLabel))"),
                 requestCount: total
             )
         ]
@@ -502,10 +502,10 @@ enum ImportExportSupport {
         let requestCount = selected.reduce(0) { $0 + $1.flattenedRequests().count }
         guard requestCount > 0 else {
             if scopeID == allScopeID {
-                throw ImportExportError.noRequestsInScope(scopeName: "项目")
+                throw ImportExportError.noRequestsInScope(scopeName: L10n.t("项目", "The project"))
             }
-            let name = selected.first?.name ?? "所选集合"
-            throw ImportExportError.noRequestsInScope(scopeName: "集合「\(name)」")
+            let name = selected.first?.name ?? L10n.t("所选集合", "The selected collection")
+            throw ImportExportError.noRequestsInScope(scopeName: L10n.t("集合「\(name)」", "Collection “\(name)”"))
         }
         let result = OpenAPIExporter.export(collections: selected, title: fallbackTitle)
         do {
@@ -524,12 +524,12 @@ enum ImportExportSupport {
     static func exportCompletionMessage(_ outcome: OpenAPIExportOutcome) -> String {
         var text: String
         if outcome.operationCount == 0 {
-            text = "已写出 OpenAPI 文件，但没有可写入的操作（见提示）"
+            text = L10n.t("已写出 OpenAPI 文件，但没有可写入的操作（见提示）", "OpenAPI file written, but there were no operations to write (see warnings)")
         } else {
-            text = "已导出 OpenAPI：\(outcome.operationCount) 个操作"
+            text = L10n.t("已导出 OpenAPI：\(outcome.operationCount) 个操作", "Exported OpenAPI: \(outcome.operationCount) operation(s)")
         }
         if !outcome.warnings.isEmpty {
-            text += "（\(outcome.warnings.count) 条提示）"
+            text += L10n.t("（\(outcome.warnings.count) 条提示）", " (\(outcome.warnings.count) warning(s))")
         }
         return text
     }
@@ -538,7 +538,7 @@ enum ImportExportSupport {
 
     /// 复制为代码后的状态栏提示（把生成时的第一条提醒也带上）。
     static func codeCopyMessage(requestName: String, generation: CodeGeneration) -> String {
-        var text = "已复制「\(requestName)」的 \(generation.language.displayName) 代码"
+        var text = L10n.t("已复制「\(requestName)」的 \(generation.language.displayName) 代码", "Copied \(generation.language.displayName) code for “\(requestName)”")
         if let warning = generation.warnings.first {
             text += " · \(warning)"
         }

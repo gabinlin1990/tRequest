@@ -17,11 +17,11 @@ enum SSEConnectionPhase: Equatable {
     /// 状态标签文案。
     var title: String {
         switch self {
-        case .connecting: return "连接中…"
-        case .open: return "在线"
-        case .closed: return "已结束"
-        case .failed: return "出错"
-        case .stopped: return "已停止"
+        case .connecting: return L10n.t("连接中…", "Connecting…")
+        case .open: return L10n.t("在线", "Live")
+        case .closed: return L10n.t("已结束", "Ended")
+        case .failed: return L10n.t("出错", "Error")
+        case .stopped: return L10n.t("已停止", "Stopped")
         }
     }
 
@@ -76,7 +76,7 @@ enum SSEDisplaySupport {
     static func listPreview(of event: SSEEvent, limit: Int = SSEModelLimits.previewCharacterLimit) -> String {
         let collapsed = event.data.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         if collapsed.isEmpty {
-            return event.data.isEmpty ? "（空 data）" : "（空白 data）"
+            return event.data.isEmpty ? L10n.t("（空 data）", "(empty data)") : L10n.t("（空白 data）", "(whitespace only)")
         }
         guard limit > 0 else { return "" }
         if collapsed.count <= limit { return collapsed }
@@ -112,9 +112,9 @@ enum SSEDisplaySupport {
     /// 事件计数文案：`事件 12`；有被挤掉的旧事件时补 `（保留最近 500 个）`。
     static func eventCountText(total: Int, retained: Int, dropped: Int) -> String {
         if dropped > 0 {
-            return "事件 \(total)（界面保留最近 \(retained) 个）"
+            return L10n.t("事件 \(total)（界面保留最近 \(retained) 个）", "Events \(total) (latest \(retained) kept)")
         }
-        return "事件 \(total)"
+        return L10n.t("事件 \(total)", "Events \(total)")
     }
 
     private static let timestampFormatter: DateFormatter = {

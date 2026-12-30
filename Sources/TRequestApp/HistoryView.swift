@@ -20,7 +20,7 @@ enum HistoryWindow {
         }
         let hosting = NSHostingController(rootView: HistoryView().environmentObject(model))
         let candidate = NSWindow(contentViewController: hosting)
-        candidate.title = "请求历史"
+        candidate.title = L10n.t("请求历史", "Request History")
         candidate.identifier = NSUserInterfaceItemIdentifier(windowIdentifier)
         candidate.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         candidate.setContentSize(NSSize(width: 900, height: 560))
@@ -51,9 +51,9 @@ struct HistoryView: View {
         Group {
             if model.projectURL == nil {
                 ContentUnavailableView {
-                    Label("没有打开项目", systemImage: "folder")
+                    Label(L10n.t("没有打开项目", "No Project Open"), systemImage: "folder")
                 } description: {
-                    Text("先在主窗口新建或打开一个项目，这里会显示它的请求历史。")
+                    Text(L10n.t("先在主窗口新建或打开一个项目，这里会显示它的请求历史。", "Create or open a project in the main window — its request history is shown here."))
                 }
             } else if model.historyEntries.isEmpty {
                 emptyState
@@ -80,15 +80,15 @@ struct HistoryView: View {
             searchText = ""
             syncSelection()
         }
-        .alert("清空历史？", isPresented: $confirmClear) {
-            Button("取消", role: .cancel) {}
-            Button("清空", role: .destructive) {
+        .alert(L10n.t("清空历史？", "Clear History?"), isPresented: $confirmClear) {
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+            Button(L10n.t("清空", "Clear"), role: .destructive) {
                 if model.clearHistory() {
                     selectedID = nil
                 }
             }
         } message: {
-            Text("将删除这个项目的全部 \(model.historyEntries.count) 条请求历史（.trequest/history/history.json），不能撤销。")
+            Text(L10n.t("将删除这个项目的全部 \(model.historyEntries.count) 条请求历史（.trequest/history/history.json），不能撤销。", "This deletes all \(model.historyEntries.count) request history entries for this project (.trequest/history/history.json). It can't be undone."))
         }
     }
 
@@ -96,9 +96,9 @@ struct HistoryView: View {
 
     private var emptyState: some View {
         ContentUnavailableView {
-            Label("还没有历史记录", systemImage: "clock.arrow.circlepath")
+            Label(L10n.t("还没有历史记录", "No History Yet"), systemImage: "clock.arrow.circlepath")
         } description: {
-            Text("回到主窗口按 ⌘↩ 发送一个请求，成功或失败的记录都会出现在这里（存项目的 .trequest/history/，不进 Git）。")
+            Text(L10n.t("回到主窗口按 ⌘↩ 发送一个请求，成功或失败的记录都会出现在这里（存项目的 .trequest/history/，不进 Git）。", "Send a request from the main window with ⌘↩ — successful and failed attempts both show up here (stored in the project's .trequest/history/, not in Git)."))
         }
     }
 
@@ -118,7 +118,7 @@ struct HistoryView: View {
             .listStyle(.sidebar)
             .overlay {
                 if filteredEntries.isEmpty {
-                    Text("没有匹配「\(searchText)」的历史记录")
+                    Text(L10n.t("没有匹配「\(searchText)」的历史记录", "No history entries match “\(searchText)”"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -130,7 +130,7 @@ struct HistoryView: View {
         }
         .background(
             // ⌘F 聚焦历史搜索框（窗口内快捷键；隐藏按钮只为挂 key equivalent）
-            Button("搜索历史") { searchFocused = true }
+            Button(L10n.t("搜索历史", "Search History")) { searchFocused = true }
                 .keyboardShortcut("f", modifiers: .command)
                 .opacity(0)
                 .frame(width: 0, height: 0)
@@ -143,7 +143,7 @@ struct HistoryView: View {
             Image(systemName: "magnifyingglass")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            TextField("搜索方法 / URL / 状态码 / 环境（⌘F）", text: $searchText)
+            TextField(L10n.t("搜索方法 / URL / 状态码 / 环境（⌘F）", "Search method / URL / status code / environment (⌘F)"), text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .focused($searchFocused)
@@ -155,7 +155,7 @@ struct HistoryView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("清除搜索")
+                .help(L10n.t("清除搜索", "Clear search"))
             }
         }
         .padding(.horizontal, 10)
@@ -169,17 +169,17 @@ struct HistoryView: View {
             } label: {
                 Image(systemName: "trash")
             }
-            .help("删除选中的历史记录")
+            .help(L10n.t("删除选中的历史记录", "Delete the selected history entry"))
             .disabled(selectedID == nil)
             Button {
                 confirmClear = true
             } label: {
                 Image(systemName: "trash.slash")
             }
-            .help("清空全部历史…")
+            .help(L10n.t("清空全部历史…", "Clear all history…"))
             .disabled(model.historyEntries.isEmpty)
             Spacer(minLength: 8)
-            Text("\(model.historyEntries.count) 条 · 最多保留 \(model.historyLimit) 条 · .trequest/history/（不进 Git）")
+            Text(L10n.t("\(model.historyEntries.count) 条 · 最多保留 \(model.historyLimit) 条 · .trequest/history/（不进 Git）", "\(model.historyEntries.count) items · up to \(model.historyLimit) kept · .trequest/history/ (not in Git)"))
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
@@ -194,12 +194,12 @@ struct HistoryView: View {
 
     @ViewBuilder
     private func rowMenu(for entry: RequestHistoryEntry) -> some View {
-        Button("重新发送") { replay(entry) }
+        Button(L10n.t("重新发送", "Resend")) { replay(entry) }
             .disabled(model.isSending)
-        Button("载入到编辑器") { loadIntoEditor(entry) }
+        Button(L10n.t("载入到编辑器", "Load in Editor")) { loadIntoEditor(entry) }
         Divider()
-        Button("删除此条", role: .destructive) { deleteHistoryEntry(id: entry.id) }
-        Button("清空历史…", role: .destructive) { confirmClear = true }
+        Button(L10n.t("删除此条", "Delete This Entry"), role: .destructive) { deleteHistoryEntry(id: entry.id) }
+        Button(L10n.t("清空历史…", "Clear History…"), role: .destructive) { confirmClear = true }
     }
 
     // MARK: - 右侧：详情
@@ -221,9 +221,9 @@ struct HistoryView: View {
             }
         } else {
             ContentUnavailableView {
-                Label("选择一条历史记录", systemImage: "clock")
+                Label(L10n.t("选择一条历史记录", "Select a History Entry"), systemImage: "clock")
             } description: {
-                Text("查看请求快照与响应摘要，或重新发送 / 载入到编辑器。")
+                Text(L10n.t("查看请求快照与响应摘要，或重新发送 / 载入到编辑器。", "See the request snapshot and response summary, or resend it / load it into the editor."))
             }
         }
     }
@@ -252,17 +252,17 @@ struct HistoryView: View {
                     Button {
                         replay(entry)
                     } label: {
-                        Label("重新发送", systemImage: "paperplane")
+                        Label(L10n.t("重新发送", "Resend"), systemImage: "paperplane")
                     }
                     .disabled(model.isSending)
-                    .help("用当前环境重新发送这条请求快照（不改动当前草稿，结果记一条新历史）")
+                    .help(L10n.t("用当前环境重新发送这条请求快照（不改动当前草稿，结果记一条新历史）", "Resend this request snapshot with the current environment (your draft stays untouched, and the result is recorded as a new history entry)"))
 
                     Button {
                         loadIntoEditor(entry)
                     } label: {
-                        Label("载入到编辑器", systemImage: "square.and.arrow.down")
+                        Label(L10n.t("载入到编辑器", "Load in Editor"), systemImage: "square.and.arrow.down")
                     }
-                    .help("把请求快照作为新请求加进当前集合，并在主窗口选中它")
+                    .help(L10n.t("把请求快照作为新请求加进当前集合，并在主窗口选中它", "Add the request snapshot as a new request in the current collection and select it in the main window"))
                 }
                 .controlSize(.small)
             }
@@ -301,26 +301,26 @@ struct HistoryView: View {
         let headerRows = request.headers.filter { !($0.key.isEmpty && $0.value.isEmpty) }
         let bodyInfo = HistoryFormatting.requestBodyInfo(request.body)
         return VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("请求快照")
-            keyValue("请求名", request.name)
-            keyValue("方法", request.method.displayName)
-            keyValue("URL（原样）", request.url, monospaced: true)
+            sectionTitle(L10n.t("请求快照", "Request Snapshot"))
+            keyValue(L10n.t("请求名", "Request"), request.name)
+            keyValue(L10n.t("方法", "Method"), request.method.displayName)
+            keyValue(L10n.t("URL（原样）", "URL (as sent)"), request.url, monospaced: true)
             if let finalURL = entry.finalURL {
-                keyValue("最终 URL", finalURL, monospaced: true)
+                keyValue(L10n.t("最终 URL", "Final URL"), finalURL, monospaced: true)
             }
             if !queryRows.isEmpty {
-                subTitle("参数（\(queryRows.count)）")
+                subTitle(L10n.t("参数（\(queryRows.count)）", "Parameters (\(queryRows.count))"))
                 ForEach(queryRows) { item in
                     itemRow(item)
                 }
             }
             if !headerRows.isEmpty {
-                subTitle("请求头（\(headerRows.count)）")
+                subTitle(L10n.t("请求头（\(headerRows.count)）", "Headers (\(headerRows.count))"))
                 ForEach(headerRows) { item in
                     itemRow(item)
                 }
             }
-            subTitle("请求体 · \(bodyInfo.kindLabel)")
+            subTitle(L10n.t("请求体 · \(bodyInfo.kindLabel)", "Body · \(bodyInfo.kindLabel)"))
             if let text = bodyInfo.text, !text.isEmpty {
                 CodeTextEditor(
                     text: .constant(text),
@@ -336,7 +336,7 @@ struct HistoryView: View {
                         .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
             } else {
-                Text(bodyInfo.note ?? "无请求体")
+                Text(bodyInfo.note ?? L10n.t("无请求体", "No Body"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -347,7 +347,7 @@ struct HistoryView: View {
 
     private func responseSection(_ entry: RequestHistoryEntry) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("响应摘要")
+            sectionTitle(L10n.t("响应摘要", "Response Summary"))
             if let errorMessage = entry.errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
@@ -356,18 +356,18 @@ struct HistoryView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 if let statusCode = entry.statusCode {
-                    keyValue("状态码", "\(statusCode)")
+                    keyValue(L10n.t("状态码", "Status Code"), "\(statusCode)")
                 }
                 if let durationMs = entry.durationMs {
-                    keyValue("耗时", String(format: "%.0f ms", durationMs))
+                    keyValue(L10n.t("耗时", "Duration"), String(format: "%.0f ms", durationMs))
                 }
                 if let bytes = entry.byteCount {
-                    keyValue("响应体大小", HistoryFormatting.byteText(bytes))
+                    keyValue(L10n.t("响应体大小", "Body Size"), HistoryFormatting.byteText(bytes))
                 }
                 if let contentType = entry.responseContentType {
                     keyValue("Content-Type", contentType, monospaced: true)
                 }
-                subTitle("响应预览")
+                subTitle(L10n.t("响应预览", "Response Preview"))
                 if let preview = entry.responsePreview, !preview.isEmpty {
                     CodeTextEditor(
                         text: .constant(preview),
@@ -383,12 +383,12 @@ struct HistoryView: View {
                             .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                     )
                 } else {
-                    Text("（没有响应预览：响应体为空或为二进制响应）")
+                    Text(L10n.t("（没有响应预览：响应体为空或为二进制响应）", "(No response preview: the body is empty or binary.)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-            Text("历史只保存发送时的请求快照与最多 \(RequestHistoryEntry.previewCharacterLimit) 个字符的响应预览，不保存完整响应体。重新发送用当前环境重新解析变量。")
+            Text(L10n.t("历史只保存发送时的请求快照与最多 \(RequestHistoryEntry.previewCharacterLimit) 个字符的响应预览，不保存完整响应体。重新发送用当前环境重新解析变量。", "History keeps only the request snapshot as it was sent and up to \(RequestHistoryEntry.previewCharacterLimit) characters of response preview — never the full response body. Resending resolves variables with the current environment."))
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -423,7 +423,7 @@ struct HistoryView: View {
 
     private func itemRow(_ item: KeyValueItem) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(item.key.isEmpty ? "（空）" : item.key)
+            Text(item.key.isEmpty ? L10n.t("（空）", "(empty)") : item.key)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(item.enabled ? .secondary : .tertiary)
                 .frame(width: 150, alignment: .leading)
@@ -435,7 +435,7 @@ struct HistoryView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if !item.enabled {
-                Text("未启用")
+                Text(L10n.t("未启用", "Disabled"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -537,7 +537,7 @@ private struct HistoryStatusBadge: View {
                     Capsule().fill(HistoryFormatting.statusColor(statusCode).opacity(0.15))
                 )
         } else {
-            Text(entry.errorMessage == nil ? "取消" : "失败")
+            Text(entry.errorMessage == nil ? L10n.t("取消", "Cancelled") : L10n.t("失败", "Failed"))
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 5)
@@ -557,20 +557,20 @@ enum HistoryFormatting {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.locale = Locale(identifier: L10n.isChinese ? "zh_CN" : "en_US_POSIX")
         if calendar.isDate(date, inSameDayAs: now) {
             formatter.dateFormat = "HH:mm:ss"
             return formatter.string(from: date)
         }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
             formatter.dateFormat = "HH:mm"
-            return "昨天 " + formatter.string(from: date)
+            return L10n.t("昨天 ", "Yesterday ") + formatter.string(from: date)
         }
         if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-            formatter.dateFormat = "M月d日 HH:mm"
+            formatter.dateFormat = L10n.t("M月d日 HH:mm", "MMM d, HH:mm")
             return formatter.string(from: date)
         }
-        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        formatter.dateFormat = L10n.t("yyyy年M月d日 HH:mm", "MMM d, yyyy HH:mm")
         return formatter.string(from: date)
     }
 
@@ -579,8 +579,8 @@ enum HistoryFormatting {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "yyyy年M月d日 HH:mm:ss"
+        formatter.locale = Locale(identifier: L10n.isChinese ? "zh_CN" : "en_US_POSIX")
+        formatter.dateFormat = L10n.t("yyyy年M月d日 HH:mm:ss", "MMM d, yyyy HH:mm:ss")
         return formatter.string(from: date)
     }
 
@@ -603,12 +603,12 @@ enum HistoryFormatting {
     static func requestBodyInfo(_ body: RequestBody) -> (kindLabel: String, text: String?, note: String?) {
         switch body {
         case .none:
-            return ("none", nil, "无请求体")
+            return ("none", nil, L10n.t("无请求体", "No Body"))
         case .raw(let text, let contentType):
             return ("raw · \(contentType)", text, nil)
         case .formUrlEncoded(let items):
             let lines = items.filter(\.isUsable).map { "\($0.key) = \($0.value)" }
-            return ("form-urlencoded", lines.isEmpty ? nil : lines.joined(separator: "\n"), "没有启用的表单字段")
+            return ("form-urlencoded", lines.isEmpty ? nil : lines.joined(separator: "\n"), L10n.t("没有启用的表单字段", "No enabled form fields"))
         case .multipart(let parts):
             let lines = parts.map { part -> String in
                 switch part {
@@ -618,10 +618,10 @@ enum HistoryFormatting {
                     return "\(name) = @\(path)" + (contentType.map { " · \($0)" } ?? "")
                 }
             }
-            return ("multipart", lines.isEmpty ? nil : lines.joined(separator: "\n"), "没有 multipart 分段")
+            return ("multipart", lines.isEmpty ? nil : lines.joined(separator: "\n"), L10n.t("没有 multipart 分段", "No multipart parts"))
         case .binary(let base64):
             let approximateBytes = base64.count / 4 * 3
-            return ("binary · 约 \(approximateBytes) 字节（base64，不展开）", nil, "二进制请求体不展开显示")
+            return (L10n.t("binary · 约 \(approximateBytes) 字节（base64，不展开）", "binary · about \(approximateBytes) bytes (base64, not expanded)"), nil, L10n.t("二进制请求体不展开显示", "Binary request bodies aren't displayed"))
         }
     }
 }

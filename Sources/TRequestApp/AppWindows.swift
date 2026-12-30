@@ -27,24 +27,25 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("请求") {
-                LabeledContent("超时（秒）") {
-                    TextField("超时", value: $timeoutSeconds, format: .number)
+            languageSection
+            Section(L10n.t("请求", "Requests")) {
+                LabeledContent(L10n.t("超时（秒）", "Timeout (seconds)")) {
+                    TextField(L10n.t("超时", "Timeout"), value: $timeoutSeconds, format: .number)
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .frame(width: 64)
                 }
-                Text("单个请求超过这个时间就取消，默认 60 秒。")
+                Text(L10n.t("单个请求超过这个时间就取消，默认 60 秒。", "A request is cancelled once it runs longer than this. Defaults to 60 seconds."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("编辑器") {
-                Stepper("正文字号：\(Int(editorFontSize)) pt", value: $editorFontSize, in: 10...20, step: 1)
-                Toggle("响应体默认显示行号", isOn: $showLineNumbers)
+            Section(L10n.t("编辑器", "Editor")) {
+                Stepper(L10n.t("正文字号：\(Int(editorFontSize)) pt", "Body font size: \(Int(editorFontSize)) pt"), value: $editorFontSize, in: 10...20, step: 1)
+                Toggle(L10n.t("响应体默认显示行号", "Show line numbers in response bodies"), isOn: $showLineNumbers)
             }
             cookieSection
             NetworkSettingsSection(model: networkModel)
-            Section("更新") {
+            Section(L10n.t("更新", "Updates")) {
                 Toggle(updater.autoCheckLabel, isOn: $updater.automaticallyChecksForUpdates)
                 Text(updater.hintText)
                     .font(.caption)
@@ -58,32 +59,59 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section("关于") {
+            Section(L10n.t("关于", "About")) {
                 LabeledContent("Bundle ID", value: Bundle.main.bundleIdentifier ?? "—")
             }
         }
         .formStyle(.grouped)
         .frame(width: 480, height: 720)
-        .alert("清空当前项目的全部 Cookie？", isPresented: $showClearCookiesConfirm) {
-            Button("清空", role: .destructive) { model.clearCookies() }
-            Button("取消", role: .cancel) {}
+        .alert(L10n.t("清空当前项目的全部 Cookie？", "Clear all cookies for the current project?"), isPresented: $showClearCookiesConfirm) {
+            Button(L10n.t("清空", "Clear"), role: .destructive) { model.clearCookies() }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
         } message: {
-            Text("会清掉内存和 \(cookieLocationText) 里的 \(model.cookieCount) 条 Cookie，不能撤销。")
+            Text(L10n.t(
+                "会清掉内存和 \(cookieLocationText) 里的 \(model.cookieCount) 条 Cookie，不能撤销。",
+                "This clears the cookies in memory and in \(cookieLocationText) — \(model.cookieCount) in total. It cannot be undone."
+            ))
+        }
+    }
+
+    /// 语言区：界面语言（跟随系统 / 简体中文 / English）→ `AppModel.setAppLanguage`（写 UserDefaults + 广播刷新）。
+    private var languageSection: some View {
+        Section(L10n.t("语言", "Language")) {
+            Picker(L10n.t("界面语言", "Interface Language"), selection: Binding(
+                get: { model.appLanguage },
+                set: { model.setAppLanguage($0) }
+            )) {
+                ForEach(AppLanguage.allCases) { language in
+                    Text(language.displayName).tag(language)
+                }
+            }
+            .pickerStyle(.menu)
+            Text(L10n.t(
+                "切换后主界面与设置立即刷新；已经打开的快捷键说明窗重开一次生效。",
+                "The main window and settings refresh right away; the keyboard shortcuts window picks up the change when reopened."
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
     }
 
     /// Cookie 区：自动管理开关 + 当前项目 jar 的条数 + 清空按钮（带确认）。
     private var cookieSection: some View {
         Section("Cookie") {
-            Toggle("自动管理 Cookie", isOn: $cookieJarEnabled)
-            Text("开启后：响应的 Set-Cookie 存进当前项目的 \(cookieLocationText)（不进 Git），之后对同域名的请求自动带上 Cookie；请求里手写的 Cookie 头仍然优先。关掉后不做 Cookie 管理（回到系统会话内 cookie 的旧行为）。")
+            Toggle(L10n.t("自动管理 Cookie", "Manage Cookies Automatically"), isOn: $cookieJarEnabled)
+            Text(L10n.t(
+                "开启后：响应的 Set-Cookie 存进当前项目的 \(cookieLocationText)（不进 Git），之后对同域名的请求自动带上 Cookie；请求里手写的 Cookie 头仍然优先。关掉后不做 Cookie 管理（回到系统会话内 cookie 的旧行为）。",
+                "When on, Set-Cookie response headers are stored in this project's \(cookieLocationText) (not committed to Git), and later requests to the same domain send those cookies automatically. A Cookie header you type yourself still wins. When off, cookies are left to the system session, as before."
+            ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack {
                 Text(cookieScopeText)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("清空 Cookie（\(model.cookieCount)）") {
+                Button(L10n.t("清空 Cookie（\(model.cookieCount)）", "Clear Cookies (\(model.cookieCount))")) {
                     showClearCookiesConfirm = true
                 }
                 .disabled(model.cookieCount == 0)
@@ -98,8 +126,8 @@ struct SettingsView: View {
     /// 当前 jar 的归属说明（没打开项目 → jar 只在内存里，不落盘）。
     private var cookieScopeText: String {
         model.projectURL == nil
-            ? "未打开项目：Cookie 只记在内存里"
-            : "当前项目有 \(model.cookieCount) 条 Cookie"
+            ? L10n.t("未打开项目：Cookie 只记在内存里", "No project: cookies are kept in memory only")
+            : L10n.t("当前项目有 \(model.cookieCount) 条 Cookie", "\(model.cookieCount) cookie(s) in this project")
     }
 }
 
@@ -145,7 +173,7 @@ enum HelpWindow {
         }
         let hosting = NSHostingController(rootView: HelpView())
         let candidate = NSWindow(contentViewController: hosting)
-        candidate.title = "键盘快捷键"
+        candidate.title = L10n.t("键盘快捷键", "Keyboard Shortcuts")
         candidate.identifier = NSUserInterfaceItemIdentifier(windowIdentifier)
         candidate.styleMask = [.titled, .closable]
         candidate.isReleasedWhenClosed = false
@@ -162,31 +190,31 @@ enum HelpWindow {
 
 struct HelpView: View {
     private let items: [(String, String)] = [
-        ("新建项目", "⇧⌘N"),
-        ("打开项目", "⌘O"),
-        ("新建请求", "⌘N"),
-        ("导入 cURL…", "⇧⌘I"),
-        ("导入 OpenAPI…", "⇧⌘O"),
-        ("导入 Postman…", "⇧⌘P"),
-        ("导出 OpenAPI…", "⇧⌘E"),
-        ("Git 面板…", "⇧⌘G"),
-        ("复制为 cURL", "⇧⌘C"),
-        ("复制为代码（cURL / Swift / Python / JS）", "编辑器按钮 ▾ / 编辑菜单"),
-        ("运行集合…", "⇧⌘R"),
-        ("显示历史…", "⇧⌘H"),
-        ("凭证管理…", "⇧⌘K"),
-        ("复制请求", "⌘D"),
-        ("删除请求", "⌘⌫"),
-        ("保存请求", "⌘S"),
-        ("发送请求", "⌘↩"),
-        ("取消请求", "⌘."),
-        ("设置", "⌘,"),
-        ("搜索请求", "侧栏顶部搜索框")
+        (L10n.t("新建项目", "New Project"), "⇧⌘N"),
+        (L10n.t("打开项目", "Open Project"), "⌘O"),
+        (L10n.t("新建请求", "New Request"), "⌘N"),
+        (L10n.t("导入 cURL…", "Import cURL…"), "⇧⌘I"),
+        (L10n.t("导入 OpenAPI…", "Import OpenAPI…"), "⇧⌘O"),
+        (L10n.t("导入 Postman…", "Import Postman…"), "⇧⌘P"),
+        (L10n.t("导出 OpenAPI…", "Export OpenAPI…"), "⇧⌘E"),
+        (L10n.t("Git 面板…", "Git Panel…"), "⇧⌘G"),
+        (L10n.t("复制为 cURL", "Copy as cURL"), "⇧⌘C"),
+        (L10n.t("复制为代码（cURL / Swift / Python / JS）", "Copy as Code (cURL / Swift / Python / JS)"), L10n.t("编辑器按钮 ▾ / 编辑菜单", "Editor button ▾ / Edit menu")),
+        (L10n.t("运行集合…", "Run Collection…"), "⇧⌘R"),
+        (L10n.t("显示历史…", "Show History…"), "⇧⌘H"),
+        (L10n.t("凭证管理…", "Credentials…"), "⇧⌘K"),
+        (L10n.t("复制请求", "Duplicate Request"), "⌘D"),
+        (L10n.t("删除请求", "Delete Request"), "⌘⌫"),
+        (L10n.t("保存请求", "Save Request"), "⌘S"),
+        (L10n.t("发送请求", "Send Request"), "⌘↩"),
+        (L10n.t("取消请求", "Cancel Request"), "⌘."),
+        (L10n.t("设置", "Settings"), "⌘,"),
+        (L10n.t("搜索请求", "Search Requests"), L10n.t("侧栏顶部搜索框", "Search field at the top of the sidebar"))
     ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("键盘快捷键")
+            Text(L10n.t("键盘快捷键", "Keyboard Shortcuts"))
                 .font(.title3.weight(.semibold))
             Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 6) {
                 ForEach(items, id: \.0) { item in
@@ -199,7 +227,7 @@ struct HelpView: View {
                 }
             }
             Spacer(minLength: 0)
-            Text("请求改动会自动保存到项目目录（Git 仓库）；凭证只记引用，不写明文。")
+            Text(L10n.t("请求改动会自动保存到项目目录（Git 仓库）；凭证只记引用，不写明文。", "Changes are saved automatically to the project folder (a Git repository). Credentials are stored as references only, never in plain text."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

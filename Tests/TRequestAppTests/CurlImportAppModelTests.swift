@@ -25,6 +25,11 @@ final class CurlImportAppModelTests: XCTestCase {
 
     // MARK: - 导入
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testImportCreatesDefaultCollectionWhenProjectHasNoCollections() throws {
         let root = makeTemporaryDirectory()
         let model = openEmptyProject(root)

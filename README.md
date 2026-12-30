@@ -2,6 +2,8 @@
 
 本地优先的 macOS 原生 API 测试客户端。请求、凭证解析、脚本、断言全部在本机完成；项目就是一个 Git 仓库。
 
+界面支持 **简体中文 / English**（设置 → 语言：跟随系统 / 简体中文 / English）；本轮只做这两语，规则与英文术语表见 `docs/I18N.md`，README 正文暂为中文（英文 README 后续再写）。
+
 ## 安装与首次打开
 
 - 系统要求：macOS 14 或更新版本（发布包同时支持 Apple 芯片与 Intel）。
@@ -78,6 +80,7 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 
 - 需求：`docs/PRD.md`
 - 架构与项目目录模型：`docs/ARCHITECTURE.md`
+- 界面文案本地化（i18n 机制 / 英文术语表 / 新增文案规则）：`docs/I18N.md`
 - 路线与待办：`docs/ROADMAP.md`
 - 发版说明（面向用户）：`docs/RELEASE_NOTES.md`
 - 开发须知（给 AI / 协作者）：`AGENTS.md`

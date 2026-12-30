@@ -32,7 +32,7 @@ struct KeyValueEditor: View {
     @Binding var items: [KeyValueItem]
     var keyTitle: String
     var keyPlaceholder: String
-    var valuePlaceholder: String = "值"
+    var valuePlaceholder: String = L10n.t("值", "Value")
     /// 是否显示「私密」勾选列（默认 false = 旧行为，参数 / 请求头等表格不变）。
     var supportsSecret: Bool = false
 
@@ -41,7 +41,7 @@ struct KeyValueEditor: View {
             headerRow
             Hairline()
             if items.isEmpty {
-                Text("还没有\(keyTitle)")
+                Text(L10n.t("还没有\(keyTitle)", "No \(keyTitle) yet"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,7 +60,7 @@ struct KeyValueEditor: View {
                 Button {
                     items.append(KeyValueItem())
                 } label: {
-                    Label("添加\(keyTitle)", systemImage: "plus")
+                    Label(L10n.t("添加\(keyTitle)", "Add \(keyTitle)"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
                 Spacer()
@@ -72,12 +72,12 @@ struct KeyValueEditor: View {
 
     private var headerRow: some View {
         HStack(spacing: 8) {
-            Text("启用").frame(width: 34)
+            Text(L10n.t("启用", "Enabled")).frame(width: 34)
             Text(keyPlaceholder).frame(width: 200, alignment: .leading)
             Text(valuePlaceholder).frame(maxWidth: .infinity, alignment: .leading)
             if supportsSecret {
-                Text("私密").frame(width: 36)
-                    .help("勾选后值只存本机 .trequest/secrets.json，不进 Git")
+                Text(L10n.t("私密", "Secret")).frame(width: 36)
+                    .help(L10n.t("勾选后值只存本机 .trequest/secrets.json，不进 Git", "When checked, the value is stored only in the local .trequest/secrets.json and is not committed to Git"))
             }
             Text("").frame(width: 20)
         }
@@ -89,7 +89,7 @@ struct KeyValueEditor: View {
 
     private func row(item: Binding<KeyValueItem>) -> some View {
         HStack(spacing: 8) {
-            Toggle("启用", isOn: item.enabled)
+            Toggle(L10n.t("启用", "Enabled"), isOn: item.enabled)
                 .labelsHidden()
                 .toggleStyle(.checkbox)
                 .frame(width: 34)
@@ -108,11 +108,11 @@ struct KeyValueEditor: View {
             .font(.system(size: 12, design: .monospaced))
             .frame(maxWidth: .infinity)
             if supportsSecret {
-                Toggle("私密", isOn: item.isSecret)
+                Toggle(L10n.t("私密", "Secret"), isOn: item.isSecret)
                     .labelsHidden()
                     .toggleStyle(.checkbox)
                     .frame(width: 36)
-                    .help("私密变量：值只存本机 .trequest/secrets.json（不进 Git）；保存后项目文件里该条目的 value 为空")
+                    .help(L10n.t("私密变量：值只存本机 .trequest/secrets.json（不进 Git）；保存后项目文件里该条目的 value 为空", "Secret variable: the value is stored only in the local .trequest/secrets.json (not in Git); after saving, the entry's value is blank in the project file"))
             }
             Button {
                 let id = item.wrappedValue.id
@@ -122,7 +122,7 @@ struct KeyValueEditor: View {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.tertiary)
-            .help("删除这一行")
+            .help(L10n.t("删除这一行", "Remove this row"))
             .frame(width: 20)
         }
         .padding(.horizontal, 16)
@@ -148,13 +148,13 @@ extension AppModel {
             let kindName = (summary?.kind ?? ref.kind).displayName
             options.append(AuthCredentialOption(
                 id: ref.id,
-                title: available ? "\(displayName) · \(kindName)" : "\(displayName)（凭证已删除）"
+                title: available ? "\(displayName) · \(kindName)" : L10n.t("\(displayName)（凭证已删除）", "\(displayName) (credential deleted)")
             ))
         }
         if let id = selectedID, !id.isEmpty,
            !options.contains(where: { $0.id == id }) {
             let name = credentialSummary(id: id)?.name ?? id
-            options.append(AuthCredentialOption(id: id, title: "\(name)（凭证已删除）"))
+            options.append(AuthCredentialOption(id: id, title: L10n.t("\(name)（凭证已删除）", "\(name) (credential deleted)")))
         }
         return options
     }

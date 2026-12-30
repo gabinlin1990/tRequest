@@ -13,7 +13,7 @@ struct MultipartBodyEditor: View {
             headerRow
             Hairline()
             if parts.isEmpty {
-                Text("还没有分片。点下面「添加文本字段」或「添加文件」开始拼 multipart 请求体。")
+                Text(L10n.t("还没有分片。点下面「添加文本字段」或「添加文件」开始拼 multipart 请求体。", "No parts yet. Use “Add Text Field” or “Add File” below to build a multipart request body."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -32,19 +32,19 @@ struct MultipartBodyEditor: View {
                 Button {
                     parts.append(DraftMultipartPart(kind: .text))
                 } label: {
-                    Label("添加文本字段", systemImage: "plus")
+                    Label(L10n.t("添加文本字段", "Add Text Field"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
                 Button {
                     parts.append(DraftMultipartPart(kind: .file))
                 } label: {
-                    Label("添加文件", systemImage: "plus")
+                    Label(L10n.t("添加文件", "Add File"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
                 Spacer()
             }
             .padding(.vertical, 7)
-            Text("Content-Type 自动为 multipart/form-data（每次发送生成新 boundary）。文件分片在发送时读盘，路径可以写 {{变量}}；Content-Type 留空按扩展名猜（猜不到用 application/octet-stream）。没填完的行会保留在项目里，发送前会按上面的提示检查。")
+            Text(L10n.t("Content-Type 自动为 multipart/form-data（每次发送生成新 boundary）。文件分片在发送时读盘，路径可以写 {{变量}}；Content-Type 留空按扩展名猜（猜不到用 application/octet-stream）。没填完的行会保留在项目里，发送前会按上面的提示检查。", "Content-Type is set to multipart/form-data automatically, with a new boundary on every send. File parts are read from disk when sending, and the path may use {{variables}}; leave Content-Type empty to guess it from the file extension (application/octet-stream if that fails). Incomplete rows are kept in the project and checked against the hints above before sending."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -54,10 +54,10 @@ struct MultipartBodyEditor: View {
 
     private var headerRow: some View {
         HStack(spacing: 8) {
-            Text("类型").frame(width: 108, alignment: .leading)
-            Text("字段名（name）").frame(width: 130, alignment: .leading)
-            Text("值 / 文件路径").frame(maxWidth: .infinity, alignment: .leading)
-            Text("Content-Type（可选）").frame(width: 130, alignment: .leading)
+            Text(L10n.t("类型", "Type")).frame(width: 108, alignment: .leading)
+            Text(L10n.t("字段名（name）", "Field name")).frame(width: 130, alignment: .leading)
+            Text(L10n.t("值 / 文件路径", "Value / File Path")).frame(maxWidth: .infinity, alignment: .leading)
+            Text(L10n.t("Content-Type（可选）", "Content-Type (optional)")).frame(width: 130, alignment: .leading)
             Text("").frame(width: 20)
         }
         .font(.caption)
@@ -70,7 +70,7 @@ struct MultipartBodyEditor: View {
         let value = part.wrappedValue
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Picker("分片类型", selection: part.kind) {
+                Picker(L10n.t("分片类型", "Part Type"), selection: part.kind) {
                     ForEach(DraftMultipartPart.Kind.allCases) { kind in
                         Text(kind.title).tag(kind)
                     }
@@ -79,13 +79,13 @@ struct MultipartBodyEditor: View {
                 .labelsHidden()
                 .frame(width: 108)
 
-                TextField("字段名", text: part.name)
+                TextField(L10n.t("字段名", "Field name"), text: part.name)
                     .textFieldStyle(.plain)
                     .font(.system(size: fontSize, design: .monospaced))
                     .frame(width: 130)
 
                 if value.kind == .text {
-                    TextField("值", text: part.value)
+                    TextField(L10n.t("值", "Value"), text: part.value)
                         .textFieldStyle(.plain)
                         .font(.system(size: fontSize, design: .monospaced))
                         .frame(maxWidth: .infinity)
@@ -95,21 +95,21 @@ struct MultipartBodyEditor: View {
                         .frame(width: 130, alignment: .leading)
                 } else {
                     HStack(spacing: 6) {
-                        TextField("文件路径", text: part.path)
+                        TextField(L10n.t("文件路径", "File path"), text: part.path)
                             .textFieldStyle(.plain)
                             .font(.system(size: fontSize, design: .monospaced))
-                        Button("选择文件…") {
+                        Button(L10n.t("选择文件…", "Choose File…")) {
                             chooseFile(for: part)
                         }
                         .controlSize(.small)
                     }
                     .frame(maxWidth: .infinity)
 
-                    TextField("自动", text: part.contentType)
+                    TextField(L10n.t("自动", "Auto"), text: part.contentType)
                         .textFieldStyle(.plain)
                         .font(.system(size: fontSize, design: .monospaced))
                         .frame(width: 130)
-                        .help("留空 = 按文件扩展名猜（json / xml / txt / png / jpg / gif / pdf），否则 application/octet-stream")
+                        .help(L10n.t("留空 = 按文件扩展名猜（json / xml / txt / png / jpg / gif / pdf），否则 application/octet-stream", "Empty = guess from the file extension (json / xml / txt / png / jpg / gif / pdf), otherwise application/octet-stream"))
                 }
 
                 Button {
@@ -120,7 +120,7 @@ struct MultipartBodyEditor: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.tertiary)
-                .help("删除这个分片")
+                .help(L10n.t("删除这个分片", "Remove this part"))
                 .frame(width: 20)
             }
 
@@ -142,11 +142,11 @@ struct MultipartBodyEditor: View {
     /// 用 NSOpenPanel 选文件，填进该行的文件路径。
     private func chooseFile(for part: Binding<DraftMultipartPart>) {
         let panel = NSOpenPanel()
-        panel.title = "选择 multipart 文件"
+        panel.title = L10n.t("选择 multipart 文件", "Choose a multipart file")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "选择"
+        panel.prompt = L10n.t("选择", "Choose")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         part.wrappedValue.path = url.path
     }
@@ -161,13 +161,13 @@ struct BinaryBodyEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             if model.draftBinaryBase64.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("还没有选择文件。")
+                    Text(L10n.t("还没有选择文件。", "No file selected yet."))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Button {
                         model.chooseBinaryFile()
                     } label: {
-                        Label("选择文件…", systemImage: "doc.badge.plus")
+                        Label(L10n.t("选择文件…", "Choose File…"), systemImage: "doc.badge.plus")
                     }
                 }
             } else {
@@ -176,16 +176,16 @@ struct BinaryBodyEditor: View {
                         .font(.title2)
                         .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.draftBinaryFileName.isEmpty ? "二进制数据" : model.draftBinaryFileName)
+                        Text(model.draftBinaryFileName.isEmpty ? L10n.t("二进制数据", "Binary data") : model.draftBinaryFileName)
                             .font(.callout.weight(.medium))
-                        Text("\(BodyEditorSupport.formatByteCount(model.draftBinaryByteCount)) · base64 存进请求 JSON · 发送时还原原始字节")
+                        Text(L10n.t("\(BodyEditorSupport.formatByteCount(model.draftBinaryByteCount)) · base64 存进请求 JSON · 发送时还原原始字节", "\(BodyEditorSupport.formatByteCount(model.draftBinaryByteCount)) · stored as base64 in the request JSON · restored to raw bytes when sending"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    Button("更换文件…") { model.chooseBinaryFile() }
+                    Button(L10n.t("更换文件…", "Replace File…")) { model.chooseBinaryFile() }
                         .controlSize(.small)
-                    Button("清除") { model.clearBinaryFile() }
+                    Button(L10n.t("清除", "Clear")) { model.clearBinaryFile() }
                         .controlSize(.small)
                 }
             }
@@ -194,7 +194,7 @@ struct BinaryBodyEditor: View {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("正在读取文件…")
+                    Text(L10n.t("正在读取文件…", "Reading file…"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -212,7 +212,7 @@ struct BinaryBodyEditor: View {
                 .font(.caption)
             }
 
-            Text("文件内容读成 base64 存进项目的请求 JSON（上限 \(BodyEditorSupport.formatByteCount(AppModel.binaryFileSizeLimit))），所以请求文件会变大；大文件更适合用 multipart 文件分片（发送时才读盘，不进项目 JSON）。Content-Type 固定为 \(RequestBody.binaryContentType)。")
+            Text(L10n.t("文件内容读成 base64 存进项目的请求 JSON（上限 \(BodyEditorSupport.formatByteCount(AppModel.binaryFileSizeLimit))），所以请求文件会变大；大文件更适合用 multipart 文件分片（发送时才读盘，不进项目 JSON）。Content-Type 固定为 \(RequestBody.binaryContentType)。", "The file is read as base64 into the request JSON (limit \(BodyEditorSupport.formatByteCount(AppModel.binaryFileSizeLimit))), so the request file grows. For large files a multipart file part is a better fit (read from disk at send time, never stored in the project JSON). Content-Type is fixed to \(RequestBody.binaryContentType)."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

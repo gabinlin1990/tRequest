@@ -11,6 +11,11 @@ final class WebSocketSupportTests: XCTestCase {
 
     // MARK: - WebSocketMessageBuffer
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testBufferAppendsInOrderAndAssignsIncreasingIDs() {
         var buffer = WebSocketMessageBuffer(maxMessages: 500, maxTextBytes: 1024)
         let first = buffer.append(direction: .received, kind: .text, text: "hello", byteCount: 5, time: t0)

@@ -31,6 +31,16 @@ struct ResponsePanelView: View {
         case tests = "测试"
 
         var id: String { rawValue }
+
+        /// 分段标题（rawValue 是稳定标识，不随界面语言变）。
+        var title: String {
+            switch self {
+            case .body: return L10n.t("响应体", "Body")
+            case .headers: return L10n.t("响应头", "Headers")
+            case .timing: return L10n.t("耗时", "Timing")
+            case .tests: return L10n.t("测试", "Tests")
+            }
+        }
     }
 
     var body: some View {
@@ -63,7 +73,7 @@ struct ResponsePanelView: View {
 
     private var statusRow: some View {
         HStack(spacing: 16) {
-            Text("响应")
+            Text(L10n.t("响应", "Response"))
                 .font(.system(size: 13, weight: .semibold))
             if let response = model.response {
                 Text("\(response.statusCode)")
@@ -74,8 +84,8 @@ struct ResponsePanelView: View {
                     .background(
                         Capsule().fill(statusTint(response.statusCode).opacity(0.15))
                     )
-                metric("耗时", String(format: "%.0f ms", response.durationMs))
-                metric("大小", byteText(response.byteCount))
+                metric(L10n.t("耗时", "Time"), String(format: "%.0f ms", response.durationMs))
+                metric(L10n.t("大小", "Size"), byteText(response.byteCount))
                 executionSummaryBadge
                 if let url = response.finalURL {
                     Text(url.absoluteString)
@@ -98,12 +108,12 @@ struct ResponsePanelView: View {
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("等待响应…")
+                    Text(L10n.t("等待响应…", "Waiting for response…"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Text("还没有响应")
+                Text(L10n.t("还没有响应", "No response yet"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 // 前置脚本出错中止发送时没有响应，但结果里有脚本错误，状态行也给一个小提示。
@@ -133,10 +143,12 @@ struct ResponsePanelView: View {
                 Label(summary, systemImage: result.hasFailedAssertions ? "xmark.circle.fill" : "checkmark.circle.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(result.hasFailedAssertions ? Color.red : Color.green)
-                    .help(result.hasFailedAssertions ? "有断言失败，切到「测试」看详情" : "全部断言通过")
+                    .help(result.hasFailedAssertions
+                          ? L10n.t("有断言失败，切到「测试」看详情", "Some assertions failed — open the Tests tab for details")
+                          : L10n.t("全部断言通过", "All assertions passed"))
             }
             if let error = result.scriptError {
-                Label("脚本出错", systemImage: "exclamationmark.triangle.fill")
+                Label(L10n.t("脚本出错", "Script error"), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.orange)
                     .help(error.message)
@@ -148,7 +160,7 @@ struct ResponsePanelView: View {
 
     private var tabBar: some View {
         HStack(spacing: 10) {
-            Picker("响应内容", selection: $tab) {
+            Picker(L10n.t("响应内容", "Response Content"), selection: $tab) {
                 ForEach(ResponseTab.allCases) { item in
                     Text(tabTitle(item)).tag(item)
                 }
@@ -160,7 +172,7 @@ struct ResponsePanelView: View {
             Spacer()
 
             if tab == .body && model.response != nil && bodyMode != .text && !(model.responseDisplay?.isImage ?? false) {
-                Toggle("显示行号", isOn: $showLineNumbers)
+                Toggle(L10n.t("显示行号", "Line Numbers"), isOn: $showLineNumbers)
                     .toggleStyle(.checkbox)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -172,18 +184,18 @@ struct ResponsePanelView: View {
 
     /// tab 标题：「测试」带上结果摘要（有失败 → 「测试 2✗」；有断言全通过 → 「测试 ✓」；脚本出错 → 「测试 ⚠」）。
     private func tabTitle(_ item: ResponseTab) -> String {
-        guard item == .tests else { return item.rawValue }
-        guard let result = model.executionResult else { return item.rawValue }
+        guard item == .tests else { return item.title }
+        guard let result = model.executionResult else { return item.title }
         if result.failedCount > 0 {
-            return "测试 \(result.failedCount)✗"
+            return L10n.t("测试 \(result.failedCount)✗", "Tests \(result.failedCount)✗")
         }
         if result.scriptError != nil || result.aborted {
-            return "测试 ⚠"
+            return L10n.t("测试 ⚠", "Tests ⚠")
         }
         if !result.assertions.isEmpty {
-            return "测试 ✓"
+            return L10n.t("测试 ✓", "Tests ✓")
         }
-        return item.rawValue
+        return item.title
     }
 
     // MARK: - 内容
@@ -230,7 +242,7 @@ struct ResponsePanelView: View {
                 Spacer()
             }
         } else {
-            Text("填好 URL 后按 ⌘↩ 发送。")
+            Text(L10n.t("填好 URL 后按 ⌘↩ 发送。", "Fill in the URL, then press ⌘↩ to send."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -245,10 +257,10 @@ struct ResponsePanelView: View {
                 if let result = model.executionResult {
                     executionContent(result)
                 } else if model.isSending {
-                    testsPlaceholder("发送完成后显示断言结果与脚本日志")
+                    testsPlaceholder(L10n.t("发送完成后显示断言结果与脚本日志", "Assertion results and script logs appear once the request finishes"))
                 } else if let error = model.responseError {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("请求未完成，脚本与断言未执行", systemImage: "exclamationmark.triangle")
+                        Label(L10n.t("请求未完成，脚本与断言未执行", "The request did not complete, so scripts and assertions did not run"), systemImage: "exclamationmark.triangle")
                             .font(.callout)
                             .foregroundStyle(.orange)
                         Text(error)
@@ -257,9 +269,9 @@ struct ResponsePanelView: View {
                             .textSelection(.enabled)
                     }
                 } else if model.response != nil {
-                    testsPlaceholder("这次请求没有配置断言或脚本。可以在「断言」里添加规则，或在「脚本」里写 assert.*。")
+                    testsPlaceholder(L10n.t("这次请求没有配置断言或脚本。可以在「断言」里添加规则，或在「脚本」里写 assert.*。", "This request has no assertions or scripts. Add rules in the Assertions tab, or write assert.* in a script."))
                 } else {
-                    testsPlaceholder("还没有测试结果。发送请求后在这里看断言结果、脚本错误和日志。")
+                    testsPlaceholder(L10n.t("还没有测试结果。发送请求后在这里看断言结果、脚本错误和日志。", "No test results yet. Send the request to see assertion results, script errors and logs here."))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -277,20 +289,20 @@ struct ResponsePanelView: View {
     @ViewBuilder
     private func executionContent(_ result: ExecutionResult) -> some View {
         if result.aborted {
-            Label("前置脚本出错，请求未发送", systemImage: "xmark.octagon.fill")
+            Label(L10n.t("前置脚本出错，请求未发送", "The pre-request script failed, so the request was not sent"), systemImage: "xmark.octagon.fill")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.red)
         }
         if let error = result.preRequestError {
-            scriptErrorBox(title: "前置脚本错误", error: error)
+            scriptErrorBox(title: L10n.t("前置脚本错误", "Pre-request script error"), error: error)
         }
         if let error = result.postResponseError {
-            scriptErrorBox(title: "后置脚本错误", error: error)
+            scriptErrorBox(title: L10n.t("后置脚本错误", "Post-request script error"), error: error)
         }
         if !result.assertions.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Text("断言")
+                    Text(L10n.t("断言", "Assertions"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     if let summary = result.assertionSummary {
@@ -304,11 +316,11 @@ struct ResponsePanelView: View {
                 }
             }
         } else if !result.aborted && result.scriptError == nil {
-            testsPlaceholder("没有执行任何断言")
+            testsPlaceholder(L10n.t("没有执行任何断言", "No assertions were run"))
         }
         if !result.scriptLogs.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text("脚本日志")
+                Text(L10n.t("脚本日志", "Script Logs"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(ScriptEditorSupport.formattedLogs(result.scriptLogs))
@@ -339,7 +351,10 @@ struct ResponsePanelView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if let line = error.line {
-                Text("第 \(line) 行\(error.column.map { "第 \($0) 列" } ?? "") · \(error.kind.rawValue)")
+                Text(L10n.t(
+                    "第 \(line) 行\(error.column.map { "第 \($0) 列" } ?? "") · \(error.kind.rawValue)",
+                    "Line \(line)\(error.column.map { ", column \($0)" } ?? "") · \(error.kind.rawValue)"
+                ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -421,7 +436,7 @@ struct ResponsePanelView: View {
         HStack(spacing: 10) {
             // 图片响应只有「预览」一种展示方式，不显示 Pretty / Raw / Text 分段
             if !display.isImage {
-                Picker("显示方式", selection: Binding(
+                Picker(L10n.t("显示方式", "Display Mode"), selection: Binding(
                     get: { mode },
                     set: { bodyMode = $0 }
                 )) {
@@ -432,7 +447,7 @@ struct ResponsePanelView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 140)
-                .help("Raw：原始文本（不解析）；Text：纯文本折行；Pretty：按需格式化 + 高亮（JSON）")
+                .help(L10n.t("Raw：原始文本（不解析）；Text：纯文本折行；Pretty：按需格式化 + 高亮（JSON）", "Raw: the original text, unparsed; Text: plain text with wrapping; Pretty: formatted and highlighted JSON, parsed on demand"))
             }
 
             // Content-Type 小标签（短标签 + 悬停看完整头）
@@ -445,7 +460,7 @@ struct ResponsePanelView: View {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
-                .help(display.contentType ?? "响应没有 Content-Type 头")
+                .help(display.contentType ?? L10n.t("响应没有 Content-Type 头", "The response has no Content-Type header"))
 
             Spacer(minLength: 0)
 
@@ -453,36 +468,36 @@ struct ResponsePanelView: View {
                 Button {
                     copyImage()
                 } label: {
-                    Label("复制", systemImage: "doc.on.doc")
+                    Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
                 }
                 .controlSize(.small)
                 .disabled(!isImageCopyable(display, response: model.response))
-                .help("复制图片到剪贴板")
+                .help(L10n.t("复制图片到剪贴板", "Copy the image to the clipboard"))
 
                 Button {
                     saveResponseBody()
                 } label: {
-                    Label("另存为…", systemImage: "square.and.arrow.down")
+                    Label(L10n.t("另存为…", "Save As…"), systemImage: "square.and.arrow.down")
                 }
                 .controlSize(.small)
-                .help("把图片原始字节另存为文件…")
+                .help(L10n.t("把图片原始字节另存为文件…", "Save the image's raw bytes as a file…"))
             } else {
                 Button {
                     copyDisplayedText(text)
                 } label: {
-                    Label("复制", systemImage: "doc.on.doc")
+                    Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
                 }
                 .controlSize(.small)
                 .disabled(text.isEmpty)
-                .help("复制当前显示的文本")
+                .help(L10n.t("复制当前显示的文本", "Copy the text currently shown"))
 
                 Button {
                     saveResponseBody()
                 } label: {
-                    Label("另存为…", systemImage: "square.and.arrow.down")
+                    Label(L10n.t("另存为…", "Save As…"), systemImage: "square.and.arrow.down")
                 }
                 .controlSize(.small)
-                .help("把响应原始字节另存为文件…")
+                .help(L10n.t("把响应原始字节另存为文件…", "Save the response's raw bytes as a file…"))
             }
         }
         .padding(.horizontal, 16)
@@ -503,7 +518,7 @@ struct ResponsePanelView: View {
                 Image(systemName: "doc")
                     .font(.system(size: 28))
                     .foregroundStyle(.tertiary)
-                Text("二进制响应，\(byteText(response.body.byteCount))")
+                Text(L10n.t("二进制响应，\(byteText(response.body.byteCount))", "Binary response, \(byteText(response.body.byteCount))"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 if let contentType = display.contentType {
@@ -515,7 +530,7 @@ struct ResponsePanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let state {
             if state.text.isEmpty {
-                Text("响应体为空")
+                Text(L10n.t("响应体为空", "The response body is empty"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -560,14 +575,14 @@ struct ResponsePanelView: View {
         if let state, state.isTruncated {
             let limitText = NumberFormatter.localizedString(from: NSNumber(value: AppModel.bodyPreviewLimit), number: .decimal)
             let total = byteText(state.totalByteCount)
-            var note = "响应体过大：仅显示前 \(limitText) 个字符（约 200 KB，总大小 \(total)），完整响应可点「另存为…」保存"
+            var note = L10n.t("响应体过大：仅显示前 \(limitText) 个字符（约 200 KB，总大小 \(total)），完整响应可点「另存为…」保存", "The response body is too large: only the first \(limitText) characters (about 200 KB of \(total)) are shown. Use Save As… to save the full response.")
             if display.isJSON {
-                note += "；被截断的内容不做格式化"
+                note += L10n.t("；被截断的内容不做格式化", "; the truncated part is not formatted")
             }
             return note
         }
         if mode == .pretty, display.isJSON, let state, state.prettyFailed {
-            return "响应声明为 JSON，但内容不是合法 JSON，按原文显示"
+            return L10n.t("响应声明为 JSON，但内容不是合法 JSON，按原文显示", "The response claims to be JSON but is not valid JSON, so it is shown as raw text")
         }
         return nil
     }
@@ -598,14 +613,14 @@ struct ResponsePanelView: View {
            let data = try? response.body.readAll() {
             pasteboard.clearContents()
             if pasteboard.setData(data, forType: NSPasteboard.PasteboardType(utType.identifier)) {
-                model.message = "已复制图片到剪贴板"
+                model.message = L10n.t("已复制图片到剪贴板", "Image copied to the clipboard")
                 return
             }
         }
         if let preview = ResponseImageView.makePreview(from: response.body, display: display) {
             pasteboard.clearContents()
             pasteboard.writeObjects([preview.image])
-            model.message = "已复制图片到剪贴板"
+            model.message = L10n.t("已复制图片到剪贴板", "Image copied to the clipboard")
         }
     }
 
@@ -638,9 +653,9 @@ struct ResponsePanelView: View {
                         }
                         try fm.copyItem(at: sourceFileURL, to: url)
                     }.value
-                    model.message = "已另存为 \(url.lastPathComponent)"
+                    model.message = L10n.t("已另存为 \(url.lastPathComponent)", "Saved as \(url.lastPathComponent)")
                 } catch {
-                    model.message = "另存失败：\(error.localizedDescription)"
+                    model.message = L10n.t("另存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -711,7 +726,7 @@ struct ResponsePanelView: View {
         )
         return Group {
             if rows.isEmpty && cookieRows.isEmpty {
-                Text("没有响应头")
+                Text(L10n.t("没有响应头", "No response headers"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -722,15 +737,15 @@ struct ResponsePanelView: View {
                         Hairline()
                     }
                     if rows.isEmpty {
-                        Text("没有其它响应头")
+                        Text(L10n.t("没有其它响应头", "No other response headers"))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         Table(rows) {
-                            TableColumn("名称", value: \.name)
+                            TableColumn(L10n.t("名称", "Name"), value: \.name)
                                 .width(min: 140, ideal: 200)
-                            TableColumn("值", value: \.value)
+                            TableColumn(L10n.t("值", "Value"), value: \.value)
                         }
                         .alternatingRowBackgrounds()
                     }
@@ -741,12 +756,12 @@ struct ResponsePanelView: View {
 
     private func timingTab(_ response: HTTPResponse) -> some View {
         Form {
-            Section("本次请求") {
-                LabeledContent("状态码", value: "\(response.statusCode)")
-                LabeledContent("总耗时", value: String(format: "%.0f ms", response.durationMs))
-                LabeledContent("响应体大小", value: byteText(response.byteCount))
+            Section(L10n.t("本次请求", "This Request")) {
+                LabeledContent(L10n.t("状态码", "Status Code"), value: "\(response.statusCode)")
+                LabeledContent(L10n.t("总耗时", "Total Time"), value: String(format: "%.0f ms", response.durationMs))
+                LabeledContent(L10n.t("响应体大小", "Response Body Size"), value: byteText(response.byteCount))
                 if let url = response.finalURL {
-                    LabeledContent("最终 URL") {
+                    LabeledContent(L10n.t("最终 URL", "Final URL")) {
                         Text(url.absoluteString)
                             .textSelection(.enabled)
                             .lineLimit(1)
@@ -755,7 +770,7 @@ struct ResponsePanelView: View {
                 }
             }
             Section {
-                Text("分阶段耗时（DNS / 连接 / TLS / 首字节）后续版本接入。")
+                Text(L10n.t("分阶段耗时（DNS / 连接 / TLS / 首字节）后续版本接入。", "Per-phase timings (DNS / connect / TLS / time to first byte) are coming in a later version."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -786,9 +801,9 @@ struct ResponsePanelView: View {
     static func downloadProgressText(_ progress: HTTPDownloadProgress) -> String {
         if let expected = progress.expectedBytes, expected > 0 {
             let received = min(progress.bytesReceived, expected)
-            return "下载中 \(formattedByteCount(Int(received))) / \(formattedByteCount(Int(expected)))"
+            return L10n.t("下载中 \(formattedByteCount(Int(received))) / \(formattedByteCount(Int(expected)))", "Downloading \(formattedByteCount(Int(received))) / \(formattedByteCount(Int(expected)))")
         }
-        return "下载中 \(formattedByteCount(Int(progress.bytesReceived)))"
+        return L10n.t("下载中 \(formattedByteCount(Int(progress.bytesReceived)))", "Downloading \(formattedByteCount(Int(progress.bytesReceived)))")
     }
 }
 
@@ -826,11 +841,11 @@ private struct AssertionOutcomeRow: View {
                 if outcome.actual != nil || outcome.expected != nil {
                     HStack(alignment: .firstTextBaseline, spacing: 14) {
                         if let actual = outcome.actual {
-                            Text("实际：\(actual)")
+                            Text(L10n.t("实际：\(actual)", "Actual: \(actual)"))
                                 .lineLimit(2)
                         }
                         if let expected = outcome.expected {
-                            Text("期望：\(expected)")
+                            Text(L10n.t("期望：\(expected)", "Expected: \(expected)"))
                                 .lineLimit(2)
                         }
                     }

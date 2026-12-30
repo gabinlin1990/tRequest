@@ -160,7 +160,7 @@ struct SidebarView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         )
-        .searchable(text: $searchText, placement: .sidebar, prompt: "搜索请求")
+        .searchable(text: $searchText, placement: .sidebar, prompt: L10n.t("搜索请求", "Search Requests"))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // 侧栏底部 Git 状态条（当前分支 + 改动数 / 冲突数，点开 Git 面板）；没有项目 / 非 Git 仓库时不显示。
             if model.projectURL != nil && model.gitEnabled {
@@ -343,22 +343,24 @@ struct SidebarView: View {
             }
         }
         .contextMenu {
-            Button("重命名") {
+            Button(L10n.t("重命名", "Rename")) {
                 beginRename(id: section.id, currentName: section.title)
             }
-            Button("集合设置…") {
+            Button(L10n.t("集合设置…", "Collection Settings…")) {
                 ScopeSettingsWindow.showCollection(model: model, collectionID: section.id)
             }
-            Button("运行集合…") {
+            Button(L10n.t("运行集合…", "Run Collection…")) {
                 RunnerWindow.show(model: model, collectionID: section.id)
             }
-            Button("在 Finder 中显示集合文件") {
+            Button(L10n.t("在 Finder 中显示集合文件", "Reveal Collection File in Finder")) {
                 model.revealInFinder(collectionID: section.id)
             }
-            Button("导出为 OpenAPI…") {
+            Button(L10n.t("导出为 OpenAPI…", "Export as OpenAPI…")) {
                 model.beginOpenAPIExport(scopeCollectionID: section.id)
             }
-            Button(model.collapsedCollectionIDs.contains(section.id) ? "展开" : "折叠") {
+            Button(model.collapsedCollectionIDs.contains(section.id)
+                ? L10n.t("展开", "Expand")
+                : L10n.t("折叠", "Collapse")) {
                 let expanded = expansion(for: section.id)
                 expanded.wrappedValue.toggle()
             }
@@ -394,10 +396,10 @@ struct SidebarView: View {
             }
         }
         .contextMenu {
-            Button("重命名") {
+            Button(L10n.t("重命名", "Rename")) {
                 beginRename(id: group.id, currentName: group.name)
             }
-            Button("分组设置…") {
+            Button(L10n.t("分组设置…", "Group Settings…")) {
                 ScopeSettingsWindow.showGroup(model: model, collectionID: collectionID, groupID: group.id)
             }
         }
@@ -497,15 +499,17 @@ struct SidebarView: View {
         let isMulti = targets.count > 1
 
         if isMulti {
-            Text("已选 \(targets.count) 项")
+            Text(L10n.t("已选 \(targets.count) 项", "\(targets.count) selected"))
             Divider()
         }
 
-        Button(isMulti ? "新建分组…（包含所选 \(targets.count) 项）" : "新建分组…") {
+        Button(isMulti
+            ? L10n.t("新建分组…（包含所选 \(targets.count) 项）", "New Group… (with \(targets.count) selected)")
+            : L10n.t("新建分组…", "New Group…")) {
             createGroup(targets: targets)
         }
 
-        Menu("移动到分组") {
+        Menu(L10n.t("移动到分组", "Move to Group")) {
             if let collectionID = targetCollectionID(for: targets) {
                 let paths = model.groupPaths(inCollection: collectionID)
                 ForEach(paths) { path in
@@ -514,28 +518,28 @@ struct SidebarView: View {
                     }
                 }
                 if !paths.isEmpty { Divider() }
-                Button("移出分组") {
+                Button(L10n.t("移出分组", "Remove from Group")) {
                     model.ungroupRequests(ids: targets)
                 }
                 .disabled(!model.hasGroupedSelection(targets))
             }
         }
 
-        Button("制作副本") {
+        Button(L10n.t("制作副本", "Duplicate")) {
             model.duplicateRequests(ids: targets)
         }
 
         if !isMulti {
-            Button("重命名") {
+            Button(L10n.t("重命名", "Rename")) {
                 if !selection.contains(request.id) {
                     model.selectOnly(request.id)
                 }
                 beginRename(id: request.id, currentName: request.name)
             }
-            Button("复制为 cURL") {
+            Button(L10n.t("复制为 cURL", "Copy as cURL")) {
                 model.copyRequestAsCurl(id: request.id)
             }
-            Menu("复制为代码") {
+            Menu(L10n.t("复制为代码", "Copy as Code")) {
                 ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
                     Button(language.displayName) {
                         model.copyRequestAsCode(id: request.id, language: language)
@@ -547,7 +551,7 @@ struct SidebarView: View {
         Divider()
 
         if !isMulti {
-            Button("在 Finder 中显示") {
+            Button(L10n.t("在 Finder 中显示", "Reveal in Finder")) {
                 if !selection.contains(request.id) {
                     model.selectOnly(request.id)
                 }
@@ -556,7 +560,9 @@ struct SidebarView: View {
             Divider()
         }
 
-        Button(isMulti ? "删除 \(targets.count) 项" : "删除", role: .destructive) {
+        Button(isMulti
+            ? L10n.t("删除 \(targets.count) 项", "Delete \(targets.count) Items")
+            : L10n.t("删除", "Delete"), role: .destructive) {
             // 右键未选中的行：先按 mac 惯例把选择切到该行，再删（选区落到相邻请求上）
             if !selection.contains(request.id) {
                 model.selectOnly(request.id)

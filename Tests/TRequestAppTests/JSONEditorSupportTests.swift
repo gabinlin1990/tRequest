@@ -10,6 +10,11 @@ final class JSONEditorSupportTests: XCTestCase {
 
     // MARK: - 请求体 JSON 校验状态
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testEmptyOrWhitespaceBodyHasEmptyStatusAndNoMessage() {
         XCTAssertEqual(DraftBodyJSONStatus.evaluate(""), .empty)
         XCTAssertEqual(DraftBodyJSONStatus.evaluate("  \n\t "), .empty)

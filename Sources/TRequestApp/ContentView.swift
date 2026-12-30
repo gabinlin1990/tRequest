@@ -55,11 +55,11 @@ struct ContentView: View {
             WelcomeView()
         } else if !model.draftIsPersisted {
             ContentUnavailableView {
-                Label("没有选中请求", systemImage: "paperplane")
+                Label(L10n.t("没有选中请求", "No Request Selected"), systemImage: "paperplane")
             } description: {
-                Text("从左侧选择一个请求，或按 ⌘N 新建请求。")
+                Text(L10n.t("从左侧选择一个请求，或按 ⌘N 新建请求。", "Pick a request from the sidebar, or press ⌘N to create one."))
             } actions: {
-                Button("新建请求") { model.newRequest() }
+                Button(L10n.t("新建请求", "New Request")) { model.newRequest() }
             }
         } else {
             VSplitView {
@@ -86,7 +86,7 @@ struct RequestToolbar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Picker("方法", selection: $model.draftMethod) {
+            Picker(L10n.t("方法", "Method"), selection: $model.draftMethod) {
                 ForEach(HTTPMethod.allCases, id: \.self) { method in
                     Text(method.displayName)
                         .tag(method)
@@ -95,9 +95,11 @@ struct RequestToolbar: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .frame(width: 96)
-            .help(isWebSocketMode ? "WebSocket 握手固定用 GET（方法选择不影响发送）" : "HTTP 方法")
+            .help(isWebSocketMode
+                ? L10n.t("WebSocket 握手固定用 GET（方法选择不影响发送）", "WebSocket handshakes always use GET (the method picker does not affect sending)")
+                : L10n.t("HTTP 方法", "HTTP method"))
 
-            TextField("请求 URL", text: $model.draftURL, prompt: Text(verbatim: urlPlaceholder))
+            TextField(L10n.t("请求 URL", "Request URL"), text: $model.draftURL, prompt: Text(verbatim: urlPlaceholder))
                 .textFieldStyle(.plain)
                 .font(.system(.body, design: .monospaced))
                 .disableAutocorrection(true)
@@ -112,7 +114,9 @@ struct RequestToolbar: View {
                         .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
                 .frame(minWidth: 220, maxWidth: 560)
-                .help(isWebSocketMode ? "WebSocket 地址：ws:// 或 wss://（http/https 会按 ws/wss 处理）；可以用 {{变量}} 引用环境变量" : "请求 URL，可以用 {{变量}} 引用环境变量")
+                .help(isWebSocketMode
+                    ? L10n.t("WebSocket 地址：ws:// 或 wss://（http/https 会按 ws/wss 处理）；可以用 {{变量}} 引用环境变量", "WebSocket URL: ws:// or wss:// (http/https are treated as ws/wss) — reference environment variables with {{var}}")
+                    : L10n.t("请求 URL，可以用 {{变量}} 引用环境变量", "Request URL — reference environment variables with {{var}}"))
 
             if model.isSending {
                 ProgressView()
@@ -120,18 +124,26 @@ struct RequestToolbar: View {
                 Button {
                     model.cancel()
                 } label: {
-                    Label(isStreamMode ? "停止" : "取消", systemImage: "stop.fill")
+                    Label(isStreamMode ? L10n.t("停止", "Stop") : L10n.t("取消", "Cancel"), systemImage: "stop.fill")
                         .labelStyle(.titleAndIcon)
                 }
-                .help(isWebSocketMode ? "断开 WebSocket 连接 (⌘.)" : isSSEMode ? "停止 SSE 流 (⌘.)" : "取消请求 (⌘.)")
+                .help(isWebSocketMode
+                    ? L10n.t("断开 WebSocket 连接 (⌘.)", "Disconnect WebSocket (⌘.)")
+                    : isSSEMode
+                        ? L10n.t("停止 SSE 流 (⌘.)", "Stop SSE Stream (⌘.)")
+                        : L10n.t("取消请求 (⌘.)", "Cancel Request (⌘.)"))
             } else {
                 Button {
                     model.send()
                 } label: {
-                    Label(isStreamMode ? "连接" : "发送", systemImage: isWebSocketMode ? "bolt.horizontal.circle" : isSSEMode ? "dot.radiowaves.left.and.right" : "paperplane.fill")
+                    Label(isStreamMode ? L10n.t("连接", "Connect") : L10n.t("发送", "Send"), systemImage: isWebSocketMode ? "bolt.horizontal.circle" : isSSEMode ? "dot.radiowaves.left.and.right" : "paperplane.fill")
                         .labelStyle(.titleAndIcon)
                 }
-                .help(isWebSocketMode ? "建立 WebSocket 连接 (⌘↩)" : isSSEMode ? "建立 SSE 连接 (⌘↩)" : "发送请求 (⌘↩)")
+                .help(isWebSocketMode
+                    ? L10n.t("建立 WebSocket 连接 (⌘↩)", "Connect over WebSocket (⌘↩)")
+                    : isSSEMode
+                        ? L10n.t("建立 SSE 连接 (⌘↩)", "Connect over SSE (⌘↩)")
+                        : L10n.t("发送请求 (⌘↩)", "Send Request (⌘↩)"))
             }
         }
         .frame(minWidth: 460)
@@ -143,8 +155,8 @@ struct EnvironmentToolbarPicker: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        Picker("环境", selection: $model.selectedEnvironmentID) {
-            Text("无环境").tag(UUID?.none)
+        Picker(L10n.t("环境", "Environment"), selection: $model.selectedEnvironmentID) {
+            Text(L10n.t("无环境", "No Environment")).tag(UUID?.none)
             ForEach(model.environments) { environment in
                 Text(environment.name).tag(UUID?.some(environment.id))
             }
@@ -152,7 +164,7 @@ struct EnvironmentToolbarPicker: View {
         .labelsHidden()
         .pickerStyle(.menu)
         .frame(width: 150)
-        .help("当前环境")
+        .help(L10n.t("当前环境", "Current Environment"))
         .disabled(model.projectURL == nil)
     }
 }
@@ -166,17 +178,17 @@ struct WelcomeView: View {
             Image(systemName: "hand.wave")
                 .font(.system(size: 36))
                 .foregroundStyle(.secondary)
-            Text("欢迎使用 tRequest")
+            Text(L10n.t("欢迎使用 tRequest", "Welcome to tRequest"))
                 .font(.title2.weight(.semibold))
-            Text("本地优先的 macOS API 测试客户端。项目就是一个 Git 仓库。")
+            Text(L10n.t("本地优先的 macOS API 测试客户端。项目就是一个 Git 仓库。", "A local-first macOS API test client. A project is just a Git repository."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
             HStack(spacing: 12) {
-                Button("新建项目…") { model.createProject() }
+                Button(L10n.t("新建项目…", "New Project…")) { model.createProject() }
                     .keyboardShortcut(.defaultAction)
-                Button("打开项目…") { model.openProject() }
+                Button(L10n.t("打开项目…", "Open Project…")) { model.openProject() }
             }
             if !model.warnings.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {

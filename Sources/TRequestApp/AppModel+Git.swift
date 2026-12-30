@@ -125,7 +125,7 @@ extension AppModel {
         }
         if row.section == .untracked {
             // `git diff` 看不到未跟踪文件：给占位提示，不调后台。
-            gitDiff = .hint("未跟踪文件：还没有纳入 Git，暂存后才会出现在 diff 里。")
+            gitDiff = .hint(L10n.t("未跟踪文件：还没有纳入 Git，暂存后才会出现在 diff 里。", "Untracked file: not in Git yet — it appears in the diff once staged."))
             return
         }
         let generation = gitDiffGeneration
@@ -159,10 +159,12 @@ extension AppModel {
     @discardableResult
     func gitStage(paths: [String]) async -> Bool {
         guard !paths.isEmpty else {
-            setGitOperationNote("没有选中要暂存的文件")
+            setGitOperationNote(L10n.t("没有选中要暂存的文件", "No files selected to stage"))
             return false
         }
-        let note = paths.count == 1 ? "已暂存 \(paths[0])" : "已暂存 \(paths.count) 个文件"
+        let note = paths.count == 1
+            ? L10n.t("已暂存 \(paths[0])", "Staged \(paths[0])")
+            : L10n.t("已暂存 \(paths.count) 个文件", "Staged \(paths.count) files")
         return await runGit(note: note, ignorePullHint: true) { service in
             try service.stage(paths: paths)
         }
@@ -171,7 +173,7 @@ extension AppModel {
     /// 暂存整个仓库的改动（`git add -A`）。
     @discardableResult
     func gitStageAll() async -> Bool {
-        await runGit(note: "已暂存全部改动", ignorePullHint: true) { service in
+        await runGit(note: L10n.t("已暂存全部改动", "Staged all changes"), ignorePullHint: true) { service in
             try service.stageAll()
         }
     }
@@ -180,10 +182,12 @@ extension AppModel {
     @discardableResult
     func gitUnstage(paths: [String]) async -> Bool {
         guard !paths.isEmpty else {
-            setGitOperationNote("没有选中要取消暂存的文件")
+            setGitOperationNote(L10n.t("没有选中要取消暂存的文件", "No files selected to unstage"))
             return false
         }
-        let note = paths.count == 1 ? "已取消暂存 \(paths[0])" : "已取消暂存 \(paths.count) 个文件"
+        let note = paths.count == 1
+            ? L10n.t("已取消暂存 \(paths[0])", "Unstaged \(paths[0])")
+            : L10n.t("已取消暂存 \(paths.count) 个文件", "Unstaged \(paths.count) files")
         return await runGit(note: note, ignorePullHint: true) { service in
             try service.unstage(paths: paths)
         }
@@ -192,7 +196,7 @@ extension AppModel {
     /// 取消全部暂存。
     @discardableResult
     func gitUnstageAll() async -> Bool {
-        await runGit(note: "已取消全部暂存", ignorePullHint: true) { service in
+        await runGit(note: L10n.t("已取消全部暂存", "Unstaged all changes"), ignorePullHint: true) { service in
             try service.unstageAll()
         }
     }
@@ -202,11 +206,11 @@ extension AppModel {
     func gitCommit(message text: String? = nil) async -> Bool {
         let raw = (text ?? gitCommitMessage).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else {
-            setGitOperationNote("提交信息不能为空")
+            setGitOperationNote(L10n.t("提交信息不能为空", "Commit message cannot be empty"))
             return false
         }
         guard let service = gitService, projectURL != nil else {
-            setGitOperationNote("请先打开项目")
+            setGitOperationNote(L10n.t("请先打开项目", "Open a project first"))
             return false
         }
         let generation = gitGeneration
@@ -222,7 +226,7 @@ extension AppModel {
         case .success(let hash):
             gitCommitMessage = ""
             let short = hash.count > 7 ? String(hash.prefix(7)) : hash
-            setGitOperationNote(short.isEmpty ? "已提交" : "已提交 \(short)")
+            setGitOperationNote(short.isEmpty ? L10n.t("已提交", "Committed") : L10n.t("已提交 \(short)", "Committed \(short)"))
             return true
         case .failure(let error):
             reportGitFailure(error)
@@ -237,7 +241,7 @@ extension AppModel {
     @discardableResult
     func gitPull(strategy: GitPullStrategy = .ffOnly) async -> Bool {
         guard let service = gitService, projectURL != nil else {
-            setGitOperationNote("请先打开项目")
+            setGitOperationNote(L10n.t("请先打开项目", "Open a project first"))
             return false
         }
         let generation = gitGeneration
@@ -251,8 +255,12 @@ extension AppModel {
         case .success(let sync):
             gitPullMergeHint = false
             await performGitRefresh()
-            let mode = strategy == .merge ? "合并拉取" : "快进拉取"
-            setGitOperationNote(sync.didUpdate ? "已\(mode)更新" : "已是最新，没有需要拉取的内容")
+            let updatedNote = strategy == .merge
+                ? L10n.t("已合并更新", "Pulled with merge")
+                : L10n.t("已快进更新", "Pulled with fast-forward")
+            setGitOperationNote(sync.didUpdate
+                ? updatedNote
+                : L10n.t("已是最新，没有需要拉取的内容", "Already up to date — nothing to pull"))
             return true
         case .failure(let error):
             await performGitRefresh()
@@ -265,7 +273,7 @@ extension AppModel {
     @discardableResult
     func gitAbortMerge() async -> Bool {
         guard let service = gitService, projectURL != nil else {
-            setGitOperationNote("请先打开项目")
+            setGitOperationNote(L10n.t("请先打开项目", "Open a project first"))
             return false
         }
         let generation = gitGeneration
@@ -279,7 +287,7 @@ extension AppModel {
         case .success:
             gitPullMergeHint = false
             await performGitRefresh()
-            setGitOperationNote("已中止合并，工作区已恢复")
+            setGitOperationNote(L10n.t("已中止合并，工作区已恢复", "Merge aborted — your working tree is restored"))
             return true
         case .failure(let error):
             await performGitRefresh()
@@ -292,7 +300,7 @@ extension AppModel {
     @discardableResult
     func gitFetch() async -> Bool {
         guard let service = gitService, projectURL != nil else {
-            setGitOperationNote("请先打开项目")
+            setGitOperationNote(L10n.t("请先打开项目", "Open a project first"))
             return false
         }
         let generation = gitGeneration
@@ -305,7 +313,7 @@ extension AppModel {
         switch result {
         case .success:
             await performGitRefresh()
-            setGitOperationNote("已获取远端更新")
+            setGitOperationNote(L10n.t("已获取远端更新", "Fetched remote updates"))
             return true
         case .failure(let error):
             await performGitRefresh()
@@ -318,7 +326,7 @@ extension AppModel {
     @discardableResult
     func gitPush(setUpstream: Bool = false) async -> Bool {
         guard let service = gitService, projectURL != nil else {
-            setGitOperationNote("请先打开项目")
+            setGitOperationNote(L10n.t("请先打开项目", "Open a project first"))
             return false
         }
         let generation = gitGeneration
@@ -332,9 +340,11 @@ extension AppModel {
         case .success(let sync):
             await performGitRefresh()
             if !sync.didUpdate {
-                setGitOperationNote("远端已是最新，没有需要推送的提交")
+                setGitOperationNote(L10n.t("远端已是最新，没有需要推送的提交", "Remote is already up to date — nothing to push"))
             } else {
-                setGitOperationNote(setUpstream ? "已推送并设置上游" : "已推送")
+                setGitOperationNote(setUpstream
+                    ? L10n.t("已推送并设置上游", "Pushed and set upstream")
+                    : L10n.t("已推送", "Pushed"))
             }
             return true
         case .failure(let error):
@@ -358,11 +368,11 @@ extension AppModel {
     func gitCheckoutBranch(name: String) async -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            setGitOperationNote("分支名不能为空")
+            setGitOperationNote(L10n.t("分支名不能为空", "Branch name cannot be empty"))
             return false
         }
         // 切换失败（例如会被未提交改动覆盖）：runGit 已刷新状态（保留原有数据），只给错误提示。
-        return await runGit(note: "已切换到分支 \(trimmed)", ignorePullHint: true) { service in
+        return await runGit(note: L10n.t("已切换到分支 \(trimmed)", "Switched to branch \(trimmed)"), ignorePullHint: true) { service in
             try service.checkoutBranch(name: trimmed, create: false)
         }
     }
@@ -372,10 +382,10 @@ extension AppModel {
     func gitCreateBranch(name: String) async -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            setGitOperationNote("分支名不能为空")
+            setGitOperationNote(L10n.t("分支名不能为空", "Branch name cannot be empty"))
             return false
         }
-        return await runGit(note: "已新建并切换到分支 \(trimmed)", ignorePullHint: true) { service in
+        return await runGit(note: L10n.t("已新建并切换到分支 \(trimmed)", "Created and switched to branch \(trimmed)"), ignorePullHint: true) { service in
             try service.checkoutBranch(name: trimmed, create: true)
         }
     }
@@ -413,7 +423,7 @@ extension AppModel {
     @discardableResult
     private func runGit(note: String, ignorePullHint: Bool, _ work: @escaping @Sendable (any GitServicing) throws -> Void) async -> Bool {
         guard let service = gitService, projectURL != nil else {
-            setGitOperationNote("请先打开项目")
+            setGitOperationNote(L10n.t("请先打开项目", "Open a project first"))
             return false
         }
         let generation = gitGeneration

@@ -53,7 +53,7 @@ extension AppModel {
             case .success(let value):
                 scriptPreparation = value
             case .failure(let error):
-                let errorText = "请求失败：\(self.describe(error))"
+                let errorText = L10n.t("请求失败：\(self.describe(error))", "Request failed: \(self.describe(error))")
                 guard self.finishWebSocketAttempt(generation) else { return }
                 self.failWebSocket(errorText)
                 _ = self.appendHistory(RequestHistoryEntry.failure(
@@ -68,8 +68,8 @@ extension AppModel {
             self.applyContext(scriptPreparation.context)
 
             if scriptPreparation.isAborted {
-                let reason = scriptPreparation.abortedBy?.message ?? "未知错误"
-                let errorText = "前置脚本出错，已中止发送：\(reason)"
+                let reason = scriptPreparation.abortedBy?.message ?? L10n.t("未知错误", "Unknown Error")
+                let errorText = L10n.t("前置脚本出错，已中止发送：\(reason)", "Pre-request script error — sending aborted: \(reason)")
                 guard self.finishWebSocketAttempt(generation) else { return }
                 self.failWebSocket(errorText)
                 self.setWebSocketExecutionResult(RequestExecution.abortedResult(scriptPreparation))
@@ -95,7 +95,7 @@ extension AppModel {
             do {
                 session = try self.makeWebSocketSession(env: env, preparation: preparation)
             } catch {
-                let errorText = "请求失败：\(self.describe(error))"
+                let errorText = L10n.t("请求失败：\(self.describe(error))", "Request failed: \(self.describe(error))")
                 guard self.finishWebSocketAttempt(generation) else { return }
                 self.failWebSocket(errorText)
                 _ = self.appendHistory(RequestHistoryEntry.failure(
@@ -169,9 +169,9 @@ extension AppModel {
             // 握手 101 响应里的 Set-Cookie 已由 Core 存进 jar：先落盘 + 刷新计数（与 SSE 收尾一致）。
             saveCookieJar()
             if let protocolName, !protocolName.isEmpty {
-                message = "WebSocket 已连接 · 子协议 \(protocolName)"
+                message = L10n.t("WebSocket 已连接 · 子协议 \(protocolName)", "WebSocket connected · subprotocol \(protocolName)")
             } else {
-                message = "WebSocket 已连接"
+                message = L10n.t("WebSocket 已连接", "WebSocket connected")
             }
 
         case .text(let text):
@@ -282,11 +282,11 @@ extension AppModel {
     func sendWebSocketMessage(text: String) async -> Bool {
         guard wsStream != nil else { return false }
         guard !text.isEmpty else {
-            wsStream?.sendError = "消息不能为空"
+            wsStream?.sendError = L10n.t("消息不能为空", "Message cannot be empty")
             return false
         }
         guard wsStream?.phase == .open, let session = wsSession else {
-            wsStream?.sendError = "连接未打开，无法发送"
+            wsStream?.sendError = L10n.t("连接未打开，无法发送", "Connection is not open — cannot send")
             return false
         }
         let generation = sendGeneration
@@ -307,7 +307,7 @@ extension AppModel {
     /// Ping 一次并记录往返延迟（毫秒）；超时 / 连接已关把错误写进 `wsStream.pingError`。
     func pingWebSocket() async {
         guard wsStream?.phase == .open, let session = wsSession else {
-            wsStream?.pingError = "连接未打开，无法 Ping"
+            wsStream?.pingError = L10n.t("连接未打开，无法 Ping", "Connection is not open — cannot ping")
             return
         }
         let generation = sendGeneration
@@ -356,7 +356,7 @@ extension AppModel {
         wsStream?.isPinging = false
         // 握手 101 响应里的 Set-Cookie 已存进 jar：停止后落盘。
         saveCookieJar()
-        message = "已停止 WebSocket 连接"
+        message = L10n.t("已停止 WebSocket 连接", "WebSocket connection stopped")
     }
 
     /// 清空当前 WebSocket 的时间线（不断开连接；收发 / 丢弃计数从 0 重新计）。
@@ -368,7 +368,7 @@ extension AppModel {
         wsStream?.sentCount = 0
         wsStream?.receivedCount = 0
         wsStream?.sendError = nil
-        message = "已清空 WebSocket 消息"
+        message = L10n.t("已清空 WebSocket 消息", "Cleared WebSocket messages")
     }
 
     /// 清掉 WebSocket 状态（HTTP / SSE 新发送开始时调）：取消任务与会话、清时间线、`wsStream = nil`。
@@ -391,7 +391,7 @@ extension AppModel {
         if let preparationError = error as? WebSocketPreparationError {
             return preparationError.description
         }
-        return "WebSocket 错误：\(describe(error))"
+        return L10n.t("WebSocket 错误：\(describe(error))", "WebSocket error: \(describe(error))")
     }
 
     /// 记一条 WebSocket 请求历史（不存消息全文：`byteCount` / `responsePreview` 都留空；`statusCode` = 握手状态码）。

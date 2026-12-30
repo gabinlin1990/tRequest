@@ -72,15 +72,15 @@ enum RunnerRunState: Equatable {
     var summaryText: String {
         switch self {
         case .idle:
-            return "尚未运行"
+            return L10n.t("尚未运行", "Not run yet")
         case .running(let progress):
-            return "运行中 \(progress.done)/\(progress.total)"
+            return L10n.t("运行中 \(progress.done)/\(progress.total)", "Running \(progress.done)/\(progress.total)")
         case .finished(let report):
-            return "已完成：通过 \(report.stats.passed) / 失败 \(report.stats.failed) / 跳过 \(report.stats.skipped)"
+            return L10n.t("已完成：通过 \(report.stats.passed) / 失败 \(report.stats.failed) / 跳过 \(report.stats.skipped)", "Finished: \(report.stats.passed) passed / \(report.stats.failed) failed / \(report.stats.skipped) skipped")
         case .cancelled(let report):
-            return "已取消：完成 \(report.stats.passed + report.stats.failed) / 取消 \(report.stats.cancelled)"
+            return L10n.t("已取消：完成 \(report.stats.passed + report.stats.failed) / 取消 \(report.stats.cancelled)", "Cancelled: \(report.stats.passed + report.stats.failed) finished / \(report.stats.cancelled) cancelled")
         case .failed(let message):
-            return "未运行：\(message)"
+            return L10n.t("未运行：\(message)", "Not started: \(message)")
         }
     }
 }
@@ -161,9 +161,9 @@ enum RunnerSupport {
         case .passed:
             return ""
         case .failed:
-            return item.errorMessage ?? "失败"
+            return item.errorMessage ?? L10n.t("失败", "Failed")
         case .skipped:
-            return item.skipReason ?? "跳过"
+            return item.skipReason ?? L10n.t("跳过", "Skipped")
         case .cancelled:
             return item.errorMessage ?? Runner.cancelledMessage
         }
@@ -172,10 +172,10 @@ enum RunnerSupport {
     /// 项状态的中文标签。
     static func statusLabel(_ status: RunnerItemStatus) -> String {
         switch status {
-        case .passed: return "通过"
-        case .failed: return "失败"
-        case .skipped: return "跳过"
-        case .cancelled: return "取消"
+        case .passed: return L10n.t("通过", "Passed")
+        case .failed: return L10n.t("失败", "Failed")
+        case .skipped: return L10n.t("跳过", "Skipped")
+        case .cancelled: return L10n.t("取消", "Cancelled")
         }
     }
 
@@ -185,7 +185,7 @@ enum RunnerSupport {
         case .set(let key, let value):
             return "\(key) = \(value)"
         case .unset(let key):
-            return "移除 \(key)"
+            return L10n.t("移除 \(key)", "Remove \(key)")
         }
     }
 

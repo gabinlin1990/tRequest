@@ -25,7 +25,7 @@ struct WebSocketStreamView: View {
                 noticeBar(sendError, icon: "exclamationmark.circle", tint: .primary)
             }
             if let pingError = state.pingError {
-                noticeBar("Ping 失败：\(pingError)", icon: "wifi.exclamationmark", tint: .primary)
+                noticeBar(L10n.t("Ping 失败：\(pingError)", "Ping failed: \(pingError)"), icon: "wifi.exclamationmark", tint: .primary)
             }
             Hairline()
             if state.messages.isEmpty {
@@ -68,9 +68,11 @@ struct WebSocketStreamView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Capsule().fill((statusCode == 101 ? Color.green : Color.red).opacity(0.15)))
-                    .help(statusCode == 101 ? "握手成功（101 Switching Protocols）" : "握手响应状态码")
+                    .help(statusCode == 101
+                          ? L10n.t("握手成功（101 Switching Protocols）", "Handshake succeeded (101 Switching Protocols)")
+                          : L10n.t("握手响应状态码", "Handshake response status code"))
             }
-            metric("消息", WSDisplaySupport.countsText(
+            metric(L10n.t("消息", "Messages"), WSDisplaySupport.countsText(
                 sent: state.sentCount,
                 received: state.receivedCount,
                 dropped: state.droppedCount
@@ -80,7 +82,7 @@ struct WebSocketStreamView: View {
                 isPinging: state.isPinging,
                 failed: state.pingError != nil
             ))
-            metric("耗时", state.durationMs.map(WSDisplaySupport.durationText) ?? "—")
+            metric(L10n.t("耗时", "Time"), state.durationMs.map(WSDisplaySupport.durationText) ?? "—")
             Text(WSDisplaySupport.statusDetail(for: state))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -92,18 +94,18 @@ struct WebSocketStreamView: View {
                 Button {
                     model.disconnectWebSocket()
                 } label: {
-                    Label("断开", systemImage: "bolt.slash")
+                    Label(L10n.t("断开", "Disconnect"), systemImage: "bolt.slash")
                 }
                 .controlSize(.small)
-                .help("断开 WebSocket 连接（发 close 帧；⌘. 是直接停止）")
+                .help(L10n.t("断开 WebSocket 连接（发 close 帧；⌘. 是直接停止）", "Disconnect the WebSocket (sends a close frame; ⌘. stops it immediately)"))
             } else {
                 Button {
                     model.send()
                 } label: {
-                    Label("连接", systemImage: "bolt.horizontal.circle")
+                    Label(L10n.t("连接", "Connect"), systemImage: "bolt.horizontal.circle")
                 }
                 .controlSize(.small)
-                .help("按当前草稿的地址重新连接（⌘↩）")
+                .help(L10n.t("按当前草稿的地址重新连接（⌘↩）", "Connect again using the URL in the current draft (⌘↩)"))
             }
             Button {
                 Task { await model.pingWebSocket() }
@@ -112,15 +114,15 @@ struct WebSocketStreamView: View {
             }
             .controlSize(.small)
             .disabled(state.phase != .open || state.isPinging)
-            .help("发一个 ping 并测量往返延迟")
+            .help(L10n.t("发一个 ping 并测量往返延迟", "Send a ping and measure the round-trip latency"))
             Button {
                 model.clearWebSocketMessages()
             } label: {
-                Label("清空", systemImage: "trash")
+                Label(L10n.t("清空", "Clear"), systemImage: "trash")
             }
             .controlSize(.small)
             .disabled(state.messages.isEmpty && state.sentCount == 0 && state.receivedCount == 0)
-            .help("清掉已显示的消息（不断开连接）")
+            .help(L10n.t("清掉已显示的消息（不断开连接）", "Clear the messages shown so far (the connection stays open)"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -141,7 +143,7 @@ struct WebSocketStreamView: View {
             Label(state.phase.title, systemImage: "bolt.horizontal.fill")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Color.green)
-                .help("握手成功，可以收发消息")
+                .help(L10n.t("握手成功，可以收发消息", "Handshake succeeded — you can send and receive messages"))
         case .closed:
             Label(state.phase.title, systemImage: "bolt.slash")
                 .font(.caption.weight(.medium))
@@ -193,23 +195,23 @@ struct WebSocketStreamView: View {
             case .connecting:
                 ProgressView()
                     .controlSize(.small)
-                Text("正在连接 WebSocket…")
+                Text(L10n.t("正在连接 WebSocket…", "Connecting to WebSocket…"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             case .open:
-                Text("已连接，还没有消息")
+                Text(L10n.t("已连接，还没有消息", "Connected, no messages yet"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             case .closed:
-                Text("连接已关闭，没有消息")
+                Text(L10n.t("连接已关闭，没有消息", "The connection closed without any messages"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             case .failed:
-                Text("连接失败，没有消息")
+                Text(L10n.t("连接失败，没有消息", "The connection failed without any messages"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             case .stopped:
-                Text("已停止，没有消息")
+                Text(L10n.t("已停止，没有消息", "Stopped without any messages"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -254,7 +256,9 @@ struct WebSocketStreamView: View {
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
                     .foregroundStyle(item.direction == .sent ? Color.accentColor : Color.green)
                     .frame(width: 12, alignment: .center)
-                    .help(item.direction == .sent ? "发送（↑）" : "接收（↓）")
+                    .help(item.direction == .sent
+                          ? L10n.t("发送（↑）", "Sent (↑)")
+                          : L10n.t("接收（↓）", "Received (↓)"))
                 Text(WSDisplaySupport.timestampText(item.time))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.tertiary)
@@ -298,18 +302,20 @@ struct WebSocketStreamView: View {
                     Button {
                         copyItem(item)
                     } label: {
-                        Label(item.kind == .text ? "复制文本" : "复制预览", systemImage: "doc.on.doc")
+                        Label(item.kind == .text ? L10n.t("复制文本", "Copy Text") : L10n.t("复制预览", "Copy Preview"), systemImage: "doc.on.doc")
                     }
                     .controlSize(.small)
                     .disabled((item.text ?? "").isEmpty)
-                    .help(item.kind == .text ? "复制这条消息的完整文本" : "复制二进制消息的预览十六进制")
+                    .help(item.kind == .text
+                          ? L10n.t("复制这条消息的完整文本", "Copy the full text of this message")
+                          : L10n.t("复制二进制消息的预览十六进制", "Copy the preview hex of this binary message"))
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
 
                 if detail.isTruncated {
                     Label(
-                        "文本较大（共 \(detail.totalCharacters) 字符），仅显示前 \(WSModelLimits.detailCharacterLimit) 字符；完整内容已按上限截断",
+                        L10n.t("文本较大（共 \(detail.totalCharacters) 字符），仅显示前 \(WSModelLimits.detailCharacterLimit) 字符；完整内容已按上限截断", "The text is large (\(detail.totalCharacters) characters); only the first \(WSModelLimits.detailCharacterLimit) characters are shown and the rest is truncated"),
                         systemImage: "info.circle"
                     )
                     .font(.caption)
@@ -317,7 +323,7 @@ struct WebSocketStreamView: View {
                     .padding(.horizontal, 12)
                 }
                 ScrollView {
-                    Text(detail.text.isEmpty ? "（空）" : detail.text)
+                    Text(detail.text.isEmpty ? L10n.t("（空）", "(empty)") : detail.text)
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(detail.text.isEmpty ? .secondary : .primary)
                         .textSelection(.enabled)
@@ -328,7 +334,7 @@ struct WebSocketStreamView: View {
             }
             .background(Color(nsColor: .textBackgroundColor))
         } else {
-            Text("点左边的消息查看详情。")
+            Text(L10n.t("点左边的消息查看详情。", "Select a message on the left to see its details."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -339,7 +345,7 @@ struct WebSocketStreamView: View {
 
     private var composer: some View {
         HStack(spacing: 8) {
-            TextField("发送文本消息…", text: $composerText)
+            TextField(L10n.t("发送文本消息…", "Send a text message…"), text: $composerText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5, design: .monospaced))
                 .disableAutocorrection(true)
@@ -356,16 +362,18 @@ struct WebSocketStreamView: View {
                 .disabled(state.phase != .open)
                 .onSubmit { submitMessage() }
                 .help(state.phase == .open
-                      ? "输入文本消息，Enter 发送（单条上限 \(WSDisplaySupport.formatByteCount(model.webSocketLimits.maxOutgoingTextBytes))）"
-                      : "连接建立后才能发送消息")
+                      ? L10n.t("输入文本消息，Enter 发送（单条上限 \(WSDisplaySupport.formatByteCount(model.webSocketLimits.maxOutgoingTextBytes))）", "Type a text message and press Enter to send (up to \(WSDisplaySupport.formatByteCount(model.webSocketLimits.maxOutgoingTextBytes)) per message)")
+                      : L10n.t("连接建立后才能发送消息", "You can send messages once the connection is open"))
             Button {
                 submitMessage()
             } label: {
-                Label("发送", systemImage: "paperplane.fill")
+                Label(L10n.t("发送", "Send"), systemImage: "paperplane.fill")
                     .labelStyle(.titleAndIcon)
             }
             .disabled(state.phase != .open || composerText.isEmpty)
-            .help(state.phase == .open ? "发送文本消息（Enter）" : "连接建立后才能发送消息")
+            .help(state.phase == .open
+                  ? L10n.t("发送文本消息（Enter）", "Send the text message (Enter)")
+                  : L10n.t("连接建立后才能发送消息", "You can send messages once the connection is open"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -388,7 +396,7 @@ struct WebSocketStreamView: View {
             Image(systemName: "info.circle")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("消息不落盘、不进历史；时间线最多保留最近 \(WSModelLimits.maxRetainedMessages) 条 / 文本 \(WSModelLimits.maxRetainedTextBytes / (1024 * 1024)) MB，二进制只留前 64 字节预览。")
+            Text(L10n.t("消息不落盘、不进历史；时间线最多保留最近 \(WSModelLimits.maxRetainedMessages) 条 / 文本 \(WSModelLimits.maxRetainedTextBytes / (1024 * 1024)) MB，二进制只留前 64 字节预览。", "Messages are not saved to disk or history; the timeline keeps at most the latest \(WSModelLimits.maxRetainedMessages) messages / \(WSModelLimits.maxRetainedTextBytes / (1024 * 1024)) MB of text, and binary messages keep only the first 64 bytes as a preview."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

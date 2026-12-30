@@ -150,15 +150,15 @@ extension AppModel {
 
     private func chooseRunnerDataSourceFile(kind: RunnerDataSourceKind) {
         let panel = NSOpenPanel()
-        panel.title = "选择 \(kind.displayName) 数据源"
+        panel.title = L10n.t("选择 \(kind.displayName) 数据源", "Choose \(kind.displayName) Data Source")
         panel.message = kind == .csv
-            ? "CSV：首行是表头，之后每行是一组变量（上限 4 MB / 2000 行 / 64 列）"
-            : "JSON：顶层是对象数组，每个对象是一组变量（上限 4 MB / 2000 行 / 64 列）"
+            ? L10n.t("CSV：首行是表头，之后每行是一组变量（上限 4 MB / 2000 行 / 64 列）", "CSV: the first row is the header, each row after it is one set of variables (up to 4 MB / 2000 rows / 64 columns)")
+            : L10n.t("JSON：顶层是对象数组，每个对象是一组变量（上限 4 MB / 2000 行 / 64 列）", "JSON: an array of objects at the top level, each object is one set of variables (up to 4 MB / 2000 rows / 64 columns)")
         panel.allowedContentTypes = [kind == .csv ? UTType.commaSeparatedText : UTType.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.prompt = "载入"
+        panel.prompt = L10n.t("载入", "Load")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         loadRunnerDataSource(from: url, kind: kind)
     }
@@ -179,7 +179,10 @@ extension AppModel {
             runnerDataSourceFileName = name
             runnerDataSourceKind = kind
             runnerDataSourceError = nil
-            runnerStatusMessage = "已载入 \(kind.displayName) 数据源「\(name)」：\(source.rowCount) 行 × \(source.columns.count) 列"
+            runnerStatusMessage = L10n.t(
+                "已载入 \(kind.displayName) 数据源「\(name)」：\(source.rowCount) 行 × \(source.columns.count) 列",
+                "Loaded \(kind.displayName) data source “\(name)”: \(source.rowCount) rows × \(source.columns.count) columns"
+            )
             return true
         } catch {
             runnerDataSource = nil
@@ -211,20 +214,20 @@ extension AppModel {
         guard !isRunnerRunning else { return false }
         runnerStatusMessage = nil
         guard projectURL != nil, store != nil else {
-            runnerState = .failed("请先新建或打开一个项目")
+            runnerState = .failed(L10n.t("请先新建或打开一个项目", "Create or open a project first"))
             return false
         }
         if let error = runnerDataSourceError {
-            runnerState = .failed("数据源错误：\(error)")
+            runnerState = .failed(L10n.t("数据源错误：\(error)", "Data source error: \(error)"))
             return false
         }
         guard let collection = runnerCollectionsSelected else {
-            runnerState = .failed("先选一个集合")
+            runnerState = .failed(L10n.t("先选一个集合", "Select a collection first"))
             return false
         }
         let runnerRequests = RunnerSupport.runnerRequests(in: collection, selectedIDs: runnerSelectedRequestIDs)
         guard !runnerRequests.isEmpty else {
-            runnerState = .failed("没有勾选任何请求")
+            runnerState = .failed(L10n.t("没有勾选任何请求", "No requests selected"))
             return false
         }
 
@@ -341,8 +344,14 @@ extension AppModel {
             runnerSelectedItemID = report.items.first?.index
         }
         runnerStatusMessage = report.cancelled
-            ? "运行已取消：完成 \(report.stats.passed + report.stats.failed) 项，取消 \(report.stats.cancelled) 项"
-            : "运行完成：通过 \(report.stats.passed) / 失败 \(report.stats.failed) / 跳过 \(report.stats.skipped)"
+            ? L10n.t(
+                "运行已取消：完成 \(report.stats.passed + report.stats.failed) 项，取消 \(report.stats.cancelled) 项",
+                "Run cancelled: \(report.stats.passed + report.stats.failed) completed, \(report.stats.cancelled) cancelled"
+            )
+            : L10n.t(
+                "运行完成：通过 \(report.stats.passed) / 失败 \(report.stats.failed) / 跳过 \(report.stats.skipped)",
+                "Run finished: \(report.stats.passed) passed / \(report.stats.failed) failed / \(report.stats.skipped) skipped"
+            )
     }
 
     /// 清空最近一次报告，回到空状态（运行中不允许清）。
@@ -417,16 +426,16 @@ extension AppModel {
 
     private func chooseRunnerExportDestination(kind: RunnerExportKind) {
         guard runnerReport != nil else {
-            runnerStatusMessage = "还没有可导出的报告"
+            runnerStatusMessage = L10n.t("还没有可导出的报告", "There is no report to export yet")
             return
         }
         let panel = NSSavePanel()
-        panel.title = "导出 \(kind.displayName) 报告"
-        panel.message = "选择报告保存位置（报告只含请求摘要与断言结果，不含响应体）"
+        panel.title = L10n.t("导出 \(kind.displayName) 报告", "Export \(kind.displayName) Report")
+        panel.message = L10n.t("选择报告保存位置（报告只含请求摘要与断言结果，不含响应体）", "Choose where to save the report (it contains only request summaries and assertion results, not response bodies)")
         panel.nameFieldStringValue = RunnerSupport.suggestedExportFilename(kind: kind)
         panel.allowedContentTypes = [kind == .junit ? UTType.xml : UTType.json]
         panel.canCreateDirectories = true
-        panel.prompt = "导出"
+        panel.prompt = L10n.t("导出", "Export")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await exportRunnerReport(kind: kind, to: url) }
     }
@@ -436,7 +445,7 @@ extension AppModel {
     @discardableResult
     func exportRunnerReport(kind: RunnerExportKind, to destination: URL) async -> Bool {
         guard let report = runnerReport else {
-            runnerStatusMessage = "还没有可导出的报告"
+            runnerStatusMessage = L10n.t("还没有可导出的报告", "There is no report to export yet")
             return false
         }
         let result: Result<Int, Error> = await Task.detached(priority: .userInitiated) {
@@ -454,10 +463,16 @@ extension AppModel {
         }.value
         switch result {
         case .success(let bytes):
-            runnerStatusMessage = "已导出 \(kind.displayName) 报告：\(destination.lastPathComponent)（\(bytes) 字节）"
+            runnerStatusMessage = L10n.t(
+                "已导出 \(kind.displayName) 报告：\(destination.lastPathComponent)（\(bytes) 字节）",
+                "Exported \(kind.displayName) report: \(destination.lastPathComponent) (\(bytes) bytes)"
+            )
             return true
         case .failure(let error):
-            runnerStatusMessage = "导出 \(kind.displayName) 报告失败：\(RunnerSupport.describe(error))"
+            runnerStatusMessage = L10n.t(
+                "导出 \(kind.displayName) 报告失败：\(RunnerSupport.describe(error))",
+                "Failed to export the \(kind.displayName) report: \(RunnerSupport.describe(error))"
+            )
             return false
         }
     }

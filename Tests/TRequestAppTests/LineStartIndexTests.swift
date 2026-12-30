@@ -30,6 +30,11 @@ final class LineStartIndexTests: XCTestCase {
 
     // MARK: - 全量
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testRebuildMatchesNSStringLineRangesForMixedLineEndings() {
         let samples = [
             "",

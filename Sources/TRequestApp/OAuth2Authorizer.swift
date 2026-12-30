@@ -11,11 +11,11 @@ enum OAuth2AuthorizerError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .cancelled:
-            return "已取消 OAuth2 授权"
+            return L10n.t("已取消 OAuth2 授权", "OAuth2 authorization was cancelled")
         case .invalidCallback:
-            return "系统没有返回 OAuth2 回调地址"
+            return L10n.t("系统没有返回 OAuth2 回调地址", "The system didn't return an OAuth2 callback URL")
         case .failed(let detail):
-            return "无法完成 OAuth2 系统登录：\(detail)"
+            return L10n.t("无法完成 OAuth2 系统登录：\(detail)", "Couldn't complete the OAuth2 system sign-in: \(detail)")
         }
     }
 }
@@ -54,7 +54,9 @@ final class OAuth2Authorizer: NSObject, ASWebAuthenticationPresentationContextPr
             session.prefersEphemeralWebBrowserSession = preferEphemeral
             self.session = session
             if !session.start() {
-                finish(callbackURL: nil, error: OAuth2AuthorizerError.failed("系统没有启动登录窗口"))
+                finish(callbackURL: nil, error: OAuth2AuthorizerError.failed(
+                    L10n.t("系统没有启动登录窗口", "The system sign-in window couldn't be opened")
+                ))
             }
         }
     }

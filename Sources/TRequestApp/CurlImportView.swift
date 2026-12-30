@@ -16,7 +16,7 @@ enum CurlImportWindow {
         }
         let hosting = NSHostingController(rootView: CurlImportView().environmentObject(model))
         let candidate = NSWindow(contentViewController: hosting)
-        candidate.title = "导入 cURL"
+        candidate.title = L10n.t("导入 cURL", "Import cURL")
         candidate.identifier = NSUserInterfaceItemIdentifier(windowIdentifier)
         candidate.styleMask = [.titled, .closable, .miniaturizable]
         candidate.setContentSize(NSSize(width: 660, height: 420))
@@ -46,9 +46,9 @@ struct CurlImportView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("粘贴一条 curl 命令")
+            Text(L10n.t("粘贴一条 curl 命令", "Paste a curl command"))
                 .font(.headline)
-            Text("支持多行续行、引号转义，以及 -X / -H / -d / --data-raw / --data-urlencode / -F / -G / --json / -u / -A / -e / -I 等常用选项。不支持的选项会列在下面，不会报错。")
+            Text(L10n.t("支持多行续行、引号转义，以及 -X / -H / -d / --data-raw / --data-urlencode / -F / -G / --json / -u / -A / -e / -I 等常用选项。不支持的选项会列在下面，不会报错。", "Handles multi-line continuations, quoted escapes, and common options such as -X / -H / -d / --data-raw / --data-urlencode / -F / -G / --json / -u / -A / -e / -I. Unsupported options are listed below without failing the import."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -64,15 +64,15 @@ struct CurlImportView: View {
             statusView
 
             HStack(spacing: 8) {
-                Text("导入到当前选中请求所在的集合；没有选中就放到第一个集合（没有集合会新建「默认集合」）。")
+                Text(L10n.t("导入到当前选中请求所在的集合；没有选中就放到第一个集合（没有集合会新建「默认集合」）。", "Imports into the collection of the selected request; with nothing selected it uses the first collection (a “Default Collection” is created if there are none)."))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Button("关闭") {
+                Button(L10n.t("关闭", "Close")) {
                     CurlImportWindow.close()
                 }
-                Button("导入") {
+                Button(L10n.t("导入", "Import")) {
                     importCommand()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -101,7 +101,7 @@ struct CurlImportView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .imported(let requestName, let collectionName, let warnings):
             VStack(alignment: .leading, spacing: 4) {
-                Label("已导入「\(requestName)」到集合「\(collectionName)」", systemImage: "checkmark.circle.fill")
+                Label(L10n.t("已导入「\(requestName)」到集合「\(collectionName)」", "Imported “\(requestName)” into collection “\(collectionName)”"), systemImage: "checkmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(.green)
                     .fixedSize(horizontal: false, vertical: true)

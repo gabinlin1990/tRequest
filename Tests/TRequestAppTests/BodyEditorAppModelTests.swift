@@ -50,6 +50,11 @@ final class BodyEditorAppModelTests: XCTestCase {
 
     // MARK: - 载入已有请求：RequestBody → 草稿字段
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testLoadDraftMapsRawBodiesToJSONOrTextAndKeepsContentType() throws {
         let root = makeTemporaryDirectory()
         let jsonRequest = APIRequest(name: "JSON 请求", method: .post, url: "https://x.example/j",

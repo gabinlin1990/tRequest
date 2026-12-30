@@ -27,7 +27,7 @@ struct GraphQLEditorTab: View {
                 Text("Query")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text("query / mutation 文档，支持 {{变量}}")
+                Text(L10n.t("query / mutation 文档，支持 {{变量}}", "query / mutation document — {{variables}} supported"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer(minLength: 0)
@@ -50,11 +50,11 @@ struct GraphQLEditorTab: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(width: 108, alignment: .leading)
-            TextField("可空：多操作文档时指定操作名", text: $model.draftGraphQLOperationName)
+            TextField(L10n.t("可空：多操作文档时指定操作名", "Optional: operation name for multi-operation documents"), text: $model.draftGraphQLOperationName)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.caption, design: .monospaced))
                 .frame(maxWidth: 320)
-                .help("多操作文档（多个 query / mutation）时指定执行哪一个；留空则不发送 operationName 键")
+                .help(L10n.t("多操作文档（多个 query / mutation）时指定执行哪一个；留空则不发送 operationName 键", "Picks which operation runs in a document with several query / mutation operations; leave empty to omit the operationName key"))
             Spacer(minLength: 0)
         }
     }
@@ -68,18 +68,18 @@ struct GraphQLEditorTab: View {
                 Text("Variables")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text("JSON 对象；空 = {}，支持 {{变量}}")
+                Text(L10n.t("JSON 对象；空 = {}，支持 {{变量}}", "JSON object; empty = {} — {{variables}} supported"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer(minLength: 8)
-                Button("格式化") { formatVariables() }
+                Button(L10n.t("格式化", "Format")) { formatVariables() }
                     .controlSize(.small)
                     .disabled(status != .valid)
-                    .help("按 2 空格缩进格式化（⌘⇧F）")
-                Button("压缩") { minifyVariables() }
+                    .help(L10n.t("按 2 空格缩进格式化（⌘⇧F）", "Format with 2-space indentation (⌘⇧F)"))
+                Button(L10n.t("压缩", "Minify")) { minifyVariables() }
                     .controlSize(.small)
                     .disabled(status != .valid)
-                    .help("去掉空白压缩成单行")
+                    .help(L10n.t("去掉空白压缩成单行", "Strip whitespace and collapse to a single line"))
                 variablesStatusLabel(status)
             }
             CodeEditor(
@@ -99,21 +99,21 @@ struct GraphQLEditorTab: View {
         case .empty:
             EmptyView()
         case .valid:
-            Label("JSON 有效", systemImage: "checkmark.circle.fill")
+            Label(L10n.t("JSON 有效", "Valid JSON"), systemImage: "checkmark.circle.fill")
                 .font(.caption)
                 .foregroundStyle(.green)
         case .containsVariables:
-            Label("含变量占位符，暂不校验", systemImage: "curlybraces")
+            Label(L10n.t("含变量占位符，暂不校验", "Contains variables — not validated"), systemImage: "curlybraces")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .help("Variables 里有 {{变量}} 占位符，发出去前才会替换；这里不校验、不格式化。")
+                .help(L10n.t("Variables 里有 {{变量}} 占位符，发出去前才会替换；这里不校验、不格式化。", "Variables contains {{variable}} placeholders that are only substituted before sending; it is neither validated nor formatted here."))
         case .invalid(let message, let line, let column):
-            Label("第 \(line) 行：\(message)", systemImage: "exclamationmark.triangle.fill")
+            Label(L10n.t("第 \(line) 行：\(message)", "Line \(line): \(message)"), systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(.orange)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help("第 \(line) 行第 \(column) 列：\(message)")
+                .help(L10n.t("第 \(line) 行第 \(column) 列：\(message)", "Line \(line), column \(column): \(message)"))
         }
     }
 
@@ -177,11 +177,11 @@ struct GraphQLResultBar: View {
                 }
                 Spacer(minLength: 0)
                 if presentation.dataText != nil {
-                    Button(showData ? "隐藏 data" : "查看 data") {
+                    Button(showData ? L10n.t("隐藏 data", "Hide data") : L10n.t("查看 data", "Show data")) {
                         showData.toggle()
                     }
                     .controlSize(.small)
-                    .help("显示解析出的 data（格式化后的 JSON）")
+                    .help(L10n.t("显示解析出的 data（格式化后的 JSON）", "Show the parsed data as pretty-printed JSON"))
                 }
             }
             if !presentation.errors.isEmpty {
@@ -219,7 +219,7 @@ struct GraphQLResultBar: View {
         return VStack(alignment: .leading, spacing: 3) {
             ForEach(shown) { error in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(error.message.isEmpty ? "（没有 message）" : error.message)
+                    Text(error.message.isEmpty ? L10n.t("（没有 message）", "(no message)") : error.message)
                         .font(.caption)
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
@@ -233,7 +233,7 @@ struct GraphQLResultBar: View {
                 }
             }
             if remaining > 0 {
-                Text("… 还有 \(remaining) 条 error，完整内容见下方原始 JSON")
+                Text(L10n.t("… 还有 \(remaining) 条 error，完整内容见下方原始 JSON", "… \(remaining) more error(s); see the raw JSON below for the full list"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

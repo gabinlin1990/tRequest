@@ -11,6 +11,7 @@ import TRequestCore
 final class InheritanceVarsAppModelTests: XCTestCase {
 
     override func setUp() {
+        L10n.setLanguageOverride(.simplifiedChinese)
         super.setUp()
         HistoryStubURLProtocol.reset()
         RunnerStubURLProtocol.reset()

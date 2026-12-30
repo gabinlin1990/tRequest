@@ -90,12 +90,12 @@ struct RequestEditorView: View {
 
     private var nameBar: some View {
         HStack(spacing: 10) {
-            TextField("请求名称", text: $model.draftName)
+            TextField(L10n.t("请求名称", "Request Name"), text: $model.draftName)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15, weight: .semibold))
                 .frame(maxWidth: 360)
-                .help("请求名称，直接改就会保存")
-            Picker("请求模式", selection: editorModeBinding) {
+                .help(L10n.t("请求名称，直接改就会保存", "Request name — edits are saved automatically"))
+            Picker(L10n.t("请求模式", "Request Mode"), selection: editorModeBinding) {
                 ForEach(RequestEditorMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
                 }
@@ -103,7 +103,10 @@ struct RequestEditorView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 270)
-            .help("HTTP：普通请求；SSE：Server-Sent Events 事件流（响应逐条显示、可随时停止；不发送请求体，一般用 GET）；GraphQL：query / mutation + variables + operationName，以 JSON 请求体发送、响应按 data / errors 分区展示；WebSocket：ws:// / wss:// 长连接，响应区显示收发消息时间线 + 发送框（不发送请求体）")
+            .help(L10n.t(
+                "HTTP：普通请求；SSE：Server-Sent Events 事件流（响应逐条显示、可随时停止；不发送请求体，一般用 GET）；GraphQL：query / mutation + variables + operationName，以 JSON 请求体发送、响应按 data / errors 分区展示；WebSocket：ws:// / wss:// 长连接，响应区显示收发消息时间线 + 发送框（不发送请求体）",
+                "HTTP: a normal request. SSE: a Server-Sent Events stream (events are listed as they arrive and can be stopped at any time; no request body, usually GET). GraphQL: query / mutation + variables + operationName, sent as a JSON request body, with the response split into data / errors. WebSocket: a ws:// or wss:// connection whose response area shows a message timeline plus a send field (no request body)."
+            ))
             Spacer()
             Menu {
                 ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
@@ -112,14 +115,17 @@ struct RequestEditorView: View {
                     }
                 }
             } label: {
-                Label("复制为代码", systemImage: "doc.on.doc")
+                Label(L10n.t("复制为代码", "Copy as Code"), systemImage: "doc.on.doc")
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
             .controlSize(.small)
-            .help("把当前请求（按当前环境解析变量）复制成代码：cURL / Swift / Python / JavaScript；编辑菜单的 ⇧⌘C 仍是复制为 cURL")
+            .help(L10n.t(
+                "把当前请求（按当前环境解析变量）复制成代码：cURL / Swift / Python / JavaScript；编辑菜单的 ⇧⌘C 仍是复制为 cURL",
+                "Copy the current request (with variables resolved against the current environment) as code: cURL / Swift / Python / JavaScript. ⇧⌘C in the Edit menu still copies as cURL."
+            ))
             .disabled(!model.draftIsPersisted)
-            Text("已自动保存")
+            Text(L10n.t("已自动保存", "Auto-saved"))
                 .font(.caption)
                 .foregroundStyle(.tertiary)
         }
@@ -165,7 +171,7 @@ struct RequestEditorView: View {
 
     private var tabBar: some View {
         HStack(spacing: 0) {
-            Picker("请求内容", selection: $tab) {
+            Picker(L10n.t("请求内容", "Request Content"), selection: $tab) {
                 ForEach(visibleTabs) { item in
                     Text(title(for: item)).tag(item)
                 }
@@ -183,28 +189,28 @@ struct RequestEditorView: View {
         switch item {
         case .params:
             let count = model.draftQueryItems.filter(\.isUsable).count
-            return count > 0 ? "参数 \(count)" : "参数"
+            return count > 0 ? L10n.t("参数 \(count)", "Params \(count)") : L10n.t("参数", "Params")
         case .headers:
             let count = model.draftHeaders.filter(\.isUsable).count
-            return count > 0 ? "请求头 \(count)" : "请求头"
+            return count > 0 ? L10n.t("请求头 \(count)", "Headers \(count)") : L10n.t("请求头", "Headers")
         case .graphql:
             return "GraphQL"
         case .body:
-            return "请求体"
+            return L10n.t("请求体", "Body")
         case .auth:
-            return "认证"
+            return L10n.t("认证", "Auth")
         case .variables:
             let count = model.draftVariables.filter(\.isUsable).count
-            return count > 0 ? "变量 \(count)" : "变量"
+            return count > 0 ? L10n.t("变量 \(count)", "Variables \(count)") : L10n.t("变量", "Variables")
         case .scripts:
             let count = ScriptEditorSupport.nonEmptyScriptCount(
                 pre: model.draftPreRequestScript,
                 post: model.draftPostResponseScript
             )
-            return count > 0 ? "脚本 \(count)" : "脚本"
+            return count > 0 ? L10n.t("脚本 \(count)", "Scripts \(count)") : L10n.t("脚本", "Scripts")
         case .assertions:
             let count = model.draftAssertions.count
-            return count > 0 ? "断言 \(count)" : "断言"
+            return count > 0 ? L10n.t("断言 \(count)", "Assertions \(count)") : L10n.t("断言", "Assertions")
         }
     }
 
@@ -215,20 +221,38 @@ struct RequestEditorView: View {
         if model.draftGraphQLEnabled {
             modeHintRow(
                 icon: "point.3.connected.trianglepath.dotted",
-                text: "GraphQL 请求：Query / Variables / Operation Name 打成 JSON 请求体发送，Content-Type 为 application/json（手写了同名头就不覆盖）；方法 / URL 照旧（一般用 POST，URL 填 GraphQL endpoint）。切回 HTTP / SSE 后原来的草稿还在。",
-                help: "GraphQL over HTTP：请求体 {\"query\":…,\"variables\":{…},\"operationName\":…}；三个字段都支持 {{变量}}，发送前解析。响应按 data / errors 在响应体上方显示结果条。"
+                text: L10n.t(
+                    "GraphQL 请求：Query / Variables / Operation Name 打成 JSON 请求体发送，Content-Type 为 application/json（手写了同名头就不覆盖）；方法 / URL 照旧（一般用 POST，URL 填 GraphQL endpoint）。切回 HTTP / SSE 后原来的草稿还在。",
+                    "GraphQL request: Query / Variables / Operation Name are sent as a JSON request body with Content-Type application/json (an explicit header of the same name is left alone). Method and URL work as usual — usually POST with the GraphQL endpoint as the URL. Switching back to HTTP / SSE keeps the old draft."
+                ),
+                help: L10n.t(
+                    "GraphQL over HTTP：请求体 {\"query\":…,\"variables\":{…},\"operationName\":…}；三个字段都支持 {{变量}}，发送前解析。响应按 data / errors 在响应体上方显示结果条。",
+                    "GraphQL over HTTP: the body is {\"query\":…,\"variables\":{…},\"operationName\":…}; all three fields accept {{variables}}, resolved before sending. The response gets a result bar above the response body showing data / errors."
+                )
             )
         } else if model.draftRequestMode == .websocket {
             modeHintRow(
                 icon: "bolt.horizontal.circle",
-                text: "WebSocket 请求：URL 填 ws:// 或 wss://（http/https 会按 ws/wss 处理）；连接后在响应区发送文本消息、查看收发时间线。握手会带上参数 / 请求头 / 认证 / Cookie；不发送请求体，不执行后置脚本 / 断言，消息不落盘。",
-                help: "WebSocket：连接固定 GET 握手（无请求体）；地址只能是 ws / wss（http / https 自动映射）。发送文本上限 256 KB，入站单条上限 1 MB；时间线只留最近 500 条 / 2 MB 文本。"
+                text: L10n.t(
+                    "WebSocket 请求：URL 填 ws:// 或 wss://（http/https 会按 ws/wss 处理）；连接后在响应区发送文本消息、查看收发时间线。握手会带上参数 / 请求头 / 认证 / Cookie；不发送请求体，不执行后置脚本 / 断言，消息不落盘。",
+                    "WebSocket request: use a ws:// or wss:// URL (http / https are mapped to ws / wss). Once connected, send text messages and follow the timeline in the response area. The handshake carries params / headers / authentication / cookies; there is no request body, post-request scripts and assertions don't run, and messages are not saved to disk."
+                ),
+                help: L10n.t(
+                    "WebSocket：连接固定 GET 握手（无请求体）；地址只能是 ws / wss（http / https 自动映射）。发送文本上限 256 KB，入站单条上限 1 MB；时间线只留最近 500 条 / 2 MB 文本。",
+                    "WebSocket: the connection is always a GET handshake (no request body); the URL must be ws / wss (http / https are mapped automatically). Outgoing text is capped at 256 KB and a single inbound message at 1 MB; the timeline keeps only the latest 500 messages / 2 MB of text."
+                )
             )
         } else if model.draftRequestMode == .sse {
             modeHintRow(
                 icon: "dot.radiowaves.left.and.right",
-                text: "SSE 请求：响应按事件流逐条显示，可随时停止；不发送请求体（一般用 GET），也不落盘、不执行后置脚本 / 断言。切回 HTTP 后原来的请求体还在。",
-                help: "SSE（Server-Sent Events）：服务端推送的事件流。请求头自动补 Accept: text/event-stream（手写了就不覆盖）。"
+                text: L10n.t(
+                    "SSE 请求：响应按事件流逐条显示，可随时停止；不发送请求体（一般用 GET），也不落盘、不执行后置脚本 / 断言。切回 HTTP 后原来的请求体还在。",
+                    "SSE request: the response is shown event by event and can be stopped at any time; there is no request body (usually GET), nothing is saved to disk, and post-request scripts / assertions don't run. Switching back to HTTP keeps the old request body."
+                ),
+                help: L10n.t(
+                    "SSE（Server-Sent Events）：服务端推送的事件流。请求头自动补 Accept: text/event-stream（手写了就不覆盖）。",
+                    "SSE (Server-Sent Events): a server-pushed event stream. An Accept: text/event-stream header is added automatically (an explicit one is left alone)."
+                )
             )
         }
     }
@@ -267,7 +291,7 @@ struct RequestEditorView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
-            .help("在环境里补上这些变量，或检查拼写。没解析的占位符会原样保留并发出去。")
+            .help(L10n.t("在环境里补上这些变量，或检查拼写。没解析的占位符会原样保留并发出去。", "Define these variables in the environment, or check the spelling. Unresolved placeholders are sent as-is."))
         }
     }
 
@@ -290,7 +314,7 @@ struct RequestEditorView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
-            .help("发送前准备请求时发现的问题（不拦发送）：被跳过的请求头不会被发出去。")
+            .help(L10n.t("发送前准备请求时发现的问题（不拦发送）：被跳过的请求头不会被发出去。", "Issues found while preparing the request (sending is not blocked): skipped headers are not sent."))
         }
     }
 
@@ -302,16 +326,16 @@ struct RequestEditorView: View {
         case .params:
             KeyValueEditor(
                 items: $model.draftQueryItems,
-                keyTitle: "参数",
-                keyPlaceholder: "参数名",
-                valuePlaceholder: "值"
+                keyTitle: L10n.t("参数", "Params"),
+                keyPlaceholder: L10n.t("参数名", "Param name"),
+                valuePlaceholder: L10n.t("值", "Value")
             )
         case .headers:
             KeyValueEditor(
                 items: $model.draftHeaders,
-                keyTitle: "请求头",
-                keyPlaceholder: "Header 名",
-                valuePlaceholder: "值"
+                keyTitle: L10n.t("请求头", "Headers"),
+                keyPlaceholder: L10n.t("Header 名", "Header name"),
+                valuePlaceholder: L10n.t("值", "Value")
             )
         case .graphql:
             GraphQLEditorTab()
@@ -331,7 +355,7 @@ struct RequestEditorView: View {
     @ViewBuilder
     private var bodyEditor: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("请求体类型", selection: $model.draftBodyKind) {
+            Picker(L10n.t("请求体类型", "Body Type"), selection: $model.draftBodyKind) {
                 ForEach(DraftBodyKind.allCases) { kind in
                     Text(kind.title).tag(kind)
                 }
@@ -339,7 +363,7 @@ struct RequestEditorView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 420)
-            .help("切换请求体类型。各类型已经填好的内容会各自保留，切回来还在；没有填内容的新类型按「无请求体」发送。")
+            .help(L10n.t("切换请求体类型。各类型已经填好的内容会各自保留，切回来还在；没有填内容的新类型按「无请求体」发送。", "Switch the request body type. Whatever you typed for each type is kept, so switching back restores it; a type with no content is sent as no request body."))
             .padding(.horizontal, 16)
             .padding(.top, 16)
             switch model.draftBodyKind {
@@ -380,7 +404,7 @@ struct RequestEditorView: View {
                     Text(RequestBody.jsonContentType)
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
-                    Text("固定")
+                    Text(L10n.t("固定", "Fixed"))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 } else {
@@ -388,7 +412,7 @@ struct RequestEditorView: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.caption, design: .monospaced))
                         .frame(width: 260)
-                        .help("文本请求体的 Content-Type，留空按 text/plain 发送")
+                        .help(L10n.t("文本请求体的 Content-Type，留空按 text/plain 发送", "Content-Type for a text request body; leave empty to send as text/plain"))
                 }
                 Spacer(minLength: 0)
             }
@@ -398,7 +422,7 @@ struct RequestEditorView: View {
             CodeEditor(
                 text: $model.draftBodyText,
                 fontSize: editorFontSize,
-                placeholder: isJSONBody ? "{\n  \"key\": \"value\"\n}" : "请求体文本",
+                placeholder: isJSONBody ? "{\n  \"key\": \"value\"\n}" : L10n.t("请求体文本", "Request body text"),
                 highlight: isJSONBody ? .json : .none,
                 onFormat: isJSONBody ? { formatDraftBody() } : nil
             )
@@ -411,12 +435,12 @@ struct RequestEditorView: View {
         VStack(alignment: .leading, spacing: 0) {
             KeyValueEditor(
                 items: $model.draftFormItems,
-                keyTitle: "字段",
-                keyPlaceholder: "字段名",
-                valuePlaceholder: "值"
+                keyTitle: L10n.t("字段", "Fields"),
+                keyPlaceholder: L10n.t("字段名", "Field name"),
+                valuePlaceholder: L10n.t("值", "Value")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Text("Content-Type 自动为 \(RequestBody.formContentType)；只发送启用且字段名非空的行，值会做 URL 百分号编码。")
+            Text(L10n.t("Content-Type 自动为 \(RequestBody.formContentType)；只发送启用且字段名非空的行，值会做 URL 百分号编码。", "Content-Type is set to \(RequestBody.formContentType) automatically; only enabled rows with a non-empty field name are sent, and values are percent-encoded."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 16)
@@ -435,18 +459,18 @@ struct RequestEditorView: View {
     private var jsonToolbar: some View {
         let status = draftBodyJSONStatus
         return HStack(spacing: 8) {
-            Button("格式化") { formatDraftBody() }
+            Button(L10n.t("格式化", "Format")) { formatDraftBody() }
                 .controlSize(.small)
                 .disabled(status != .valid)
-                .help("按 2 空格缩进格式化（⌘⇧F）")
+                .help(L10n.t("按 2 空格缩进格式化（⌘⇧F）", "Format with 2-space indentation (⌘⇧F)"))
             Text("⌘⇧F")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
-                .help("编辑器聚焦时按 ⌘⇧F 格式化")
-            Button("压缩") { minifyDraftBody() }
+                .help(L10n.t("编辑器聚焦时按 ⌘⇧F 格式化", "Press ⌘⇧F while the editor is focused to format"))
+            Button(L10n.t("压缩", "Minify")) { minifyDraftBody() }
                 .controlSize(.small)
                 .disabled(status != .valid)
-                .help("去掉空白压缩成单行")
+                .help(L10n.t("去掉空白压缩成单行", "Strip whitespace and collapse to a single line"))
             Spacer(minLength: 8)
             jsonStatusLabel(status)
         }
@@ -458,21 +482,21 @@ struct RequestEditorView: View {
         case .empty:
             EmptyView()
         case .valid:
-            Label("JSON 有效", systemImage: "checkmark.circle.fill")
+            Label(L10n.t("JSON 有效", "Valid JSON"), systemImage: "checkmark.circle.fill")
                 .font(.caption)
                 .foregroundStyle(.green)
         case .containsVariables:
-            Label("含变量占位符，暂不校验", systemImage: "curlybraces")
+            Label(L10n.t("含变量占位符，暂不校验", "Contains variables — not validated"), systemImage: "curlybraces")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .help("请求体里有 {{变量}} 占位符，发出去前才会替换；占位符不是合法 JSON，所以这里不校验、不格式化。")
+                .help(L10n.t("请求体里有 {{变量}} 占位符，发出去前才会替换；占位符不是合法 JSON，所以这里不校验、不格式化。", "The body contains {{variable}} placeholders that are only substituted before sending; they are not valid JSON, so the body is neither validated nor formatted here."))
         case .invalid(let message, let line, let column):
-            Label("第 \(line) 行：\(message)", systemImage: "exclamationmark.triangle.fill")
+            Label(L10n.t("第 \(line) 行：\(message)", "Line \(line): \(message)"), systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(.orange)
                 .lineLimit(2)
                 .truncationMode(.tail)
-                .help("第 \(line) 行第 \(column) 列：\(message)")
+                .help(L10n.t("第 \(line) 行第 \(column) 列：\(message)", "Line \(line), column \(column): \(message)"))
         }
     }
 
@@ -500,12 +524,12 @@ struct RequestEditorView: View {
             Hairline()
             KeyValueEditor(
                 items: $model.draftVariables,
-                keyTitle: "变量",
-                keyPlaceholder: "变量名",
-                valuePlaceholder: "值",
+                keyTitle: L10n.t("变量", "Variables"),
+                keyPlaceholder: L10n.t("变量名", "Variable name"),
+                valuePlaceholder: L10n.t("值", "Value"),
                 supportsSecret: true
             )
-            Text("请求级变量优先级最高（覆盖 context / 集合 / 分组 / 环境变量）。勾选「私密」的值只存本机 .trequest/secrets.json，不进 Git（项目文件里该条目值为空）。请求头与认证默认继承所在集合和分组，可在侧栏集合 / 分组右键的「设置…」里配置。")
+            Text(L10n.t("请求级变量优先级最高（覆盖 context / 集合 / 分组 / 环境变量）。勾选「私密」的值只存本机 .trequest/secrets.json，不进 Git（项目文件里该条目值为空）。请求头与认证默认继承所在集合和分组，可在侧栏集合 / 分组右键的「设置…」里配置。", "Request variables take precedence over everything else (context / collection / group / environment variables). Values marked secret are stored only in the local .trequest/secrets.json and stay out of Git (the entry is empty in the project file). Headers and authentication are inherited from the enclosing collection and group by default; configure them under Settings… in the sidebar's collection / group context menu."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -516,18 +540,18 @@ struct RequestEditorView: View {
 
     private var requestOverridesBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("请求级覆盖")
+            Text(L10n.t("请求级覆盖", "Request Overrides"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 10) {
-                Text("超时（秒）")
+                Text(L10n.t("超时（秒）", "Timeout (s)"))
                     .font(.caption)
                     .frame(width: 70, alignment: .leading)
-                TextField("跟随全局", text: timeoutBinding)
+                TextField(L10n.t("跟随全局", "Use Global"), text: timeoutBinding)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.caption, design: .monospaced))
                     .frame(width: 90)
-                    .help(">0 的秒数优先于设置里的全局超时；留空 = 使用全局超时")
+                    .help(L10n.t(">0 的秒数优先于设置里的全局超时；留空 = 使用全局超时", "A number of seconds > 0 overrides the global timeout in Settings; leave empty to use the global timeout"))
                 if let timeoutError {
                     Text(timeoutError)
                         .font(.caption)
@@ -536,17 +560,17 @@ struct RequestEditorView: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 10) {
-                Text("重定向")
+                Text(L10n.t("重定向", "Redirect"))
                     .font(.caption)
                     .frame(width: 70, alignment: .leading)
-                Picker("重定向策略", selection: redirectPolicyBinding) {
-                    Text("跟随全局").tag("")
-                    Text("跟随").tag(RedirectPolicyOverride.follow.rawValue)
-                    Text("不跟随").tag(RedirectPolicyOverride.none.rawValue)
+                Picker(L10n.t("重定向策略", "Redirect Policy"), selection: redirectPolicyBinding) {
+                    Text(L10n.t("跟随全局", "Use Global")).tag("")
+                    Text(L10n.t("跟随", "Follow")).tag(RedirectPolicyOverride.follow.rawValue)
+                    Text(L10n.t("不跟随", "Don't Follow")).tag(RedirectPolicyOverride.none.rawValue)
                 }
                 .labelsHidden()
                 .frame(width: 150)
-                .help("跟随全局 = 用默认策略（跟随）；不跟随 = 3xx 原样返回，不自动跳转")
+                .help(L10n.t("跟随全局 = 用默认策略（跟随）；不跟随 = 3xx 原样返回，不自动跳转", "Use Global = the default policy (follow); Don't Follow = return 3xx as-is without redirecting"))
                 Spacer(minLength: 0)
             }
         }
@@ -578,7 +602,7 @@ struct RequestEditorView: View {
                     timeoutError = nil
                     if model.draftTimeoutOverride != value { model.draftTimeoutOverride = value }
                 } else {
-                    timeoutError = "请输入大于 0 的秒数（留空 = 使用全局超时）"
+                    timeoutError = L10n.t("请输入大于 0 的秒数（留空 = 使用全局超时）", "Enter a number of seconds greater than 0 (leave empty to use the global timeout)")
                 }
             }
         )
@@ -618,14 +642,18 @@ struct RequestEditorView: View {
     private var inheritedAuthRow: some View {
         if model.draftAuth.isNone {
             if let inherited = model.inheritedAuthSummary(for: model.draftID) {
+                let sourceKind = L10n.t(inherited.isGroup ? "分组" : "集合", inherited.isGroup ? "group" : "collection")
                 Label(
-                    "继承自\(inherited.isGroup ? "分组" : "集合")「\(inherited.sourceName)」：当前生效 \(inheritedAuthDescription(inherited.auth))",
+                    L10n.t(
+                        "继承自\(sourceKind)「\(inherited.sourceName)」：当前生效 \(inheritedAuthDescription(inherited.auth))",
+                        "Inherited from \(sourceKind) “\(inherited.sourceName)”: currently using \(inheritedAuthDescription(inherited.auth))"
+                    ),
                     systemImage: "arrow.down.right.circle"
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
             } else {
-                Text("没有继承到认证：当前集合 / 分组未设置默认认证。")
+                Text(L10n.t("没有继承到认证：当前集合 / 分组未设置默认认证。", "No inherited authentication: neither the collection nor the group sets a default authentication."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -633,38 +661,38 @@ struct RequestEditorView: View {
     }
 
     private func inheritedAuthDescription(_ auth: APIAuthRef) -> String {
-        guard let id = auth.credentialID, !id.isEmpty else { return "无" }
+        guard let id = auth.credentialID, !id.isEmpty else { return L10n.t("无", "None") }
         if let summary = model.credentialSummary(id: id) {
             let name = summary.name.isEmpty ? id : summary.name
-            return "\(summary.kind.displayName) 凭证「\(name)」"
+            return L10n.t("\(summary.kind.displayName) 凭证「\(name)」", "\(summary.kind.displayName) credential “\(name)”")
         }
         let refName = model.credentialRef(id: id)?.name ?? id
-        return "凭证「\(refName)」（已删除）"
+        return L10n.t("凭证「\(refName)」（已删除）", "Credential “\(refName)” (deleted)")
     }
 
     private var authEditor: some View {
         Form {
-            Section("认证") {
+            Section(L10n.t("认证", "Authentication")) {
                 if model.draftAuth.isNone {
                     inheritedAuthRow
                 }
-                Picker("使用凭证", selection: authSelectionBinding) {
-                    Text("不使用认证").tag("")
+                Picker(L10n.t("使用凭证", "Credential"), selection: authSelectionBinding) {
+                    Text(L10n.t("不使用认证", "No Authentication")).tag("")
                     ForEach(authCredentialOptions) { option in
                         Text(option.title).tag(option.id)
                     }
                 }
                 if let id = model.draftAuth.credentialID, !id.isEmpty {
                     if let summary = model.credentialSummary(id: id) {
-                        LabeledContent("名称", value: summary.name.isEmpty ? "—" : summary.name)
-                        LabeledContent("类型", value: summary.kind.displayName)
-                        LabeledContent("上次更新", value: summary.updatedAt.map { CredentialFormatting.timestamp($0) } ?? "—")
+                        LabeledContent(L10n.t("名称", "Name"), value: summary.name.isEmpty ? "—" : summary.name)
+                        LabeledContent(L10n.t("类型", "Type"), value: summary.kind.displayName)
+                        LabeledContent(L10n.t("上次更新", "Last Updated"), value: summary.updatedAt.map { CredentialFormatting.timestamp($0) } ?? "—")
                         Text(injectionHint(for: summary))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
                         Label(
-                            "凭证已删除，或本机凭证仓库里没有这个凭证（ID：\(id)）。请重新选择，或到「管理凭证…」里新建一条。",
+                            L10n.t("凭证已删除，或本机凭证仓库里没有这个凭证（ID：\(id)）。请重新选择，或到「管理凭证…」里新建一条。", "This credential was deleted, or it isn't in the local credential vault (ID: \(id)). Choose another one, or create one under “Manage Credentials…”."),
                             systemImage: "exclamationmark.triangle.fill"
                         )
                         .font(.caption)
@@ -672,17 +700,17 @@ struct RequestEditorView: View {
                     }
                 }
                 HStack(spacing: 10) {
-                    Button("新建凭证…") {
+                    Button(L10n.t("新建凭证…", "New Credential…")) {
                         model.requestNewCredential()
                     }
-                    Button("管理凭证…") {
+                    Button(L10n.t("管理凭证…", "Manage Credentials…")) {
                         CredentialManagerWindow.show(model: model)
                     }
                     Spacer()
                 }
             }
             Section {
-                Text("认证由本机凭证仓库注入：Basic → Authorization: Basic …；Bearer → Authorization: Bearer …；API Key → 自定义请求头或 query 参数；OAuth2 / 自定义 HTTP → Bearer <access_token>（过期自动刷新）。凭证真值加密存在本机（~/Library/Application Support/tRequest/vault/），项目里只记引用 ID；请求里手写了同名请求头 / 参数时以手写的为准。")
+                Text(L10n.t("认证由本机凭证仓库注入：Basic → Authorization: Basic …；Bearer → Authorization: Bearer …；API Key → 自定义请求头或 query 参数；OAuth2 / 自定义 HTTP → Bearer <access_token>（过期自动刷新）。凭证真值加密存在本机（~/Library/Application Support/tRequest/vault/），项目里只记引用 ID；请求里手写了同名请求头 / 参数时以手写的为准。", "Authentication is injected from the local credential vault: Basic → Authorization: Basic …; Bearer → Authorization: Bearer …; API Key → a custom header or query param; OAuth2 / custom HTTP → Bearer <access_token> (refreshed automatically when it expires). Secret values are stored encrypted on this Mac (~/Library/Application Support/tRequest/vault/) and the project only records a reference ID; a header or param written explicitly in the request wins."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -693,19 +721,19 @@ struct RequestEditorView: View {
     private func injectionHint(for summary: CredentialSummary) -> String {
         switch summary.kind {
         case .basic:
-            return "发送时自动加请求头：Authorization: Basic <base64(用户名:密码)>"
+            return L10n.t("发送时自动加请求头：Authorization: Basic <base64(用户名:密码)>", "Adds a header when sending: Authorization: Basic <base64(username:password)>")
         case .bearer:
-            return "发送时自动加请求头：Authorization: Bearer <token>"
+            return L10n.t("发送时自动加请求头：Authorization: Bearer <token>", "Adds a header when sending: Authorization: Bearer <token>")
         case .apiKey:
             if let query = summary.queryParamName?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
-                return "发送时自动加 query 参数：\(query)=<key>"
+                return L10n.t("发送时自动加 query 参数：\(query)=<key>", "Adds a query param when sending: \(query)=<key>")
             }
             let header = (summary.headerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return "发送时自动加请求头：\(header.isEmpty ? AuthInjector.defaultAPIKeyHeaderName : header): <key>"
+            return L10n.t("发送时自动加请求头：\(header.isEmpty ? AuthInjector.defaultAPIKeyHeaderName : header): <key>", "Adds a header when sending: \(header.isEmpty ? AuthInjector.defaultAPIKeyHeaderName : header): <key>")
         case .oauth2:
-            return "发送时自动加请求头：Authorization: Bearer <access_token>（过期前用 refresh_token 自动刷新）"
+            return L10n.t("发送时自动加请求头：Authorization: Bearer <access_token>（过期前用 refresh_token 自动刷新）", "Adds a header when sending: Authorization: Bearer <access_token> (refreshed with the refresh_token before it expires)")
         case .customHTTP:
-            return "发送时自动加请求头：<Token 前缀> <token>（可加映射的额外请求头；过期自动重新获取）"
+            return L10n.t("发送时自动加请求头：<Token 前缀> <token>（可加映射的额外请求头；过期自动重新获取）", "Adds a header when sending: <token prefix> <token> (mapped extra headers are added too; re-fetched automatically when it expires)")
         }
     }
 
@@ -745,9 +773,9 @@ enum DraftBodyJSONStatus: Equatable {
     var message: String? {
         switch self {
         case .empty: return nil
-        case .containsVariables: return "含变量占位符，暂不校验"
-        case .valid: return "JSON 有效"
-        case .invalid(let message, let line, _): return "第 \(line) 行：\(message)"
+        case .containsVariables: return L10n.t("含变量占位符，暂不校验", "Contains variables — not validated")
+        case .valid: return L10n.t("JSON 有效", "Valid JSON")
+        case .invalid(let message, let line, _): return L10n.t("第 \(line) 行：\(message)", "Line \(line): \(message)")
         }
     }
 }

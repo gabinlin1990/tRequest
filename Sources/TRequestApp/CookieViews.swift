@@ -26,7 +26,9 @@ struct ResponseCookieSection: View {
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
-            .help(expanded ? "收起 Set-Cookie 详情" : "展开 Set-Cookie 详情")
+            .help(expanded
+                ? L10n.t("收起 Set-Cookie 详情", "Collapse Set-Cookie details")
+                : L10n.t("展开 Set-Cookie 详情", "Expand Set-Cookie details"))
 
             if expanded {
                 ScrollView {
@@ -66,7 +68,7 @@ struct ResponseCookieRowView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
-                    Text("未解析")
+                    Text(L10n.t("未解析", "Unparsed"))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.orange)
                         .padding(.horizontal, 4)

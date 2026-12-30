@@ -9,6 +9,11 @@ final class SidebarPointerTests: XCTestCase {
 
     // MARK: - 行框命中
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testHitTestReturnsContainingFrame() {
         let a = UUID()
         let b = UUID()

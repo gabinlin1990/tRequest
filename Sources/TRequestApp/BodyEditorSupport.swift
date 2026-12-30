@@ -15,24 +15,24 @@ enum DraftBodyKind: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .none: return "无"
+        case .none: return L10n.t("无", "None")
         case .json: return "JSON"
-        case .text: return "文本"
-        case .form: return "表单"
+        case .text: return L10n.t("文本", "Text")
+        case .form: return L10n.t("表单", "Form")
         case .multipart: return "multipart"
-        case .binary: return "二进制"
+        case .binary: return L10n.t("二进制", "Binary")
         }
     }
 
     /// 选择器下方的简短说明。
     var summary: String {
         switch self {
-        case .none: return "这个请求不带请求体。"
-        case .json: return "JSON 文本，Content-Type 固定 application/json。"
-        case .text: return "原始文本，Content-Type 可改（默认 text/plain）。"
-        case .form: return "表单字段（application/x-www-form-urlencoded），Content-Type 自动。"
-        case .multipart: return "multipart/form-data 分片：文本字段与文件。"
-        case .binary: return "二进制请求体：选中的文件读成 base64 存进项目 JSON，Content-Type 为 application/octet-stream。"
+        case .none: return L10n.t("这个请求不带请求体。", "This request has no request body.")
+        case .json: return L10n.t("JSON 文本，Content-Type 固定 application/json。", "JSON text, with Content-Type fixed to application/json.")
+        case .text: return L10n.t("原始文本，Content-Type 可改（默认 text/plain）。", "Raw text, with an editable Content-Type (text/plain by default).")
+        case .form: return L10n.t("表单字段（application/x-www-form-urlencoded），Content-Type 自动。", "Form fields (application/x-www-form-urlencoded), with an automatic Content-Type.")
+        case .multipart: return L10n.t("multipart/form-data 分片：文本字段与文件。", "multipart/form-data parts: text fields and files.")
+        case .binary: return L10n.t("二进制请求体：选中的文件读成 base64 存进项目 JSON，Content-Type 为 application/octet-stream。", "Binary request body: the chosen file is stored as base64 in the project JSON, with Content-Type application/octet-stream.")
         }
     }
 }
@@ -45,7 +45,7 @@ struct DraftMultipartPart: Identifiable, Hashable {
         case file
 
         var id: String { rawValue }
-        var title: String { self == .text ? "文本" : "文件" }
+        var title: String { self == .text ? L10n.t("文本", "Text") : L10n.t("文件", "File") }
     }
 
     var id: UUID
@@ -182,7 +182,7 @@ enum BodyEditorSupport {
         let fm = FileManager.default
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
-            return .unreadable(fileName: fileName, message: "文件不存在")
+            return .unreadable(fileName: fileName, message: L10n.t("文件不存在", "File not found"))
         }
         if let attrs = try? fm.attributesOfItem(atPath: url.path),
            let size = (attrs[.size] as? NSNumber)?.intValue,
@@ -195,7 +195,7 @@ enum BodyEditorSupport {
                 return .tooLarge(fileName: fileName, byteCount: data.count, limit: maxBytes)
             }
             if data.isEmpty {
-                return .unreadable(fileName: fileName, message: "文件是空的（0 字节）")
+                return .unreadable(fileName: fileName, message: L10n.t("文件是空的（0 字节）", "The file is empty (0 bytes)"))
             }
             return .loaded(base64: data.base64EncodedString(), fileName: fileName, byteCount: data.count)
         } catch {
@@ -216,12 +216,12 @@ enum BodyEditorSupport {
     /// 这些只是编辑期提示：发送时文件还是会由 `BodyEncoder` 读盘，找不到会报「multipart 文件不存在：<路径>」。
     static func multipartIssue(for part: DraftMultipartPart) -> String? {
         let name = part.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty { return "字段名（name）是空的" }
+        if name.isEmpty { return L10n.t("字段名（name）是空的", "Field name (name) is empty") }
         if part.kind == .text { return nil }
         let path = part.path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if path.isEmpty { return "没填文件路径" }
+        if path.isEmpty { return L10n.t("没填文件路径", "No file path") }
         if path.contains("{{") { return nil }
-        if !FileManager.default.fileExists(atPath: path) { return "文件不存在：\(path)" }
+        if !FileManager.default.fileExists(atPath: path) { return L10n.t("文件不存在：\(path)", "File not found: \(path)") }
         return nil
     }
 }
