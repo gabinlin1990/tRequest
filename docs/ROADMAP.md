@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `b8984e2` + `feat/vars-ui` 合并后 · 单测：`scripts/test.sh` 1369 项全绿（Core 1121 + App 248）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `bc41e88` + `feat/graphql-ui` 合并后 · 单测：`scripts/test.sh` 1439 项全绿（Core 1172 + App 267）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -34,7 +34,7 @@
 |---|---|---|---|
 | **批量 Runner UI + 报告导出**：运行面板 / 表格视图 + 阈值配色 / JUnit + JSON 导出 / 进度与取消已落地（Core `f0f49cf` + App 窗口 `feat/runner-ui`，菜单「运行 → 运行集合…」⇧⌘R / 集合右键）；仍缺配置持久化（草稿只在会话内存） | ✅ / ⬜ | P0（0.2 主线） | PRD §6 · 架构§5 |
 | **多级变量 / secret / 继承的 App 编辑 UI**：集合 / 分组 / 请求级变量编辑、secret 打码显示（SecureField + 私密列）、继承预览（认证 tab 继承来源小字 / 发送与 Runner / SSE 都带 inheritance）、环境 / 集合 / 分组 / 请求级 secret 存本机 `.trequest/secrets.json` 并回填（`feat/vars-ui` 已落地） | ✅ | P0（0.2 主线） | PRD §8 · 架构§9 |
-| **GraphQL Core + UI**：query / mutation 编辑 + variables + operationName、响应 `data` / `errors` 分区（Core 分支 `feat/graphql-core` 进行中，schema 内省可后置） | 🚧 | P0（0.2 主线） | PRD §1.1 · 架构§7 |
+| **GraphQL Core + UI**：query / mutation 编辑 + variables + operationName（请求编辑区三选模式 HTTP / SSE / GraphQL、Query 编辑器、Variables JSON 校验 / 格式化、Operation Name、未定义变量提示）、响应体上方 `data` / `errors` 结果条（按需解析 + 缓存）已落地（Core `b8984e2` + App `feat/graphql-ui`）；仍缺 schema 内省 / 字段补全、subscription（待 WebSocket） | ✅ / ⬜ | P0（0.2 主线） | PRD §1.1 · 架构§7 |
 | **SSE 收尾**：自动重连（`retry` / `Last-Event-ID`）、后置脚本 / 断言求值、事件搜索 / 过滤 / 另存、响应头 tab（第一版已在 main `ef5ede0`） | ⬜ | P1 | PRD §1 · 架构§13 |
 | **OpenAPI 导入 / 导出 UI 完整化**：覆盖策略、大文件进度、往返提示（Core + App 已在 main `6528f01`） | ⬜ | P1 | PRD §2 · 架构§7 |
 | **Postman 导入完整化 + `pm.*` 垫片**：`pm.environment` / `pm.variables` / `pm.test` 映射到脚本沙箱桥接（导入已在 main `6528f01`） | ⬜ | P1（垫片 P2） | PRD §8 · 竞品调研 |
@@ -105,6 +105,7 @@
 | 多级变量 + secret + 继承（**Core 归 0.2**） | `VariableScope`（请求级 > context > 集合 > 分组（由内向外）> 环境）；`RequestInheritance`（集合 / 分组头与认证继承，请求自身覆盖）；`ProjectSecrets`（`.trequest/secrets.json` 0600，secret 变量真值不进项目 JSON）；`RequestExecution` / `RequestPreparer` 接 `inheritance:`；App 编辑 UI 待接 | `5f6d36b` + `12edc49` |
 | M5 Runner App 接线（批量运行窗口 / 结果表格 / 报告导出，**归 0.2**） | `RunnerView.swift`（独立窗口：配置区 集合 / 环境 / 并发 1–32 / 首错即停 / CSV·JSON 数据源、请求勾选清单 + 全选 / 全不选、运行进度与取消、统计条 + 阈值配色 `Table` + 行详情、清空结果、导出 JUnit XML / JSON）、`AppModel+Runner.swift`（`runnerState` idle / running / finished / cancelled / failed + `runnerProgress` / `runnerReport` / 配置草稿 / 数据源；`Task.detached` 跑 `Runner.execute`、可取消、运行中禁止重复启动；报告只存会话内存、不写项目文件）、`RunnerSupport.swift`（纯逻辑）；入口「运行 → 运行集合…」⇧⌘R 与侧栏集合右键「运行集合…」 | `feat/runner-ui`（见 CHANGELOG） |
 | 变量 / secret / 继承 App 接线 + 请求级覆盖 UI（**归 0.2**） | 发送路径（startSend / startSSE / 历史重放 / Runner / 变量诊断）接 `RequestInheritance`；环境变量表 + 变量 tab（请求级变量含私密）+ 集合 / 分组设置窗口（变量 / 默认请求头 / 默认认证，可撤销 + `ProjectStore` 自动拆 secret）编辑 UI；请求级超时 / 重定向覆盖控件（请求编辑区「变量」tab）；认证 tab 继承来源小字 | `feat/vars-ui`（见 CHANGELOG） |
+| GraphQL Core + App 界面（**归 0.2**） | `TRequestCore/GraphQL/`（模型 / `GraphQLRequestPreparer` / `GraphQLResponseParser`）+ 请求编辑区 HTTP / SSE / GraphQL 三选模式（`GraphQLSupport.swift` / `GraphQLViews.swift`：Query / Variables JSON 校验与格式化 / Operation Name；`GraphQL` 分段替代「请求体」）、发送走普通 HTTP 路径（`RequestPreparer` 编码 JSON）、历史重放 / 载入、响应体 tab 顶部 `GraphQLResultBar`（data / errors 列表 + 懒解析缓存） | `feat/graphql-core` + `feat/graphql-ui`（见 CHANGELOG） |
 | 网络设置（**归 0.2**） | `NetworkSettings` / `NetworkProxyDictionary` / `NetworkChallengeHandler`（手动 HTTP 代理 / SOCKS、p12 客户端证书、`allowInsecureTLS` + 证书指纹白名单、预置 `Proxy-Authorization`）；`NetworkSettingsStore`（非敏感进 UserDefaults、密码进 Keychain）；请求级 `timeoutOverride` / `redirectPolicyOverride`；设置窗「网络」区；`HTTPClient` + `SSEClient` 共用 | `43e9eb7` + `99a76a2` |
 
 > 版本归属：上表从「SSE」到「网络设置」这批（含 OpenAPI / Postman / 代码生成 / Runner Core / OAuth2 / 变量继承 / 网络设置）已在 `main`，但**按 §0 归到 0.2.0 发版**；0.1 只按 §0.1 清单验收。
@@ -117,7 +118,6 @@
 
 | 项 | 线程 / 分支 | 现状 | 待办 |
 |---|---|---|---|
-| **GraphQL Core**（→ 0.2 P0） | #59 · `feat/graphql-core` | 进行中：Parser / 模型 / 请求模式（UI 随后） | 完成后并进 0.2 清单 §0.2 |
 | **真机验收**（→ 0.1 门槛） | — | **所有 UI 交互从头到尾只做过编译 + 纯逻辑单测，从未启动过 GUI 点过**（开发环境无 GUI 权限） | 见 §6，发版前必须逐项走 |
 
 ---
@@ -141,7 +141,7 @@
 | 项 | 优先级 | 来源 |
 |---|---|---|
 | ~~SSE~~ ✅ 第一版已落地（见 §1；实现见 `docs/ARCHITECTURE.md` §13）。仍待做：自动重连（`retry` / `Last-Event-ID`）、SSE 的后置脚本 / 断言求值、事件搜索 / 过滤 / 另存、响应头 tab | P1 | PRD §1 · 架构§4/§13 |
-| GraphQL（M2.5）：query / mutation 编辑区 + variables + operationName，响应 `data` / `errors` 分区，schema 内省可后置 | P1 | PRD §1.1 · 架构§7 |
+| ~~GraphQL（M2.5）~~ ✅ 第一版已落地（Core `feat/graphql-core` + App 编辑 / 响应 UI `feat/graphql-ui`，见 §1 / §0.2 清单）。仍待：schema 内省 / 字段补全、语法高亮、subscription（待 WebSocket） | P2 | PRD §1.1 · 架构§7 |
 | WebSocket（M7）：连接管理、收发文本/二进制帧、消息时间线 | P2 | PRD §1.1 · 架构§7 |
 | gRPC（M7）：`.proto` / 服务端反射一元调用，状态码 + metadata；**需先评估零依赖下自研 HTTP/2 帧的成本** | P2 | PRD §1.1 · 架构§4/§7 |
 

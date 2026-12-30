@@ -138,6 +138,16 @@ final class AppModel: ObservableObject {
     @Published var draftMethod: HTTPMethod = .get
     /// 请求模式：HTTP（普通请求）或 SSE（Server-Sent Events 事件流）。跟随草稿自动保存进请求模型。
     @Published var draftRequestMode: RequestMode = .http
+    /// GraphQL 模式开关（与 `draftRequestMode` 互斥：true 时 `draftRequestMode` 恒为 `.http`）。
+    /// 打开时 `draftRequest()` 带 `graphQL`（非 nil → 按 GraphQL over HTTP 发送，Core 忽略 `body`）；
+    /// 关掉时写回 `request.graphQL = nil`。各模式自己的草稿缓冲（body / GraphQL 字段）切走不丢。
+    @Published var draftGraphQLEnabled: Bool = false
+    /// GraphQL query / mutation 文档文本（支持 `{{变量}}`）。
+    @Published var draftGraphQLQuery: String = ""
+    /// GraphQL variables 的 JSON 对象文本（空 / 空白 / `null` 发送时按 `{}`；支持 `{{变量}}`）。
+    @Published var draftGraphQLVariables: String = ""
+    /// GraphQL operationName（空 = 不发送 `operationName` 键）。
+    @Published var draftGraphQLOperationName: String = ""
     /// 请求级超时覆盖（秒；nil = 用全局超时）；随草稿写回请求模型。
     @Published var draftTimeoutOverride: Double? = nil
     /// 请求级重定向策略覆盖（nil = 默认跟随）；随草稿写回请求模型。
@@ -195,10 +205,17 @@ final class AppModel: ObservableObject {
     @Published var response: HTTPResponse? {
         didSet {
             guard response != oldValue else { return }
-            // 只清派生缓存（不预计算）：分类 / 文本 / Pretty 都由视图按需触发。
+            // 只清派生缓存（不预计算）：分类 / 文本 / Pretty / GraphQL 解析都由视图按需触发。
             clearResponseDerivedState()
+            if response == nil { responseIsGraphQL = false }
         }
     }
+    /// 当前响应是否来自 GraphQL 请求（响应区据此显示 GraphQL 结果条）。
+    @Published private(set) var responseIsGraphQL: Bool = false
+    /// GraphQL 响应解析 + 展示模型缓存（`ensureGraphQLResponseParsed()` 按需算一次；换响应清空）。
+    @Published private(set) var graphQLResponsePresentation: GraphQLResponsePresentation?
+    /// GraphQL 解析缓存对应的响应体文件（同一响应只解析一次）。
+    private var graphQLResponseForFile: URL?
     /// 响应体分类（Content-Type + 头 4 KB 嗅探；视图需要时由 `ensureResponseDisplayLoaded()` 按需算）。
     @Published private(set) var responseDisplay: ResponseBodyDisplay?
     /// 当前显示的一份响应文本（Raw/Text 原文或 Pretty 结果；同一时间只留一份）。
@@ -575,6 +592,11 @@ final class AppModel: ObservableObject {
 
     /// 按请求模式分流：`.http` → `startSend`；`.sse` → `startSSE`（SSE 流进行中也算 `isSending`）。
     private func dispatchSend(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
+        // GraphQL 优先（Core 约定 `graphQL != nil > requestMode`）：走普通 HTTP 发送路径（RequestPreparer 编码 body）。
+        if request.isGraphQL {
+            startSend(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
+            return
+        }
         switch request.requestMode {
         case .http:
             startSend(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
@@ -608,6 +630,7 @@ final class AppModel: ObservableObject {
         sendGeneration &+= 1
         let generation = sendGeneration
         responseError = nil
+        responseIsGraphQL = false
         response = nil
         executionResult = nil
         downloadProgress = nil
@@ -738,6 +761,8 @@ final class AppModel: ObservableObject {
                     RequestExecution.complete(scriptPreparation, response: result)
                 }.value
                 guard self.finishSendAttempt(generation) else { return }
+                // 先标 GraphQL（响应 didSet 清派生缓存时不清这个标记；解析仍等响应体 tab 按需触发）。
+                self.responseIsGraphQL = request.isGraphQL
                 self.response = result
                 self.executionResult = execution
                 self.applyContext(execution.context)
@@ -1161,6 +1186,19 @@ final class AppModel: ObservableObject {
         responseDisplay = nil
         responseDisplayForFile = nil
         responseTextView = nil
+        graphQLResponsePresentation = nil
+        graphQLResponseForFile = nil
+    }
+
+    /// 按需解析当前 GraphQL 响应（响应体前缀 ≤ `bodyPreviewLimit` 字符，规则同 `ResponseBodyDisplay`；不整块读）。
+    /// 同一响应只解析一次（缓存 `graphQLResponsePresentation`；视图在响应体 tab 出现时调一次，不在 body 里重算，Q2）。
+    func ensureGraphQLResponseParsed() {
+        guard responseIsGraphQL, let response else { return }
+        if graphQLResponseForFile == response.body.fileURL, graphQLResponsePresentation != nil { return }
+        let slice = ResponseTextSlice.read(from: response.body, characterLimit: Self.bodyPreviewLimit)
+        let parsed = GraphQLResponseParser.parse(jsonText: slice.text)
+        graphQLResponsePresentation = GraphQLResponsePresentation(response: parsed, isTruncated: slice.isTruncated)
+        graphQLResponseForFile = response.body.fileURL
     }
 
     /// 按需分类当前响应体：只读开头最多 4 KB（Content-Type + 魔数 / 控制字节），
@@ -1346,6 +1384,10 @@ final class AppModel: ObservableObject {
         draftName = "新请求"
         draftMethod = .get
         draftRequestMode = .http
+        draftGraphQLEnabled = false
+        draftGraphQLQuery = ""
+        draftGraphQLVariables = ""
+        draftGraphQLOperationName = ""
         draftTimeoutOverride = nil
         draftRedirectPolicyOverride = nil
         draftURL = "https://httpbin.org/get"
@@ -1482,6 +1524,15 @@ final class AppModel: ObservableObject {
         let body = draftBody()
         let headers = draftHeaders.filter { !($0.key.trimmingCharacters(in: .whitespaces).isEmpty && $0.value.isEmpty) }
         let queryItems = draftQueryItems.filter { !($0.key.trimmingCharacters(in: .whitespaces).isEmpty && $0.value.isEmpty) }
+        // GraphQL 模式：带 `graphQL`（Core 发送时忽略 body）；`requestMode` 归 `.http` 与 SSE 互斥。
+        // 其余模式 `graphQL` 为 nil（不写 `graphQL` 键）。草稿缓冲里的 GraphQL 字段保留在内存里，切回不丢。
+        let graphQL: GraphQLRequest? = draftGraphQLEnabled
+            ? GraphQLRequest(
+                query: draftGraphQLQuery,
+                variables: draftGraphQLVariables,
+                operationName: draftGraphQLOperationName
+            )
+            : nil
         return APIRequest(
             id: draftID,
             name: draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名请求" : draftName,
@@ -1494,10 +1545,11 @@ final class AppModel: ObservableObject {
             preRequestScript: draftPreRequestScript,
             postResponseScript: draftPostResponseScript,
             assertions: draftAssertions,
-            requestMode: draftRequestMode,
+            requestMode: graphQL != nil ? .http : draftRequestMode,
             timeoutOverride: draftTimeoutOverride,
             redirectPolicyOverride: draftRedirectPolicyOverride,
-            variables: draftVariables
+            variables: draftVariables,
+            graphQL: graphQL
         )
     }
 
@@ -1518,6 +1570,10 @@ final class AppModel: ObservableObject {
         draftName = request.name
         draftMethod = request.method
         draftRequestMode = request.requestMode
+        draftGraphQLEnabled = request.graphQL != nil
+        draftGraphQLQuery = request.graphQL?.query ?? ""
+        draftGraphQLVariables = request.graphQL?.variables ?? ""
+        draftGraphQLOperationName = request.graphQL?.operationName ?? ""
         draftTimeoutOverride = request.timeoutOverride
         draftRedirectPolicyOverride = request.redirectPolicyOverride
         draftURL = request.url

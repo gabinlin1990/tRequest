@@ -21,6 +21,7 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 
 - **本地项目**：一个项目就是一个本地文件夹，集合、环境、凭证引用都是 JSON，随 Git 版本管理；响应缓存和历史只存在项目 `.trequest/`（已默认 gitignore，不进 Git）。
 - **请求工作台**：选方法、填地址，编辑查询参数、请求头、请求体；请求体支持 无 / JSON / 文本 / 表单 / multipart / 二进制，改动自动保存，集合级操作可 ⌘Z 撤销。
+- **GraphQL**：请求模式分段切到 GraphQL（与 HTTP / SSE 互斥），Query、Variables（JSON 校验 + 格式化）、Operation Name 独立编辑，发送时自动编码成 GraphQL over HTTP 的 JSON 请求体（Content-Type `application/json`，手写了就不覆盖）；响应体上方显示 GraphQL 结果条——`data` 正常绿色提示，`errors` 逐条列出（message + 行列 / path），原始 JSON 照常 Pretty / Raw / Text。
 - **响应查看**：状态码、耗时、大小、响应头；响应体可在 Pretty / Raw / Text 间切换，支持 ⌘F 查找、复制、另存为，`image/*` 可直接预览图片；大响应流式落盘、按需读取，下载有进度、可随时取消。
 - **环境与变量**：多环境管理、随时切换；`{{变量}}` 在地址、参数、请求头和请求体里自动替换，发送前提示未定义变量。
 - **凭证仓库**：Basic / Bearer / API Key 加密保存在本机（Keychain 主密钥），项目文件只记凭证引用，不含明文；发送时按认证配置自动注入，请求里手写的同名请求头优先。

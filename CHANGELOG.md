@@ -15,8 +15,30 @@
 - **`pm.test(name, fn)`**：正常返回记一条通过（`name = name`、`kind = .unknown("pmTest")`、消息「测试通过」）；抛错（含 `pm.expect` 失败、`pm.response.json()` 抛错）记一条失败（消息 = 错误文本，`actual` / `expected` 从失败断言带过来），不中止脚本；非函数回调记失败。**`pm.expect(value)`** 最小 Chai 子集：`equal` / `eq`、`eql`、`deep.equal`、`ok`、`true`、`false`、`include`（字符串 / 数组 / 对象子集）、`property(name[, value])`、`above` / `below`、`a` / `an`、`not` 取反 + 链式词（`to` / `be` / `is` / `that` / `which` / `and` / `has` / `have` / `with` / `at` / `of` / `same` / `but` / `does` / `still` / `also` / `deep`）。失败语义：`pm.test` 内 throw（该测试记失败）；顶层不 throw，直接记一条失败的 `pm.expect` 断言并继续（对齐现有 `assert.*` 收集模型）。
 - **不支持 / no-op**：`postman.setNextRequest(name)` 记 warning 后忽略；`pm.collectionVariables` 见上；`pm.sendRequest` / `pm.cookies` / `pm.iterationData` / `pm.info` / `to.have.header` 等不在垫片内（undefined）。与现有 `env` / `context` / `assert` / `request` / `response` / `console` 共存不覆盖。
 - **测试**：新 `Tests/TRequestCoreTests/PmShimTests.swift` **32 项**（暴露面白名单与共存、变量映射、`pm.request`、`pm.response`、`pm.expect`、`postman.setNextRequest`、安全边界、`RequestExecution` 接线）。安全项扫描 `pm` 对象图确认无 `[native code]` / `nativeCall` 引用、`pm.__proto__` 与子对象 prototype 均为 undefined、`__proto__` / `constructor` 键不污染 `Object.prototype`、全局枚举无可疑名字。
-- **验证**：分支 `bash scripts/test.sh` **1452/1452** 绿（Core 1172 → 1204 = +32；App 248 不变）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-pm-dd build` BUILD SUCCEEDED。未启动 GUI、未改 `Sources/TRequestApp/**`、未改 `HTTPClient` / `Cookies`。
+- **验证**：分支（基于 main `bc41e88`）`bash scripts/test.sh` **1452/1452** 绿（Core 1172 → 1204 = +32；App 248 不变）；合 main（`748da8a`，GraphQL UI）后全量 **1471/1471** 绿（Core 1204 + App 267）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-pm-dd build` BUILD SUCCEEDED（0 warning）。未启动 GUI、未改 `Sources/TRequestApp/**`、未改 `HTTPClient` / `Cookies`。
 - **App 待接线（后续）**：Postman 导入（`PostmanImporter.applyEvents`）目前把 event 脚本注释保留；后续可改为实跑 `pm.*` 脚本；导入的集合变量 → 环境映射已存在，脚本里 `pm.collectionVariables` 仍为空。
+### 新增（0.2 接线：GraphQL 请求编辑模式 + 响应 data / errors 展示，`feat/graphql-ui`）
+
+**App 编辑区（`Sources/TRequestApp/`；未改 `HTTPClient.swift` / `HTTPResponse` / Core）**
+- 新 `GraphQLSupport.swift`（纯逻辑）：
+  - `RequestEditorMode`（`http` / `sse` / `graphql`）：把模型上的 `requestMode` + `graphQL != nil` 合成编辑器三选分段；`resolve(graphQLEnabled:requestMode:)`（graphQL 优先，与 Core 一致）、`fields(for:)`（GraphQL → `requestMode = .http` + `graphQLEnabled = true`，与 SSE 互斥）。
+  - `GraphQLResponsePresentation`（+ `GraphQLErrorDisplay`）：从 `GraphQLResponse` + `isTruncated` 算展示模型——`tone`（success / failure / neutral）、`headline`（「GraphQL data 正常」/「GraphQL errors（N 条）」/「GraphQL 响应无法解析」/「响应里没有 data / errors」）、`detail`（data 是否仍有部分结果 / 解析错误说明 / 截断提示）、`dataText`（`data` 格式化 JSON）、`errors`（message + `meta`「第 L 行第 C 列 · users[0].name」：`meta(for:)` / `pathString(_:)`）。
+- `AppModel.swift`：
+  - 草稿：`draftGraphQLEnabled` / `draftGraphQLQuery` / `draftGraphQLVariables` / `draftGraphQLOperationName`（reset / 载入 / `draftRequest()` 往返；`draftRequest()` 在 GraphQL 模式带 `graphQL`、`requestMode` 归 `.http`、`body` 保留以便切回 HTTP 不丢；其余模式 `graphQL = nil`）。
+  - `dispatchSend`：`request.isGraphQL` 时直接 `startSend`（GraphQL 优先于 `.sse`，复用发送代次 / 取消 / 前置后置脚本 / 断言 / 历史 / 外链确认）；`startSend` 成功时置 `responseIsGraphQL`。
+  - 响应懒解析：`ensureGraphQLResponseParsed()` 读响应体前缀（`ResponseTextSlice`，≤ 200,000 字符，同 `ResponseBodyDisplay` 规则，不整块读）→ `GraphQLResponseParser.parse(jsonText:)` → 缓存 `graphQLResponsePresentation`（同一响应文件只解析一次；换响应 / 清空响应时 `clearResponseDerivedState` 清掉；不在 SwiftUI body 里重算）。
+- 新 `GraphQLViews.swift`：`GraphQLEditorTab`（Query 等宽编辑器支持 `{{变量}}`、Operation Name 单行输入、Variables JSON 编辑器复用 JSON 高亮 / 校验状态 `DraftBodyJSONStatus` / 格式化 / 压缩）、`GraphQLResultBar`（响应体 tab 顶部结果条：绿色 data 正常 / 红色 errors 逐条 message + 行列 / path（最多 6 条，余下提示看原始 JSON）/ 中性解析失败；「查看 data」展开格式化后的 data JSON）。
+- `RequestEditorView.swift`：请求模式分段由「HTTP / SSE」扩成「HTTP / SSE / GraphQL」（`editorModeBinding` → `draftRequestMode` + `draftGraphQLEnabled`）；`RequestTab` 加 `.graphql`（GraphQL 模式替代「请求体」分段，SSE 仍隐藏请求体）；模式提示条补 GraphQL 说明（JSON 请求体、自动 Content-Type、方法 / URL 照旧）；`draftGraphQL*` 变化触发自动保存与变量提示重算（`RequestPreparer.diagnose` 已扫 query / variables / operationName，不扫 body）。
+- `ResponsePanelView.swift`：响应体 tab 在响应来自 GraphQL 请求（`responseIsGraphQL`）时于工具条上方显示 `GraphQLResultBar`；响应体 tab 的按需 task 里调 `ensureGraphQLResponseParsed()`（懒解析一次，缓存）。
+- 行为约定：模式切换只改 `requestMode` / `graphQLEnabled`，各模式草稿缓冲（body / GraphQL 字段）留在内存不丢；保存按当前模式写 `graphQL` 或 `requestMode` / `body`。未自动改请求方法（Core 不强制 POST，提示文案写「一般用 POST」）。
+
+**测试**（新增 `Tests/TRequestAppTests/GraphQLAppModelTests.swift` 19 项；合 main（Cookie Jar Core +51，基线 1420 = Core 1172 + App 248）后全量 **1439** = Core 1172 + App 267）
+- 纯逻辑 8 项：模式 resolve / fields 互斥；成功 data 绿色文案 + 格式化 data；errors + data 保留部分结果；errors 无 data + locations / path 格式化；非 JSON / 空响应中性；合法 JSON 无 data / errors 中性；截断提示（成功 / 解析失败）；`pathString` 与多 location 附注。
+- 草稿 4 项：GraphQL 草稿字段生成模型（`requestMode = .http`）；HTTP / GraphQL / SSE 切换不丢 body 与 GraphQL 草稿；自动保存落盘 + 重开回 GraphQL 模式 + 切回 HTTP 后 `graphQL` 清空而 body 保留；变量诊断扫 GraphQL 三字段且忽略 body、给了变量后不再提示。
+- 发送 / 响应 / 历史 7 项：发送 GraphQL POST（自动 `Content-Type: application/json`、body 含 query / 解析后的 variables / operationName、历史快照存 `graphQL`、懒解析前无结果 → `ensureGraphQLResponseParsed()` 后 data 正常 + 缓存复用）；显式 Content-Type 保留且忽略 `request.body`；非法 variables JSON 准备失败（不发请求、记失败历史）；errors 响应展示（message / 行列 / path）；历史重放 + 载入到编辑器回 GraphQL 模式；`requestMode == .sse` + `graphQL != nil` 混写请求走普通 HTTP 发送不起 SSE；普通 HTTP 响应不解析 GraphQL。
+- 未测（只编译推断）：GraphQL 分段 / 编辑器 / 结果条的实际观感与输入体验（无 GUI 环境，未启动任何 GUI）；编辑器布局、结果条配色与「查看 data」展开、分段控件宽度、⌘⇧F 格式化快捷键实际触发。
+
+**验证**：分支上（合 main 前）`bash scripts/test.sh` **1388/1388** 绿（Core 1121 + App 267）；合 main（`bc41e88`，Cookie Jar Core）后 `bash scripts/test.sh` **1439/1439** 绿（Core 1172 + App 267）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-gqlui-dd build` BUILD SUCCEEDED（0 warning）。未启动任何 GUI。
 
 ### 新增（Cookie Jar · Core：Set-Cookie 解析 / 存储 / 自动携带 / 持久化 + 测试，`feat/cookie-jar`）
 
