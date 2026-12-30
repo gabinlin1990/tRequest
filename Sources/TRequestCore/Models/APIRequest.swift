@@ -29,6 +29,9 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
     public var timeoutOverride: Double?
     /// 请求级重定向策略覆盖（`follow` / `none`）；nil = 用默认（跟随）。未知值忽略（nil）；nil 时不写盘。
     public var redirectPolicyOverride: RedirectPolicyOverride?
+    /// 请求级变量（多级变量作用域的最高层，覆盖 context / 集合 / 分组 / 环境变量）。
+    /// nil 或空数组编码都不写这个键（旧项目 JSON 字节不变）；条目可以是 secret 变量（`KeyValueItem.isSecret`）。
+    public var variables: [KeyValueItem]?
 
     public init(
         id: UUID = UUID(),
@@ -44,7 +47,8 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         assertions: [AssertionRule] = [],
         requestMode: RequestMode = .http,
         timeoutOverride: Double? = nil,
-        redirectPolicyOverride: RedirectPolicyOverride? = nil
+        redirectPolicyOverride: RedirectPolicyOverride? = nil,
+        variables: [KeyValueItem]? = nil
     ) {
         self.id = id
         self.name = name
@@ -60,6 +64,8 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         self.requestMode = requestMode
         self.timeoutOverride = timeoutOverride
         self.redirectPolicyOverride = redirectPolicyOverride
+        // nil 与空数组等价（都表示「没有请求级变量」）：编码都不写键，解码也是空 → nil。
+        self.variables = (variables?.isEmpty ?? true) ? nil : variables
     }
 
     enum CodingKeys: String, CodingKey {
@@ -67,6 +73,7 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         case preRequestScript, postResponseScript, assertions
         case requestMode
         case timeoutOverride, redirectPolicyOverride
+        case variables
     }
 
     /// 容忍解码：缺字段给默认值，未知字段忽略。
@@ -102,6 +109,9 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         }
         let rawRedirect = (try? container.decodeIfPresent(String.self, forKey: .redirectPolicyOverride)) ?? nil
         self.redirectPolicyOverride = rawRedirect.flatMap(RedirectPolicyOverride.init(rawValue:))
+        // 请求级变量：缺字段 / 类型不对回退 nil；空数组也归 nil（与编码一致）。
+        let decodedVariables = (try? container.decodeIfPresent([KeyValueItem].self, forKey: .variables)) ?? nil
+        self.variables = (decodedVariables?.isEmpty ?? true) ? nil : decodedVariables
     }
 
     /// 生效的超时秒数：`timeoutOverride` 有效（>0 且有限）时优先，否则用传入的全局超时。
@@ -152,6 +162,10 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         }
         if let redirectPolicyOverride {
             try container.encode(redirectPolicyOverride.rawValue, forKey: .redirectPolicyOverride)
+        }
+        // 只有非空请求级变量才写盘：旧项目 JSON 字节保持原样。
+        if let variables, !variables.isEmpty {
+            try container.encode(variables, forKey: .variables)
         }
     }
 }

@@ -55,6 +55,10 @@ public struct ProjectStore {
     public var credentialRefsFileURL: URL { credentialsDirectoryURL.appendingPathComponent(ProjectTemplates.credentialRefsFileName) }
     /// 本地状态文件（`.trequest/state.json`，已被 `.gitignore` 排除）。
     public var localStateFileURL: URL { localDirectoryURL.appendingPathComponent(ProjectTemplates.localStateFileName) }
+    /// 本机 secret 变量文件（`.trequest/secrets.json`，已被 `.gitignore` 排除；目录 0700 / 文件 0600）。
+    public var secretsFileURL: URL { localDirectoryURL.appendingPathComponent(ProjectSecretStore.fileName) }
+    /// `.trequest/secrets.json` 的读写入口（`ProjectSecrets` 结构见 `ProjectSecrets.swift`）。
+    public var secretStore: ProjectSecretStore { ProjectSecretStore(fileURL: secretsFileURL) }
 
     public func collectionFileURL(id: UUID) -> URL {
         collectionsDirectoryURL.appendingPathComponent("\(id.uuidString).json")
@@ -206,16 +210,20 @@ public struct ProjectStore {
     // MARK: - 集合
 
     /// 列出全部集合（按名称排序）。坏文件跳过并记告警，不抛错。
+    ///
+    /// 集合树里 secret 变量（`KeyValueItem.isSecret`）的真值从本机 `.trequest/secrets.json` 按条目 id 合并回来。
     public mutating func listCollections() -> [CollectionGroup] {
         var results: [CollectionGroup] = []
         var localWarnings: [String] = []
+        let secrets = secretStore.load()
         for url in jsonFiles(in: collectionsDirectoryURL) {
             do {
                 let data = try Data(contentsOf: url)
-                let collection = try JSONCoding.decode(CollectionGroup.self, from: data)
-                if collection.schemaVersion != ProjectTemplates.currentSchemaVersion {
-                    localWarnings.append("\(url.lastPathComponent) 的 schemaVersion 为 \(collection.schemaVersion)，按兼容模式加载")
+                let decoded = try JSONCoding.decode(CollectionGroup.self, from: data)
+                if decoded.schemaVersion != ProjectTemplates.currentSchemaVersion {
+                    localWarnings.append("\(url.lastPathComponent) 的 schemaVersion 为 \(decoded.schemaVersion)，按兼容模式加载")
                 }
+                let collection = decoded.fillingSecrets(secrets.scopeValues(decoded.id))
                 results.append(collection)
             } catch {
                 localWarnings.append("跳过无法解析的集合文件 \(url.lastPathComponent)：\(error.localizedDescription)")
@@ -228,11 +236,16 @@ public struct ProjectStore {
     }
 
     /// 保存一个集合到 `collections/<id>.json`（原子写入）。
+    ///
+    /// secret 变量（`KeyValueItem.isSecret`）的值**不写进集合文件**：条目 value 写空串，
+    /// 真值写进本机 `.trequest/secrets.json`（0600，不进 Git），作用域 = 集合 id。
     public func save(collection: CollectionGroup) throws {
-        try writeJSON(collection, to: collectionFileURL(id: collection.id))
+        let (sanitized, secrets) = collection.strippingSecrets()
+        try replaceSecrets(scope: collection.id, with: secrets)
+        try writeJSON(sanitized, to: collectionFileURL(id: collection.id))
     }
 
-    /// 删除一个集合文件。
+    /// 删除一个集合文件（连同 `.trequest/secrets.json` 里该集合作用域）。
     public func delete(collectionID: UUID) throws {
         let url = collectionFileURL(id: collectionID)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
@@ -241,21 +254,26 @@ public struct ProjectStore {
         } catch {
             throw ProjectStoreError.writeFailed(url, error.localizedDescription)
         }
+        removeSecrets(scope: collectionID)
     }
 
     // MARK: - 环境
 
     /// 列出全部环境（按名称排序）。坏文件跳过并记告警，不抛错。
+    ///
+    /// secret 变量（`KeyValueItem.isSecret`）的真值从本机 `.trequest/secrets.json` 按条目 id 合并回来。
     public mutating func listEnvironments() -> [APIEnvironment] {
         var results: [APIEnvironment] = []
         var localWarnings: [String] = []
+        let secrets = secretStore.load()
         for url in jsonFiles(in: environmentsDirectoryURL) {
             do {
                 let data = try Data(contentsOf: url)
-                let environment = try JSONCoding.decode(APIEnvironment.self, from: data)
-                if environment.schemaVersion != ProjectTemplates.currentSchemaVersion {
-                    localWarnings.append("\(url.lastPathComponent) 的 schemaVersion 为 \(environment.schemaVersion)，按兼容模式加载")
+                let decoded = try JSONCoding.decode(APIEnvironment.self, from: data)
+                if decoded.schemaVersion != ProjectTemplates.currentSchemaVersion {
+                    localWarnings.append("\(url.lastPathComponent) 的 schemaVersion 为 \(decoded.schemaVersion)，按兼容模式加载")
                 }
+                let environment = decoded.fillingSecrets(secrets.scopeValues(decoded.id))
                 results.append(environment)
             } catch {
                 localWarnings.append("跳过无法解析的环境文件 \(url.lastPathComponent)：\(error.localizedDescription)")
@@ -268,11 +286,16 @@ public struct ProjectStore {
     }
 
     /// 保存一个环境到 `environments/<id>.json`（原子写入）。id 不变就是覆盖同一个文件（改名不会换文件）。
+    ///
+    /// secret 变量（`KeyValueItem.isSecret`）的值**不写进环境文件**：条目 value 写空串，
+    /// 真值写进本机 `.trequest/secrets.json`（0600，不进 Git），作用域 = 环境 id。
     public func save(environment: APIEnvironment) throws {
-        try writeJSON(environment, to: environmentFileURL(id: environment.id))
+        let (sanitized, secrets) = environment.strippingSecrets()
+        try replaceSecrets(scope: environment.id, with: secrets)
+        try writeJSON(sanitized, to: environmentFileURL(id: environment.id))
     }
 
-    /// 删除一个环境文件（不存在时静默返回）。
+    /// 删除一个环境文件（不存在时静默返回；连同 `.trequest/secrets.json` 里该环境作用域一起清掉）。
     public func delete(environmentID: UUID) throws {
         let url = environmentFileURL(id: environmentID)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
@@ -281,6 +304,29 @@ public struct ProjectStore {
         } catch {
             throw ProjectStoreError.writeFailed(url, error.localizedDescription)
         }
+        removeSecrets(scope: environmentID)
+    }
+
+    // MARK: - 本机 secret 变量（.trequest/secrets.json）
+
+    /// 用给定映射替换某个作用域（环境 / 集合 id）的 secret；没有 secret 且原来也没有时不建文件。
+    private func replaceSecrets(scope: UUID, with values: [String: String]) throws {
+        let store = secretStore
+        var secrets = store.load()
+        let hadScope = secrets.hasScope(scope)
+        secrets.replaceScope(scope, with: values)
+        let hasValues = !(secrets.scopeValues(scope).isEmpty)
+        guard hadScope || hasValues else { return }
+        try store.save(secrets)
+    }
+
+    /// 删除某个作用域的 secret（文件里没有该作用域时什么都不做）。
+    private func removeSecrets(scope: UUID) {
+        let store = secretStore
+        var secrets = store.load()
+        guard secrets.hasScope(scope) else { return }
+        secrets.removeScope(scope)
+        try? store.save(secrets)
     }
 
     // MARK: - 本地状态（.trequest/state.json，不进 Git）

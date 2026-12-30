@@ -15,7 +15,8 @@ tRequest 是本机运行、本地优先的 API 调试工具：请求、凭证、
 - **历史（`.trequest/history/history.json`）**：敏感请求头（`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`、`X-Api-Key` 等名字任意分段命中 `authorization / cookie(s) / token(s) / secret(s) / password / passwd / pwd / apikey / key / credential(s) / signature / sig / auth / bearer / session / sessionid`）的值、URL 里敏感 query 参数的值、URL userinfo 密码 → `••••`（构造条目时脱敏，读 / 写各再兜一次）。旧版本的明文历史读出来就是脱敏值，下一次写盘即清掉磁盘明文。
   - 不脱敏：请求体、响应预览（只是响应体文本，不含响应头所以不含 `Set-Cookie`）、环境名。
   - **重放 / 载入编辑器**：历史文件里没有凭据可带。App 的重放与「载入到编辑器」都走 `RequestHistoryEntry.replayRequest`（去掉值为 `••••` 的敏感头与 query 项，占位符既不发出去也不存回项目）；`RequestPreparer` 作为兜底也会跳过这些占位符并给 warning（不会把 `••••` 当真实值发出去）。需要认证的请求请用「认证」里的凭证引用或环境变量重新补齐；URL 里被掩码的 `?api_key=••••` 仍需手动改回真实值（准备阶段会给 warning）。
-- **本地文件权限**：`.trequest/` 与子目录 0700、其下文件（`state.json`、`history.json`、缓存）0600；首次打开项目 / 历史读写时顺手修正旧权限；`$TMPDIR` 的响应 / 请求体缓存在 0700 目录、文件 0600。仓库根 `.gitignore` 含 `.trequest/`（生成的项目 `.gitignore` 也一直有）。
+- **本地文件权限**：`.trequest/` 与子目录 0700、其下文件（`state.json`、`history.json`、`secrets.json`、缓存）0600；首次打开项目 / 历史读写时顺手修正旧权限；`$TMPDIR` 的响应 / 请求体缓存在 0700 目录、文件 0600。仓库根 `.gitignore` 含 `.trequest/`（生成的项目 `.gitignore` 也一直有）。
+- **secret 变量（`KeyValueItem.isSecret`）**：真值只在本机 `.trequest/secrets.json`（0600、目录 0700、已 gitignore，不进 Git）；环境 / 集合仓库文件里 secret 条目的 `value` 写空串（只留 `isSecret` 与条目 id），载入时按条目 id 从本机 secrets 合并；导出 / 分享用 `strippingSecrets()` 去掉 secret 值（明文不进导出 JSON）。删环境 / 删集合连带清 secrets 作用域。旧文件里已手写的明文 secret 会在下次保存时挪进 secrets.json（在那之前文件里仍有明文，需用户提交前自查历史提交）。
 - **multipart 外部文件确认**：项目目录之外的 multipart 文件（含 `../` 穿越、符号链接指向外部）会列进 `RequestPreparation.externalFilePaths`（规范化路径 + 字节数 + 字段名）。App 在发送前弹 `NSAlert` 列出路径 / 大小 / 字段名，**默认按钮是「取消」**（回车 = 取消），「仍要发送」是次要按钮；用户取消 → 不发送、不记历史。请求里的文件都在项目目录内时不弹。cURL `-F @绝对路径` / `..` 导入时给 warning。
 
 ## 凭证提供者（OAuth2 / 自定义 HTTP）
