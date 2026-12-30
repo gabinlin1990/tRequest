@@ -18,6 +18,12 @@ tRequest 是本机运行、本地优先的 API 调试工具：请求、凭证、
 - **本地文件权限**：`.trequest/` 与子目录 0700、其下文件（`state.json`、`history.json`、缓存）0600；首次打开项目 / 历史读写时顺手修正旧权限；`$TMPDIR` 的响应 / 请求体缓存在 0700 目录、文件 0600。仓库根 `.gitignore` 含 `.trequest/`（生成的项目 `.gitignore` 也一直有）。
 - **multipart 外部文件确认**：项目目录之外的 multipart 文件（含 `../` 穿越、符号链接指向外部）会列进 `RequestPreparation.externalFilePaths`（规范化路径 + 字节数 + 字段名）。App 在发送前弹 `NSAlert` 列出路径 / 大小 / 字段名，**默认按钮是「取消」**（回车 = 取消），「仍要发送」是次要按钮；用户取消 → 不发送、不记历史。请求里的文件都在项目目录内时不弹。cURL `-F @绝对路径` / `..` 导入时给 warning。
 
+## 凭证提供者（OAuth2 / 自定义 HTTP）
+
+- **OAuth2 授权码 + PKCE**：`code_verifier` 用 `SecRandomCopyBytes` 生成 43 个 URL-safe 字符，`code_challenge = BASE64URL(SHA256(verifier))`（S256）；`state` 同样随机且回调必须严格匹配（`OAuth2Callback.parse` / `OAuth2LoopbackServer` 的 state 不匹配直接拒绝 400）。loopback 回调服务只绑 `127.0.0.1` 随机端口、只接一次 `GET`、超时 / 取消 / 完成即关；界面授权用 `ASWebAuthenticationSession`（`prefersEphemeralWebBrowserSession=true`，不共享浏览器登录态）截获自定义 scheme 回调。token / refresh_token / client_secret 只存在 vault 的 AES-256-GCM 密文载荷里（`CredentialSecret.oauth2`），项目 `refs.json` 只有 id / name / kind；OAuth2 错误只解析 `error` / `error_description`（截 300 字），不把原始响应体、token 或 secret 写进错误文案 / 界面提示 / 历史。
+- **自定义 HTTP 凭证提供者（SSRF 限制）**：端点只允许 `http` / `https` 且 host 必须是回环（`127.0.0.1` / `localhost` / `[::1]`）——配置校验与构造请求双重检查；拒绝 `example.com`、`127.0.0.2`、`file:`、`ftp:`、公网 / 链路本地 IP 等。超时 5 秒、响应体上限 1 MB、只接受 2xx；错误文案不含响应体 / token / 模板变量值；配置（含模板变量里的密码）与缓存 token 加密存在 vault 密文里，密文文件不含明文。
+- **刷新与提示**：令牌过期前 60 秒提前刷新、并发刷新 single-flight（同一凭证只发一次请求）；刷新失败记未解析凭证（不拦发送、不加认证头）；界面「测试获取」/「刷新令牌」提示只显示过期时间与错误，绝不显示 token 明文。
+
 ## 已知接受 / 待产品决策
 
 | 项 | 现状 | 说明 |

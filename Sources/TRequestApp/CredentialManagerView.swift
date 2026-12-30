@@ -62,6 +62,7 @@ struct CredentialManagerView: View {
     @State private var pendingDelete: CredentialSummary?
     @State private var statusText: String?
     @State private var errorText: String?
+    @State private var credentialActionInFlight = false
 
     var body: some View {
         HSplitView {
@@ -169,6 +170,8 @@ struct CredentialManagerView: View {
                     Text("Basic Auth").tag(CredentialKind.basic)
                     Text("Bearer Token").tag(CredentialKind.bearer)
                     Text("API Key").tag(CredentialKind.apiKey)
+                    Text("OAuth2").tag(CredentialKind.oauth2)
+                    Text("自定义 HTTP").tag(CredentialKind.customHTTP)
                 }
             } header: {
                 Text(draft.isNew ? "新建凭证" : "凭证")
@@ -189,9 +192,10 @@ struct CredentialManagerView: View {
                     }
                     .pickerStyle(.segmented)
                     secretField("值", text: $draft.apiKeyValue)
-                case .oauth2, .customHTTP:
-                    Text("暂不支持编辑这种凭证类型。")
-                        .foregroundStyle(.secondary)
+                case .oauth2:
+                    oauth2Fields
+                case .customHTTP:
+                    customHTTPFields
                 }
                 Toggle("显示明文", isOn: $revealSecret)
                 Text("明文只写进本机加密仓库（~/Library/Application Support/tRequest/vault/，AES-256-GCM，主密钥在系统钥匙串）；项目里的 credentials/refs.json 只记 ID、名称、类型和注入位置。")
@@ -237,6 +241,193 @@ struct CredentialManagerView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - OAuth2 表单
+
+    @ViewBuilder
+    private var oauth2Fields: some View {
+        TextField("授权端点", text: $draft.oauth2.configuration.authorizationEndpoint, prompt: Text("https://example.com/oauth/authorize"))
+        TextField("Token 端点", text: $draft.oauth2.configuration.tokenEndpoint, prompt: Text("https://example.com/oauth/token"))
+        TextField("Client ID", text: $draft.oauth2.configuration.clientID)
+        secretField("Client Secret（可选）", text: optionalStringBinding($draft.oauth2.configuration.clientSecret))
+        TextField("Scopes", text: oauth2ScopesBinding, prompt: Text("空格分隔，例如 openid profile offline_access"))
+        TextField("Redirect URI", text: $draft.oauth2.configuration.redirectURI)
+        Picker("客户端认证", selection: $draft.oauth2.configuration.clientAuthentication) {
+            ForEach(OAuth2ClientAuthentication.allCases, id: \.self) { option in
+                Text(option.displayName).tag(option)
+            }
+        }
+        if !draft.isNew {
+            if let status = model.credentialTokenStatus(id: draft.id) {
+                tokenStatusLine(status)
+                HStack(spacing: 10) {
+                    Button(credentialActionInFlight ? "授权中…" : "授权登录…") {
+                        runCredentialAction { await model.authorizeOAuth2Credential(id: draft.id) }
+                    }
+                    .disabled(credentialActionInFlight || draft.validationMessage != nil)
+                    Button("刷新令牌") {
+                        runCredentialAction { await model.refreshOAuth2Credential(id: draft.id) }
+                    }
+                    .disabled(credentialActionInFlight)
+                    Button("清除令牌", role: .destructive) {
+                        let name = draft.name
+                        if model.clearCredentialToken(id: draft.id) {
+                            draft.oauth2.token = nil
+                            statusText = "已清除凭证「\(name)」的令牌"
+                            errorText = nil
+                        } else {
+                            errorText = model.message ?? "清除令牌失败"
+                        }
+                    }
+                    .disabled(credentialActionInFlight || !status.hasToken)
+                    Spacer()
+                }
+            }
+        }
+        Text("授权码 + PKCE（S256），用系统登录窗口（ASWebAuthenticationSession）打开；回调走 Redirect URI 的自定义 scheme（默认 trequest://oauth/callback）。保存后才能授权；Client Secret 与令牌都加密存在本机凭证仓库。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: - 自定义 HTTP 表单
+
+    @ViewBuilder
+    private var customHTTPFields: some View {
+        TextField("端点", text: $draft.customHTTP.configuration.endpoint, prompt: Text("http://127.0.0.1:8080/token"))
+        Picker("方法", selection: $draft.customHTTP.configuration.method) {
+            ForEach(CustomHTTPMethod.allCases, id: \.self) { method in
+                Text(method.displayName).tag(method)
+            }
+        }
+        .pickerStyle(.segmented)
+        keyValueRows(title: "请求头", items: $draft.customHTTP.configuration.headers)
+        TextField("请求体（可含 {{变量}}）", text: optionalStringBinding($draft.customHTTP.configuration.body), prompt: Text("可选，例如 {\"user\":\"{{username}}\"}"))
+        keyValueRows(title: "模板变量（填进 {{变量}}）", items: $draft.customHTTP.configuration.variables)
+        TextField("Token JSONPath", text: $draft.customHTTP.configuration.tokenJSONPath, prompt: Text("$.data.token"))
+        TextField("过期时间 JSONPath（可选）", text: optionalStringBinding($draft.customHTTP.configuration.expiresAtJSONPath), prompt: Text("$.data.expires_at（Unix 秒/毫秒或 ISO8601）"))
+        TextField("有效秒数 JSONPath（可选）", text: optionalStringBinding($draft.customHTTP.configuration.expiresInJSONPath), prompt: Text("$.data.expires_in"))
+        TextField("Token 前缀", text: $draft.customHTTP.configuration.tokenType, prompt: Text("Bearer"))
+        TextField("注入请求头", text: optionalStringBinding($draft.customHTTP.configuration.headerName), prompt: Text("Authorization"))
+        if !draft.isNew {
+            if let status = model.credentialTokenStatus(id: draft.id) {
+                tokenStatusLine(status)
+                HStack(spacing: 10) {
+                    Button(credentialActionInFlight ? "获取中…" : "测试获取") {
+                        runCredentialAction { await model.testFetchCustomHTTPCredential(id: draft.id) }
+                    }
+                    .disabled(credentialActionInFlight || draft.validationMessage != nil)
+                    Button("刷新令牌") {
+                        runCredentialAction { await model.refreshOAuth2Credential(id: draft.id) }
+                    }
+                    .disabled(credentialActionInFlight)
+                    Button("清除令牌", role: .destructive) {
+                        let name = draft.name
+                        if model.clearCredentialToken(id: draft.id) {
+                            draft.customHTTP.cachedToken = nil
+                            statusText = "已清除凭证「\(name)」的令牌"
+                            errorText = nil
+                        } else {
+                            errorText = model.message ?? "清除令牌失败"
+                        }
+                    }
+                    .disabled(credentialActionInFlight || !status.hasToken)
+                    Spacer()
+                }
+            }
+        }
+        Text("用于对接本机自研 / RPA 本地服务：端点只允许 127.0.0.1 / localhost / [::1]；响应按 JSONPath 提取 token 与过期时间（过期时间优先，其次有效秒数），token 与配置加密存在本机凭证仓库。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func tokenStatusLine(_ status: AppModel.CredentialTokenStatus) -> some View {
+        if status.hasToken {
+            let expiry = status.expiresAt.map { "，过期时间：\(CredentialFormatting.timestamp($0))" } ?? "（无过期时间）"
+            let suffix = status.isExpired ? "（已过期，发送前会自动刷新）" : ""
+            Label("已获取令牌\(expiry)\(suffix)", systemImage: status.isExpired ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(status.isExpired ? .orange : .secondary)
+        } else {
+            Label("尚未获取令牌", systemImage: "circle.dashed")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func keyValueRows(title: String, items: Binding<[CustomHTTPKeyValue]>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    items.wrappedValue.append(CustomHTTPKeyValue())
+                } label: {
+                    Label("添加", systemImage: "plus")
+                }
+                .buttonStyle(.borderless)
+            }
+            if !items.wrappedValue.isEmpty {
+                ForEach(items.indices, id: \.self) { index in
+                    HStack(spacing: 6) {
+                        TextField("名称", text: items[index].name)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(width: 150)
+                        TextField("值", text: items[index].value)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.caption, design: .monospaced))
+                        Button {
+                            items.wrappedValue.remove(at: index)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var oauth2ScopesBinding: Binding<String> {
+        Binding(
+            get: { draft.oauth2.configuration.scopes.joined(separator: " ") },
+            set: { text in
+                draft.oauth2.configuration.scopes = text
+                    .split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\n" || $0 == "\t" })
+                    .map(String.init)
+            }
+        )
+    }
+
+    private func optionalStringBinding(_ source: Binding<String?>) -> Binding<String> {
+        Binding(
+            get: { source.wrappedValue ?? "" },
+            set: { source.wrappedValue = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    private func runCredentialAction(_ action: @escaping () async -> Bool) {
+        guard !credentialActionInFlight else { return }
+        credentialActionInFlight = true
+        errorText = nil
+        statusText = nil
+        Task {
+            let ok = await action()
+            credentialActionInFlight = false
+            if ok {
+                statusText = model.message
+                errorText = nil
+            } else {
+                errorText = model.message ?? "操作失败"
+                statusText = nil
+            }
+        }
     }
 
     @ViewBuilder

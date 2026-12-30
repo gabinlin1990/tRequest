@@ -11,7 +11,9 @@ import Foundation
 ///   或同名 query 参数时，不覆盖、不重复加，只记一条 `notes` 说明；
 /// - 凭证不存在 / 解不开（`credentials == nil` 或返回 nil）→ 记进 `unresolvedCredentials`，
 ///   什么都不加（不阻塞发送，由界面提示「未解析凭证」）；
-/// - OAuth2 / 自定义 HTTP 凭证目前不支持注入 → 记进 `unresolvedCredentials` + `notes`。
+/// - **OAuth2** → `Authorization: <token_type> <access_token>`（默认 Bearer；令牌缺失 / 已过期记未解析）；
+/// - **自定义 HTTP** → `<headerName ?? "Authorization">: <tokenType> <token>`（默认 `Bearer`）+ 抓取时映射的额外请求头
+///   （同样遵守手写优先）；token 缺失 / 已过期记未解析。
 public enum AuthInjector {
     /// API Key 没填请求头名时的默认头。
     public static let defaultAPIKeyHeaderName = "X-API-Key"
@@ -42,7 +44,8 @@ public enum AuthInjector {
         auth: APIAuthRef,
         headers: [HeaderField] = [],
         queryItems: [URLQueryItem] = [],
-        credentials: CredentialProviding? = nil
+        credentials: CredentialProviding? = nil,
+        now: Date = Date()
     ) -> Outcome {
         var outcome = Outcome(headers: headers, queryItems: queryItems)
         guard let rawID = auth.credentialID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawID.isEmpty else {
@@ -93,9 +96,43 @@ public enum AuthInjector {
                 let headerName = credential.resolvedAPIKeyHeaderName
                 applyHeader(name: headerName, value: key)
             }
-        case .oauth2, .customHTTP:
-            outcome.unresolvedCredentials = [rawID]
-            outcome.notes.append("凭证「\(displayName)」的类型（\(credential.kind.displayName)）暂不支持自动注入")
+        case .oauth2:
+            guard case .oauth2(let state) = credential.secret else {
+                markKindMismatch(credential, rawID: rawID, into: &outcome)
+                return outcome
+            }
+            guard let token = state.token, !token.accessToken.isEmpty else {
+                outcome.unresolvedCredentials = [rawID]
+                outcome.notes.append("凭证「\(displayName)」尚未完成 OAuth2 授权，未注入")
+                return outcome
+            }
+            if token.isExpired(now: now) {
+                outcome.unresolvedCredentials = [rawID]
+                outcome.notes.append("凭证「\(displayName)」的 OAuth2 令牌已过期，未能刷新，未注入")
+                return outcome
+            }
+            applyHeader(name: "Authorization", value: token.authorizationHeaderValue)
+        case .customHTTP:
+            guard case .customHTTP(let state) = credential.secret else {
+                markKindMismatch(credential, rawID: rawID, into: &outcome)
+                return outcome
+            }
+            guard let cached = state.cachedToken, !cached.accessToken.isEmpty else {
+                outcome.unresolvedCredentials = [rawID]
+                outcome.notes.append("凭证「\(displayName)」还没有获取到 token，未注入")
+                return outcome
+            }
+            if cached.isExpired(now: now) {
+                outcome.unresolvedCredentials = [rawID]
+                outcome.notes.append("凭证「\(displayName)」的 token 已过期，未能重新获取，未注入")
+                return outcome
+            }
+            let configuration = state.configuration
+            applyHeader(name: configuration.resolvedHeaderName, value: configuration.authorizationHeaderValue(token: cached.accessToken))
+            for name in cached.extraHeaders.keys.sorted() {
+                guard let value = cached.extraHeaders[name], !value.isEmpty else { continue }
+                applyHeader(name: name, value: value)
+            }
         }
         return outcome
     }
@@ -118,9 +155,7 @@ public enum AuthInjector {
             return [rawID]
         case .present(let kind):
             switch kind {
-            case .oauth2, .customHTTP:
-                return [rawID]
-            case .basic, .bearer, .apiKey:
+            case .oauth2, .customHTTP, .basic, .bearer, .apiKey:
                 return []
             }
         }
@@ -163,7 +198,7 @@ public enum CredentialPlaceholder {
             let id = String(key.dropFirst(VariableResolver.credentialPrefix.count))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !id.isEmpty, let credential = credentials.credential(id: id) else { return nil }
-            return credential.secretValue
+            return credential.placeholderValue
         }
     }
 }

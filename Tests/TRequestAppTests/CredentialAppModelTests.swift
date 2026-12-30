@@ -150,7 +150,7 @@ final class CredentialAppModelTests: XCTestCase {
         let oauth = StoredCredential(id: "cred-oauth", name: "OAuth", kind: .oauth2, secret: .bearer(token: "t"))
         XCTAssertFalse(model.saveCredential(oauth))
         XCTAssertTrue(model.message?.contains("保存凭证失败") == true)
-        XCTAssertTrue(model.message?.contains("暂不支持") == true)
+        XCTAssertTrue(model.message?.contains("对不上") == true)
         XCTAssertEqual(model.credentialSummaries, [])
         XCTAssertEqual(model.credentialRefs, [])
         let refsText = (try? String(contentsOf: refsFile(root), encoding: .utf8)) ?? ""

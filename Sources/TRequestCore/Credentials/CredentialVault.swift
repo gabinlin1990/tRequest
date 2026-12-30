@@ -111,12 +111,14 @@ struct VaultCredentialEntry: Codable, Equatable, Sendable {
         !id.isEmpty && !nonce.isEmpty && !ciphertext.isEmpty && !tag.isEmpty
     }
 
-    /// M2 第一版认识的三种类型；其它返回 nil（读取时跳过，写回时原样保留）。
+    /// 认识的凭证类型；其它返回 nil（读取时跳过，写回时原样保留）。
     var supportedKind: CredentialKind? {
         switch kind.lowercased() {
         case "basic": return .basic
         case "bearer": return .bearer
         case "apikey", "api_key", "api-key": return .apiKey
+        case "oauth2", "oauth": return .oauth2
+        case "customhttp", "custom_http", "custom-http", "custom": return .customHTTP
         default: return nil
         }
     }
@@ -168,6 +170,8 @@ struct VaultSecretPayload: Codable, Equatable, Sendable {
     var password: String?
     var token: String?
     var key: String?
+    var oauth2: OAuth2StoredState?
+    var customHTTP: CustomHTTPStoredState?
 
     init(credential: StoredCredential) {
         self.schemaVersion = 1
@@ -180,11 +184,15 @@ struct VaultSecretPayload: Codable, Equatable, Sendable {
             self.token = token
         case .apiKey(let key):
             self.key = key
+        case .oauth2(let state):
+            self.oauth2 = state
+        case .customHTTP(let state):
+            self.customHTTP = state
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, kind, username, password, token, key
+        case schemaVersion, kind, username, password, token, key, oauth2, customHTTP
     }
 
     init(from decoder: Decoder) throws {
@@ -195,14 +203,19 @@ struct VaultSecretPayload: Codable, Equatable, Sendable {
         self.password = try? container.decodeIfPresent(String.self, forKey: .password)
         self.token = try? container.decodeIfPresent(String.self, forKey: .token)
         self.key = try? container.decodeIfPresent(String.self, forKey: .key)
+        self.oauth2 = try? container.decodeIfPresent(OAuth2StoredState.self, forKey: .oauth2)
+        self.customHTTP = try? container.decodeIfPresent(CustomHTTPStoredState.self, forKey: .customHTTP)
     }
 
-    /// 还原成 `CredentialSecret`；类型不认识 / 缺字段时给空串（不算错）。
+    /// 还原成 `CredentialSecret`；类型不认识 / 缺字段时返回 nil。
     func secret() -> CredentialSecret? {
         switch kind.lowercased() {
         case "basic": return .basic(username: username ?? "", password: password ?? "")
         case "bearer": return .bearer(token: token ?? "")
         case "apikey", "api_key", "api-key": return .apiKey(key: key ?? "")
+        case "oauth2", "oauth": return .oauth2(oauth2 ?? OAuth2StoredState())
+        case "customhttp", "custom_http", "custom-http", "custom":
+            return .customHTTP(customHTTP ?? CustomHTTPStoredState())
         default: return nil
         }
     }
@@ -348,18 +361,12 @@ public final class CredentialVault: CredentialProviding, @unchecked Sendable {
     // MARK: - 写
 
     /// 新增 / 更新一条凭证（按 id 覆盖）：加密 secret + 原子写盘。
-    /// 只接受 Basic / Bearer / API Key；`kind` 与 `secret` 必须匹配。
+    /// 支持 Basic / Bearer / API Key / OAuth2 / 自定义 HTTP；`kind` 与 `secret` 必须匹配。
     public func save(_ credential: StoredCredential) throws {
         let trimmedID = credential.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedID.isEmpty else { throw CredentialVaultError.invalidCredentialID }
         var normalized = credential
         normalized.id = trimmedID
-        switch normalized.kind {
-        case .basic, .bearer, .apiKey:
-            break
-        case .oauth2, .customHTTP:
-            throw CredentialVaultError.unsupportedKind(normalized.kind.rawValue)
-        }
         guard normalized.secretMatchesKind else {
             throw CredentialVaultError.secretKindMismatch(kind: normalized.kind.rawValue, secret: normalized.secret.kindLabel)
         }

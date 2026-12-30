@@ -21,6 +21,10 @@ public enum CredentialSecret: Equatable, Hashable, Sendable {
     case bearer(token: String)
     /// API Key（注入位置由 `StoredCredential.headerName` / `queryParamName` 决定）。
     case apiKey(key: String)
+    /// OAuth2（授权码 + PKCE）：配置 + 当前令牌（都已加密进 vault）。
+    case oauth2(OAuth2StoredState)
+    /// 自定义 HTTP 凭证提供者：loopback 端点配置 + 上次抓取的 token 缓存。
+    case customHTTP(CustomHTTPStoredState)
 
     /// 错误文案用的类型标签。
     public var kindLabel: String {
@@ -28,13 +32,15 @@ public enum CredentialSecret: Equatable, Hashable, Sendable {
         case .basic: return "basic"
         case .bearer: return "bearer"
         case .apiKey: return "apiKey"
+        case .oauth2: return "oauth2"
+        case .customHTTP: return "customHTTP"
         }
     }
 }
 
 extension CredentialSecret: Codable {
     private enum CodingKeys: String, CodingKey {
-        case kind, username, password, token, key
+        case kind, username, password, token, key, oauth2, customHTTP
     }
 
     public init(from decoder: Decoder) throws {
@@ -48,6 +54,12 @@ extension CredentialSecret: Codable {
             )
         case "apikey", "api_key", "api-key":
             self = .apiKey(key: (try? container.decodeIfPresent(String.self, forKey: .key)) ?? "")
+        case "oauth2", "oauth":
+            let state = (try? container.decodeIfPresent(OAuth2StoredState.self, forKey: .oauth2)) ?? OAuth2StoredState()
+            self = .oauth2(state)
+        case "customhttp", "custom_http", "custom-http", "custom":
+            let state = (try? container.decodeIfPresent(CustomHTTPStoredState.self, forKey: .customHTTP)) ?? CustomHTTPStoredState()
+            self = .customHTTP(state)
         default:
             self = .bearer(token: (try? container.decodeIfPresent(String.self, forKey: .token)) ?? "")
         }
@@ -66,6 +78,12 @@ extension CredentialSecret: Codable {
         case .apiKey(let key):
             try container.encode("apiKey", forKey: .kind)
             try container.encode(key, forKey: .key)
+        case .oauth2(let state):
+            try container.encode("oauth2", forKey: .kind)
+            try container.encode(state, forKey: .oauth2)
+        case .customHTTP(let state):
+            try container.encode("customHTTP", forKey: .kind)
+            try container.encode(state, forKey: .customHTTP)
         }
     }
 }
@@ -133,7 +151,8 @@ public struct StoredCredential: Codable, Identifiable, Hashable, Sendable {
     /// `{{cred:<id>}}` 占位符解析出来的文本值：
     /// - Bearer → token；
     /// - API Key → key；
-    /// - Basic → `base64(username:password)`（所以写 `Authorization: Basic {{cred:<id>}}` 正好可用）。
+    /// - Basic → `base64(username:password)`（所以写 `Authorization: Basic {{cred:<id>}}` 正好可用）；
+    /// - OAuth2 / 自定义 HTTP → 当前 access token（没有则空串；占位符解析用 `placeholderValue` 判空 → 未解析）。
     public var secretValue: String {
         switch secret {
         case .basic(let username, let password):
@@ -142,13 +161,32 @@ public struct StoredCredential: Codable, Identifiable, Hashable, Sendable {
             return token
         case .apiKey(let key):
             return key
+        case .oauth2(let state):
+            return state.token?.accessToken ?? ""
+        case .customHTTP(let state):
+            return state.cachedToken?.accessToken ?? ""
         }
     }
 
-    /// secret 的内容是否与 `kind` 一致（basic 配 basic、bearer 配 bearer、apiKey 配 apiKey）。
+    /// `{{cred:<id>}}` 占位符 / 脚本 `credential(id)` 用的非空值：OAuth2 / 自定义 HTTP 没有 token 时返回 nil（记未解析）。
+    public var placeholderValue: String? {
+        switch secret {
+        case .basic, .bearer, .apiKey:
+            return secretValue
+        case .oauth2(let state):
+            guard let token = state.token?.accessToken, !token.isEmpty else { return nil }
+            return token
+        case .customHTTP(let state):
+            guard let token = state.cachedToken?.accessToken, !token.isEmpty else { return nil }
+            return token
+        }
+    }
+
+    /// secret 的内容是否与 `kind` 一致（basic 配 basic、bearer 配 bearer、apiKey 配 apiKey、
+    /// oauth2 配 oauth2、customHTTP 配 customHTTP）。
     public var secretMatchesKind: Bool {
         switch (kind, secret) {
-        case (.basic, .basic), (.bearer, .bearer), (.apiKey, .apiKey):
+        case (.basic, .basic), (.bearer, .bearer), (.apiKey, .apiKey), (.oauth2, .oauth2), (.customHTTP, .customHTTP):
             return true
         default:
             return false
@@ -232,13 +270,10 @@ public enum CredentialPresence: Equatable, Sendable {
         return false
     }
 
-    /// 类型能不能被 `AuthInjector` 自动注入（OAuth2 / 自定义 HTTP 暂不支持）。
+    /// 类型能不能被 `AuthInjector` 自动注入（现在五种类型都支持；OAuth2 / 自定义 HTTP 缺 token 时到注入阶段才记未解析）。
     public var isInjectable: Bool {
-        guard case .present(let kind) = self else { return false }
-        switch kind {
-        case .oauth2, .customHTTP: return false
-        case .basic, .bearer, .apiKey: return true
-        }
+        guard case .present = self else { return false }
+        return true
     }
 }
 
