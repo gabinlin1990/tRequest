@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+### 新功能：保存响应示例（`feat/saved-examples`）
+
+类似 Postman 的 saved example：把一次真实 HTTP 响应存成**文本快照**，写在请求的 `collections/<id>.json` 里随项目进 Git，用于 API 文档 / 回归对照 / 离线查看。规则详见 `docs/ARCHITECTURE.md` §16。
+
+**Core（新 `Sources/TRequestCore/Examples/`）**
+- **模型**：`APIRequest.examples: [ResponseExample]`（默认空数组；空数组编码不写 `examples` 键 → 旧项目 JSON 字节不变；解码缺字段 / 类型不对 → 空数组，坏条目逐条跳过：不是对象、或既没 `name` 也没 `savedAt` 的对象丢掉）。`ResponseExample`：`id` / `name`（可重复）/ `savedAt` / `statusCode` / `statusText?` / `headers`（已剔敏感头，按名排序）/ `omittedSensitiveHeaderCount` / `contentType?` / `bodyKind`（`ResponseBodyKind` 新增容忍解码的 `Codable`）/ `bodyText` / `bodyTruncated` / `bodyByteCount` / `durationMs?` / `requestMethod?` / `requestURL?`；写盘只写有意义的键。
+- **`ResponseExampleBuilder.make(from:...)`**（纯逻辑）：文本类正文用 `ResponseBody.readPrefix` 只读前 16 KB（不整份进内存）、去末尾不完整 UTF-8 后解码（不劈中文）；`bodyByteCount` 记原始大小、存的前缀更小 → `bodyTruncated`；前缀不是合法 UTF-8 → 按二进制占位；**图片 / 二进制只存元信息**（`bodyText` 空、保留 `bodyKind` / `bodyByteCount`，不存字节）；**敏感响应头整条丢弃**（头名命中 `HistoryRedaction.isSensitiveName`：`Set-Cookie` / `Authorization` / `X-Api-Key` / `X-Auth-Token`… → 名字和值都不写，只记 `omittedSensitiveHeaderCount`）；`requestURL` 经 `HistoryRedaction.maskURL` 脱敏；常见状态码给英文原因短语。
+- **`ResponseExampleManager` + `ResponseExampleLimits`**：单条正文 16 KB、单请求 **20 条 / 100 KB**（按 `JSONCoding.encode` 的项目 JSON 字节算）；**超限淘汰最旧的**（按 `savedAt` 升序，相同按下标靠前先淘汰；刚新增的那条永不淘汰），返回 `ResponseExampleAddOutcome`（`examples` / `added` / `evictedCount` / `totalBytes`）；`add` 顺手把超限正文收口、撞 id 换新 id；`remove(id:)`、`rename(id:name:)`（空名 / 不存在返回 nil，允许重名）。
+- **历史不带示例**：`RequestHistoryEntry` 构造 / 解码都清空请求快照的 `examples`（示例不属于重放快照，也不占历史 64 KB 上限）。
+- **OpenAPI 导出**：`responses` 取**第一条** 2xx、未截断、`.json` / `.text` 且非空的示例写成 `responses[<状态码>] = { description: <示例名>, content: { <application/json|text/plain>: { schema, example } } }`；否则保持原来的 `{"200": {"description": "OK"}}`。导入器不读响应示例。
+- **测试**：新 `Tests/TRequestCoreTests/ResponseExampleTests.swift` 20 项（Core 1394 → 1414）。
+
+**App**
+- `AppModel`：`draftExamples` / `selectedResponseExampleID`（随 `draftRequest()` / `loadDraftFromSelection()` / `resetDraft()` 同步）；`responseExampleBlockReason`（SSE / WebSocket 模式、发送中、失败无响应、还没响应、草稿未保存时给出原因）；`saveDraftResponseExample(name:)`（只在普通 HTTP 响应含 GraphQL 时可用；从 `response.body` 按需读前缀，不进 200k 响应文本缓存）→ `ResponseExampleManager.add` → `applyCollectionChange` 落盘 + 记撤销 → `message`「已保存为示例：名称」（超限带淘汰条数）；`deleteResponseExample(id:)`、`renameResponseExample(id:name:)`、`selectResponseExample(id:)` 同样走 `applyCollectionChange`；`restore()`（撤销 / 重做）同步 `draftExamples` 并清失效选中；`responseExamplePresentation` 给「示例」tab 用。
+- UI（`ResponsePanelView.swift`）：状态行右侧「保存为示例」按钮（不可用时禁用 + 悬停原因）；新增「示例」tab（`ResponseTab.examples`）：左侧列表（状态码 + 名称 + 大小 · 时间，右键复制正文 / 重命名 / 删除），右侧详情（名称 / 状态 / Content-Type / 大小 / 时间 / 请求行 + 复制正文 / 重命名 / 删除 + 截断与敏感头提示条 + 等宽只读正文或二进制 / 空正文占位 + 可展开响应头）；选中某请求且没有实时响应、但存了示例 → 直接落在「示例」tab，新响应到达切回「响应体」；空状态补「收到响应后可点『保存为示例』留一份」提示。
+- `Sources/TRequestApp/ResponseExampleSupport.swift`：`ResponseExamplePresentation`（状态行 / 大小 / 时间 / 请求行 / 占位 / 截断 / 敏感头提示）与 `ResponseExampleSupport.defaultExampleName`（最小未占用的「示例 N」/「Example N」），文案全部 `L10n.t` 双语。
+- **测试**：新 `Tests/TRequestAppTests/ResponseExampleAppModelTests.swift` 19 项（App 405 → 424；总 1799 → 1838）。
+- **测试稳定性（顺手修）**：`Tests/TRequestAppTests/L10nTests.swift` 直接改 `UserDefaults` 的 2 处与 `setUp` 补 `L10n.invalidateCache()`——全量跑时前面用例留下的 `AppModel` 语言观察者会在 `setLanguageOverride(nil)` 通知里按当时 UserDefaults 重新缓存生效语言（宿主 zh → `zh-Hans`），之后测试直接写 `en` 绕过 `L10n.language` setter 就读到旧缓存（`testAppModelStartsFromStoredLanguage` 的 `projectName` 断言偶发拿到中文）。生产路径只走 setter（会清缓存），行为不变。
+- **文档**：本 CHANGELOG、`docs/ARCHITECTURE.md` §1 目录树 + §10 + 新增 §16、`docs/ROADMAP.md` 0.3「保存响应示例」标 ✅ 并校准计数、`README.md` / `README.en.md` 功能总览与细节各补一条。
+- **验证**：worktree `bash scripts/test.sh` **1838/1838** 绿（Core 1414 + App 424）；`bash scripts/lint.sh` 0 失败 0 告警；xcodebuild `TRequestApp` BUILD SUCCEEDED 0 warning（derivedData `/tmp/tr-ex-dd` 已删）。**未启动 GUI**：界面（按钮启用态、示例 tab 布局、重命名弹窗、列表选中、剪贴板写入）只从代码推断。
+
 ### 工程化（CI 首次 GitHub 真跑 + 兼容修复；`chore/ci-verify`）
 
 CI 从「只做过 YAML 校验」变成「GitHub 上真跑绿」：`workflow_dispatch` run `52839661759`（`a998cb1`）两个 job 全绿（`test` 10m16s / `app-build` 4m58s）。真跑暴露 3 个必须修的兼容问题，全部小改：

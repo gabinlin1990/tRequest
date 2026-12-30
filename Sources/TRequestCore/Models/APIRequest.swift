@@ -37,6 +37,11 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
     /// 未显式写 `Content-Type` 时补 `application/json`）。优先级高于 `requestMode` / `.sse` 与 `body`（App 界面应互斥）。
     /// nil 时不写 `graphQL` 键（旧项目 JSON 字节不变）；解码时类型不对（非对象）回退 nil。
     public var graphQL: GraphQLRequest?
+    /// 保存的响应示例（类似 Postman saved examples）：一次真实响应的文本快照，用于 API 文档 / 回归对照 / 离线查看。
+    /// 规则见 `ResponseExample` / `ResponseExampleBuilder`（正文 ≤ 16 KB、敏感头不存、二进制只存元信息）/
+    /// `ResponseExampleManager`（单请求 ≤ 20 条、≤ 100 KB，超了淘汰最旧）。
+    /// 空数组编码不写这个键（旧项目 JSON 字节不变）；解码缺字段 / 类型不对 → 空数组，坏条目逐条跳过。
+    public var examples: [ResponseExample]
 
     public init(
         id: UUID = UUID(),
@@ -54,7 +59,8 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         timeoutOverride: Double? = nil,
         redirectPolicyOverride: RedirectPolicyOverride? = nil,
         variables: [KeyValueItem]? = nil,
-        graphQL: GraphQLRequest? = nil
+        graphQL: GraphQLRequest? = nil,
+        examples: [ResponseExample] = []
     ) {
         self.id = id
         self.name = name
@@ -73,6 +79,7 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         // nil 与空数组等价（都表示「没有请求级变量」）：编码都不写键，解码也是空 → nil。
         self.variables = (variables?.isEmpty ?? true) ? nil : variables
         self.graphQL = graphQL
+        self.examples = examples
     }
 
     enum CodingKeys: String, CodingKey {
@@ -82,6 +89,7 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         case timeoutOverride, redirectPolicyOverride
         case variables
         case graphQL
+        case examples
     }
 
     /// 容忍解码：缺字段给默认值，未知字段忽略。
@@ -122,6 +130,14 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         self.variables = (decodedVariables?.isEmpty ?? true) ? nil : decodedVariables
         // GraphQL：缺字段 / 类型不对（非对象）回退 nil；对象内字段逐项容错（见 GraphQLRequest）。
         self.graphQL = (try? container.decodeIfPresent(GraphQLRequest.self, forKey: .graphQL)) ?? nil
+        // 响应示例：缺字段 / 类型不对回退空数组；坏条目（不是对象 / 既没 name 也没 savedAt）逐条跳过。
+        if let rawExamples = try? container.decodeIfPresent([ResponseExample].self, forKey: .examples) {
+            self.examples = rawExamples
+        } else if let lossyExamples = try? container.decodeIfPresent([LossyResponseExample].self, forKey: .examples) {
+            self.examples = lossyExamples.compactMap(\.value)
+        } else {
+            self.examples = []
+        }
     }
 
     /// 是否按 GraphQL over HTTP 发送（`graphQL != nil`）。
@@ -183,6 +199,10 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         // 只有设置了 GraphQL 才写盘：旧项目（graphQL == nil）JSON 字节不变。
         if let graphQL {
             try container.encode(graphQL, forKey: .graphQL)
+        }
+        // 只有有示例才写盘：旧项目（没有示例）JSON 字节不变。
+        if !examples.isEmpty {
+            try container.encode(examples, forKey: .examples)
         }
     }
 }

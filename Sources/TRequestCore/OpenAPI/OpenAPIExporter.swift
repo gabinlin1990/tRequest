@@ -29,7 +29,11 @@ public struct OpenAPIExportResult: Sendable {
 ///   form-urlencoded / multipart → `schema: {type: object, properties: …}`（multipart 文件字段导出为 `format: binary` 占位 + warning）；
 ///   binary → `application/octet-stream`（内容无法表达，非空时 warning）；
 /// - **tags**：请求所属集合 / 最近一层分组名；每个 operation 的 `tags` 写这一个 tag；
-/// - **responses**：每个 operation 固定 `{"200": {"description": "OK"}}`（tRequest 不建模响应）。
+/// - **responses**：没有示例时固定 `{"200": {"description": "OK"}}`；请求有保存的响应示例时，取**第一条**
+///   2xx、正文完整（未截断）、类型是 JSON 或纯文本且非空的示例，写成
+///   `responses[<状态码>] = { description: <示例名>, content: { <application/json | text/plain>: { schema, example } } }`
+///   （JSON 示例解析后连同推导出的 schema 一起写；解析失败按字符串写）。不满足条件的示例（非 2xx / 被截断 /
+///   二进制图片 / 空正文 / 第二条起）跳过，不写进导出也不告警；导入器不读响应示例（只做导出展示）。
 public enum OpenAPIExporter {
 
     public static let defaultTitle = "tRequest Export"
@@ -223,11 +227,7 @@ final class OpenAPIExportBuilder {
             if let requestBody = requestBodyValue(request.body, requestName: request.name) {
                 members.append(OpenAPIObjectMember(key: "requestBody", value: requestBody))
             }
-            members.append(OpenAPIObjectMember(key: "responses", value: .object([
-                OpenAPIObjectMember(key: "200", value: .object([
-                    OpenAPIObjectMember(key: "description", value: .string("OK"))
-                ]))
-            ])))
+            members.append(OpenAPIObjectMember(key: "responses", value: responsesValue(for: request)))
 
             let operation = OpenAPIValue.object(members)
             addOperation(path: item.path, method: method, operation: operation, tag: tag, requestName: request.name)
@@ -427,6 +427,45 @@ final class OpenAPIExportBuilder {
 
     private func stringSchema() -> OpenAPIValue {
         .object([OpenAPIObjectMember(key: "type", value: .string("string"))])
+    }
+
+    /// operation 的 `responses`：没有可导出的响应示例时是 `{"200": {"description": "OK"}}`；
+    /// 有则取**第一条** 2xx、正文完整（未截断）、类型为 JSON / 纯文本且非空的示例（规则见类型注释）。
+    private func responsesValue(for request: APIRequest) -> OpenAPIValue {
+        let fallback = OpenAPIValue.object([
+            OpenAPIObjectMember(key: "200", value: .object([
+                OpenAPIObjectMember(key: "description", value: .string("OK"))
+            ]))
+        ])
+        let exportable = request.examples.first { example in
+            guard (200..<300).contains(example.statusCode), !example.bodyTruncated else { return false }
+            guard example.bodyKind == .json || example.bodyKind == .text else { return false }
+            return !example.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let example = exportable else { return fallback }
+        let trimmedName = example.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let description = trimmedName.isEmpty ? "OK" : trimmedName
+        let media: OpenAPIValue
+        let contentTypeKey: String
+        if example.bodyKind == .json {
+            contentTypeKey = "application/json"
+            if let parsed = OpenAPIJSON.parse(example.bodyText).value {
+                media = mediaObject(schema: inferredSchema(from: parsed, depth: 0), example: parsed)
+            } else {
+                // 声明是 JSON 但内容不合法：按字符串 example 导出（与请求体同一处理），不丢正文。
+                media = mediaObject(schema: stringSchema(), example: .string(example.bodyText))
+            }
+        } else {
+            contentTypeKey = "text/plain"
+            media = mediaObject(schema: stringSchema(), example: .string(example.bodyText))
+        }
+        let response = OpenAPIValue.object([
+            OpenAPIObjectMember(key: "description", value: .string(description)),
+            OpenAPIObjectMember(key: "content", value: .object([
+                OpenAPIObjectMember(key: contentTypeKey, value: media)
+            ]))
+        ])
+        return .object([OpenAPIObjectMember(key: String(example.statusCode), value: response)])
     }
 
     private func requestBodyValue(_ body: RequestBody, requestName: String) -> OpenAPIValue? {

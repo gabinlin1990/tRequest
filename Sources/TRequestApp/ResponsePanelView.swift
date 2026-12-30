@@ -23,12 +23,16 @@ struct ResponsePanelView: View {
     @State private var tab: ResponseTab = .body
     /// 默认不解析 JSON：JSON 响应默认 Raw，其它默认 Text；Pretty 由用户主动切换后才解析。
     @State private var bodyMode: ResponseBodyMode = .raw
+    /// 「重命名示例」弹窗的目标（nil = 没在重命名）。
+    @State private var renameExampleTarget: ResponseExample?
+    @State private var renameExampleText: String = ""
 
     enum ResponseTab: String, CaseIterable, Identifiable {
         case body = "响应体"
         case headers = "响应头"
         case timing = "耗时"
         case tests = "测试"
+        case examples = "示例"
 
         var id: String { rawValue }
 
@@ -39,6 +43,7 @@ struct ResponsePanelView: View {
             case .headers: return L10n.t("响应头", "Headers")
             case .timing: return L10n.t("耗时", "Timing")
             case .tests: return L10n.t("测试", "Tests")
+            case .examples: return L10n.t("示例", "Examples")
             }
         }
     }
@@ -63,9 +68,15 @@ struct ResponsePanelView: View {
             }
         }
         // 新响应到达：按需分类（只读头 4 KB，不解析 JSON），默认不解析——JSON 选 Raw，其它选 Text。
-        .onChange(of: model.response, initial: true) { _, _ in
+        .onChange(of: model.response, initial: true) { _, newResponse in
             model.ensureResponseDisplayLoaded()
             bodyMode = (model.responseDisplay?.isJSON ?? false) ? .raw : .text
+            // 新响应到了就切回「响应体」看实时响应（哪怕之前正在看已保存的示例）。
+            if newResponse != nil { tab = .body }
+        }
+        // 换请求：没有实时响应、但这条请求存了示例 → 直接落在「示例」tab（离线看示例）；否则看响应体。
+        .onChange(of: model.draftID, initial: true) { _, _ in
+            tab = (model.response == nil && !model.draftExamples.isEmpty) ? .examples : .body
         }
     }
 
@@ -120,9 +131,28 @@ struct ResponsePanelView: View {
                 executionSummaryBadge
             }
             Spacer(minLength: 0)
+            saveExampleButton
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
+    }
+
+    /// 顶部「保存为示例」：有可保存的 HTTP 响应时可用；SSE / WebSocket / 发送中 / 失败 / 还没发时禁用，
+    /// 悬停提示写明原因（`AppModel.responseExampleBlockReason`）。
+    private var saveExampleButton: some View {
+        let blocked = model.responseExampleBlockReason
+        return Button {
+            model.saveDraftResponseExample()
+        } label: {
+            Label(L10n.t("保存为示例", "Save as Example"), systemImage: "square.and.arrow.down.on.square")
+                .font(.caption)
+        }
+        .controlSize(.small)
+        .disabled(blocked != nil)
+        .help(blocked ?? L10n.t(
+            "把当前响应保存为示例，离线也能查看（正文最多存 16 KB，敏感响应头不保存）",
+            "Save the current response as an example for offline viewing (up to 16 KB of body; sensitive response headers are not saved)"
+        ))
     }
 
     private func metric(_ title: String, _ value: String) -> some View {
@@ -167,7 +197,7 @@ struct ResponsePanelView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 360)
+            .frame(width: 460)
 
             Spacer()
 
@@ -202,7 +232,9 @@ struct ResponsePanelView: View {
 
     @ViewBuilder
     private var content: some View {
-        if tab == .tests {
+        if tab == .examples {
+            examplesTab
+        } else if tab == .tests {
             testsTab
         } else if let error = model.responseError {
             VStack(alignment: .leading, spacing: 8) {
@@ -224,6 +256,8 @@ struct ResponsePanelView: View {
                 timingTab(response)
             case .tests:
                 testsTab
+            case .examples:
+                examplesTab
             }
         } else if model.isSending {
             VStack(spacing: 8) {
@@ -242,11 +276,260 @@ struct ResponsePanelView: View {
                 Spacer()
             }
         } else {
-            Text(L10n.t("填好 URL 后按 ⌘↩ 发送。", "Fill in the URL, then press ⌘↩ to send."))
+            VStack(spacing: 6) {
+                Text(L10n.t("填好 URL 后按 ⌘↩ 发送。", "Fill in the URL, then press ⌘↩ to send."))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Text(L10n.t("收到响应后可点「保存为示例」留一份，离线也能查看。", "Once a response arrives, click Save as Example to keep a copy for offline viewing."))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - 示例（保存的响应示例）
+
+    @ViewBuilder
+    private var examplesTab: some View {
+        Group {
+            if model.draftExamples.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "tray")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.tertiary)
+                    Text(L10n.t("还没有保存的示例", "No saved examples yet"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Text(L10n.t("收到响应后点顶部「保存为示例」，就能在这里离线查看、复制正文。", "Once you get a response, click Save as Example at the top to view and copy it offline here."))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(spacing: 0) {
+                    exampleList
+                        .frame(width: 230)
+                    Divider()
+                    exampleDetail
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .alert(
+            L10n.t("重命名示例", "Rename Example"),
+            isPresented: Binding(
+                get: { renameExampleTarget != nil },
+                set: { if !$0 { renameExampleTarget = nil } }
+            )
+        ) {
+            TextField(L10n.t("示例名", "Example Name"), text: $renameExampleText)
+            Button(L10n.t("取消", "Cancel"), role: .cancel) { renameExampleTarget = nil }
+            Button(L10n.t("重命名", "Rename")) {
+                if let target = renameExampleTarget {
+                    model.renameResponseExample(id: target.id, name: renameExampleText)
+                }
+                renameExampleTarget = nil
+            }
+        } message: {
+            Text(L10n.t("给这个示例起个名字（可重复）", "Give this example a name (duplicates are allowed)"))
+        }
+    }
+
+    /// 左侧示例列表：状态码 + 名称，第二行大小 · 保存时间；右键可复制正文 / 重命名 / 删除。
+    private var exampleList: some View {
+        List(selection: Binding<UUID?>(
+            get: { model.selectedResponseExampleID ?? model.draftExamples.first?.id },
+            set: { model.selectResponseExample(id: $0) }
+        )) {
+            ForEach(model.draftExamples) { example in
+                let info = ResponseExampleSupport.present(example)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("\(example.statusCode)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(statusTint(example.statusCode))
+                        Text(example.name)
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    Text("\(info.sizeText) · \(info.savedAtText)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 2)
+                .tag(example.id)
+                .contextMenu {
+                    Button(L10n.t("复制正文", "Copy Body")) { copyExampleBody(example) }
+                        .disabled(example.bodyText.isEmpty)
+                    Button(L10n.t("重命名…", "Rename…")) { beginRenameExample(example) }
+                    Divider()
+                    Button(L10n.t("删除", "Delete"), role: .destructive) { model.deleteResponseExample(id: example.id) }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+    }
+
+    /// 右侧示例详情：名称 / 状态 / 大小 / 时间 / 请求行 + 操作按钮 + 提示条 + 只读正文 + 响应头。
+    @ViewBuilder
+    private var exampleDetail: some View {
+        if let info = model.responseExamplePresentation {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(info.name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                        Text(info.statusText)
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(statusTint(info.statusCode))
+                        if let contentType = info.contentTypeText {
+                            Text(ResponsePanelView.mimeEssence(contentType) ?? contentType)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                                )
+                                .help(contentType)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    HStack(spacing: 10) {
+                        Text(info.sizeText)
+                        Text(info.savedAtText)
+                        if let requestLine = info.requestLine {
+                            Text(requestLine)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                                .help(requestLine)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Button {
+                            copyExampleBody(model.draftExamples.first(where: { $0.id == info.id }))
+                        } label: {
+                            Label(L10n.t("复制正文", "Copy Body"), systemImage: "doc.on.doc")
+                        }
+                        .controlSize(.small)
+                        .disabled(!info.canCopyBody)
+                        .help(L10n.t("复制示例正文到剪贴板", "Copy the example body to the clipboard"))
+                        Button {
+                            if let example = model.draftExamples.first(where: { $0.id == info.id }) {
+                                beginRenameExample(example)
+                            }
+                        } label: {
+                            Label(L10n.t("重命名…", "Rename…"), systemImage: "pencil")
+                        }
+                        .controlSize(.small)
+                        Button(role: .destructive) {
+                            model.deleteResponseExample(id: info.id)
+                        } label: {
+                            Label(L10n.t("删除", "Delete"), systemImage: "trash")
+                        }
+                        .controlSize(.small)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                Hairline()
+                if let note = info.truncationNote {
+                    exampleNoteRow(icon: "scissors", text: note)
+                    Hairline()
+                }
+                if let note = info.omittedHeaderNote {
+                    exampleNoteRow(icon: "lock", text: note)
+                    Hairline()
+                }
+                if let placeholder = info.bodyPlaceholder {
+                    VStack(spacing: 6) {
+                        Image(systemName: info.bodyText.isEmpty ? "doc" : "text.alignleft")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.tertiary)
+                        Text(placeholder)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(info.bodyText)
+                            .font(.system(size: editorFontSize, design: .monospaced))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                if !info.headers.isEmpty {
+                    Hairline()
+                    DisclosureGroup(L10n.t("响应头（\(info.headers.count)）", "Headers (\(info.headers.count))")) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(info.headers.enumerated()), id: \.offset) { _, header in
+                                Text("\(header.name): \(header.value)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(.caption)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                }
+            }
+        } else {
+            Text(L10n.t("在左侧选择一个示例查看正文", "Select an example on the left to view it"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func exampleNoteRow(icon: String, text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+
+    private func beginRenameExample(_ example: ResponseExample) {
+        renameExampleText = example.name
+        renameExampleTarget = example
+    }
+
+    private func copyExampleBody(_ example: ResponseExample?) {
+        guard let example, !example.bodyText.isEmpty else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(example.bodyText, forType: .string)
+        model.message = L10n.t("已复制示例正文", "Example body copied")
     }
 
     // MARK: - 测试（断言结果 / 脚本错误 / 脚本日志）

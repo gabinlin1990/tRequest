@@ -12,6 +12,9 @@ final class L10nTests: XCTestCase {
         savedStoredValue = UserDefaults.standard.string(forKey: L10n.defaultsKey)
         UserDefaults.standard.removeObject(forKey: L10n.defaultsKey)
         L10n.setLanguageOverride(nil)
+        // 直接改 UserDefaults 绕过了 `L10n.language` setter：手动清缓存，避免用上一条用例 / 别的 AppModel
+        // 在通知回调里重新算好的旧生效语言（全量跑时受前面用例留下的观察者影响）。
+        L10n.invalidateCache()
     }
 
     override func tearDown() {
@@ -207,6 +210,7 @@ final class L10nTests: XCTestCase {
 
     func testAppModelStartsFromStoredLanguage() {
         UserDefaults.standard.set("en", forKey: L10n.defaultsKey)
+        L10n.invalidateCache() // 直接写 UserDefaults：手动失效生效语言缓存
         let model = AppModel()
         XCTAssertEqual(model.appLanguage, .english)
         XCTAssertEqual(model.projectName, "No Project")
@@ -214,6 +218,7 @@ final class L10nTests: XCTestCase {
 
     func testAppModelSetAppLanguagePersistsAndUpdatesState() {
         UserDefaults.standard.set("zh-Hans", forKey: L10n.defaultsKey) // 不依赖宿主语言
+        L10n.invalidateCache() // 直接写 UserDefaults：手动失效生效语言缓存
         let model = AppModel()
         XCTAssertEqual(model.appLanguage, .simplifiedChinese)
         XCTAssertEqual(model.projectName, "未打开项目")
