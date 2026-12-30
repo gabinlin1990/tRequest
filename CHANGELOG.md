@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 文档（0.3 收尾：英文 README、gRPC / 公证评估、手动 UI 验收清单、ROADMAP 整理；`docs/closeout`）
+
+纯文档改动，**不动 `Sources/` / `Tests/`**，没有启动 GUI。
+
+- **英文 README（新 `README.en.md`）**：按中文 `README.md` 逐节重写（不是逐字机翻）——产品一句话、安装与首次打开、功能总览、使用速览、快捷键表、文档入口、请求体类型、cURL 互转、请求历史、环境与变量、脚本与断言（API 表）、凭证仓库、Xcode 运行、命令行（含 `--self-test` 与 `tRequest run` 选项表 / 退出码 / 行为约定）、AppUpdater、开源与许可；术语照 `docs/I18N.md` 的英文术语表。两份 README 顶部互加 `English | 简体中文` 切换行（`README.md` ↔ `README.en.md`）。
+- **中文 `README.md` 顺手校准**：删「英文 README 后续再写」「README 正文暂为中文」；「功能总览（0.1.0）」→「功能总览」；补上 `main` 已有但 README 漏掉 / 过期的内容——OAuth2（授权码 + PKCE）与自定义 HTTP 凭证、401 自动刷新重放一次、网络设置（代理 / p12 客户端证书 / TLS 选项 / 指纹白名单）、多级变量作用域 + 集合 / 分组继承 + secret 变量、CLI（`tRequest run`）条目；「凭证仓库（M2 第一版）」标题去掉版本档，删「OAuth2 PKCE 与自定义 HTTP 凭证提供者留到后续版本」这句过期话，改成现状；快捷键表补 `⇧⌘R 运行集合…`、`⇧⌘G Git 面板…`、`复制为代码`；命令行代码块补 `scripts/lint.sh`、`make-release.sh`、`scripts/bench.sh`；文档入口补 `SECURITY.md` / `NOTARIZATION.md` / `GRPC.md` / `CI.md` / `MANUAL-QA.md` / `README.en.md`。
+- **gRPC 评估（新 `docs/GRPC.md`）**：结论先行——0.3 / 当前**不做**；技术评估（Swift 无系统自带 gRPC 客户端；`grpc-swift` 依赖 SwiftNIO 栈违背零第三方依赖；`URLSession` 不暴露 HTTP/2 trailer 而 `grpc-status` 在 trailer 里；自研 HTTP/2 + protobuf 的成本表 + 粗估）；三条替代路径（A `grpcurl` 外部进程、B gRPC-Web / Connect over HTTP/1.1 复用 HTTP 层、C 破例引入 SwiftNIO + grpc-swift）与安全注意（ALPN h2 / HPACK / 流控 / 压缩炸弹 / metadata / deadline）；建议与触发条件；末尾列明「未实测」（没写代码、没做 HTTP/2 协商验证、没拉依赖、没对真实服务发请求）。
+- **Developer ID 公证评估（新 `docs/NOTARIZATION.md`，`docs/RELEASE.md` 头部与新增 §7 链接）**：现状（Apple Development + Hardened Runtime + App Sandbox、`--timestamp=none`、不公证、appcast Ed25519 + Team `47P7D42GZW`、本机无 Developer ID 证书——均引自 `make-release.sh` / `RELEASE.md`；**付费会员状态仓库无记录，标待确认**）；为什么现在不公证；Gatekeeper 体验三档对比（含 macOS 15 起右键「打开」入口变化）；若要公证的 6 条 `make-release.sh` 改动点（签名身份、`--timestamp`、公证 → staple → 再 zip → sha256 → appcast 的顺序、断言改 `Developer ID Application` + `spctl --assess` + `stapler validate`、CI 凭据只能用 secrets）；成本（公开标价 US$99/年，以 Apple 官网为准）与待用户确认的 3 个问题。不写任何私钥 / 令牌。
+- **手动 UI 验收清单（新 `docs/MANUAL-QA.md`）**：逐条 checkbox + 预期结果，按 A–U 分组（启动与主窗口、侧栏、请求编辑器、请求体类型、发送与响应、脚本 / 断言 / 测试、环境与变量 / 继承 / secret、凭证仓库（含首次 Keychain 授权）、历史窗（含截断提示条）、SSE、WebSocket、GraphQL、Runner（含草稿持久化）、Git 面板（含冲突 / 中止合并）、导入导出 / 代码生成、设置 / 帮助 / 语言切换、窗口与快捷键行为、CLI、发版包沙盒专项），另把需要联网 / 账号的项单独放 §T（真实远端请求、更新器真源、OAuth2 真授权、真实远端 Git、真实 SSE / WebSocket / GraphQL、代理 / mTLS）。每条标「必做 / 可选 / 🌐」；快捷键一节要求对照 Help 表与 README 表。
+- **`docs/ROADMAP.md` 收尾**：0.3 清单 gRPC 行改为「评估完成，不做」+ 结论摘要；公证行改为「评估完成，决定待用户」；新增「英文 README + 文档收尾」行 ✅；§1 加「0.3 文档收尾」行；§2 真机验收行指向 `docs/MANUAL-QA.md`；§6 顶部加 `MANUAL-QA.md` 指引；新增 §3.11「等你定」决策清单（8 条，全部汇总自现有待定项，不新增决定）；§7 重写为当前三步（真机验收 → 确认发 0.1.0 → 0.4 候选）。CI 首次真跑仍归 #75，本文件未替它标。
+- **验证**：worktree `bash scripts/test.sh` **1797/1797** 绿（Core 1392 + App 405；首轮卡在既有 `NetworkTLSTests` 孤儿 xctest，kill 后重跑通过）；`bash scripts/lint.sh` 0 失败 0 告警（纯文档未触碰 Sources / Tests / 脚本 / YAML）。未启动 GUI。
+
 ### 修复 / 收尾（质量审计 P2 / P3 可修项 + 遗留接线；`chore/audit-quality-p2`）
 
 > 对象：`~/alma/scratch/audit-quality-0a8342e/REPORT.md`（2026-12-30 质量审计 32 条）里尚未修的低 / 中风险项 + ROADMAP 遗留；逐条「审计条目 → 当前 main 现状 → 处理」见 `~/alma/scratch/audit-quality-0a8342e/REPORT-ROUND2.md`。审计的 P1 Top 10 + Q17 + 文档 Q23 已在前一轮 `fix/quality-audit` 落地，本轮跳过 Q13（巨型函数拆分）/ Q15（复制图片整读）/ Q18（列表缓存）/ Q21 / Q22 / Q19 等。

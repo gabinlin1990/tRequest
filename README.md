@@ -1,8 +1,10 @@
+[English](README.en.md) | 简体中文
+
 # tRequest
 
 本地优先的 macOS 原生 API 测试客户端。请求、凭证解析、脚本、断言全部在本机完成；项目就是一个 Git 仓库。
 
-界面支持 **简体中文 / English**（设置 → 语言：跟随系统 / 简体中文 / English）；本轮只做这两语，规则与英文术语表见 `docs/I18N.md`，README 正文暂为中文（英文 README 后续再写）。
+界面支持 **简体中文 / English**（设置 → 语言：跟随系统 / 简体中文 / English）；本轮只做这两语，规则与英文术语表见 `docs/I18N.md`；英文版 README 见 [README.en.md](README.en.md)。
 
 ## 安装与首次打开
 
@@ -19,7 +21,7 @@ bash scripts/build-app.sh        # 组装 build/tRequest.app（本地调试用�
 open Package.swift               # 或在 Xcode 里打开 Package.swift → scheme 选 TRequestApp → ⌘R
 ```
 
-## 功能总览（0.1.0）
+## 功能总览
 
 - **本地项目**：一个项目就是一个本地文件夹，集合、环境、凭证引用都是 JSON，随 Git 版本管理；响应缓存和历史只存在项目 `.trequest/`（已默认 gitignore，不进 Git）。
 - **请求工作台**：选方法、填地址，编辑查询参数、请求头、请求体；请求体支持 无 / JSON / 文本 / 表单 / multipart / 二进制，改动自动保存，集合级操作可 ⌘Z 撤销。
@@ -27,10 +29,12 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 - **Cookie 自动管理**：设置里「自动管理 Cookie」（默认开）——响应里的 `Set-Cookie` 存进当前项目的 `.trequest/cookies.json`（不进 Git，会话 cookie 只在内存），之后对同域名请求自动带 `Cookie`（手写的 `Cookie` 头仍优先）；HTTP、SSE、批量运行、历史重放共用同一个项目 jar。响应头 tab 顶部有「Set-Cookie（N 条）」小节看每条 cookie 的属性；设置里可一键清空（带确认）。
 - **WebSocket**：请求模式分段切到 WebSocket（与 HTTP / SSE / GraphQL 互斥，地址填 `ws://` 或 `wss://`，`http` / `https` 自动按 `ws` / `wss` 处理）；握手带上参数 / 请求头 / 认证 / Cookie 与前置脚本结果，连接后响应区变成消息时间线——`↑` 发送 / `↓` 接收、时间、文本预览或二进制摘要（只留前 64 字节预览），点一条看详情 / 复制，底部发送框 Enter 发文本（单条 256 KB 上限，超了内联提示、不断连接）；顶栏有「断开 / 连接」「Ping（延迟）」「清空」与收发 / 丢弃计数。消息不落盘、不进历史，时间线只留最近 500 条 / 文本 2 MB；后置脚本与断言对 WebSocket 不求值；批量运行会跳过 WebSocket 请求。
 - **响应查看**：状态码、耗时、大小、响应头；响应体可在 Pretty / Raw / Text 间切换，支持 ⌘F 查找、复制、另存为，`image/*` 可直接预览图片；大响应流式落盘、按需读取，下载有进度、可随时取消。
-- **环境与变量**：多环境管理、随时切换；`{{变量}}` 在地址、参数、请求头和请求体里自动替换，发送前提示未定义变量。
-- **凭证仓库**：Basic / Bearer / API Key 加密保存在本机（Keychain 主密钥），项目文件只记凭证引用，不含明文；发送时按认证配置自动注入，请求里手写的同名请求头优先。
+- **环境与变量**：多环境管理、随时切换；`{{变量}}` 在地址、参数、请求头和请求体里自动替换，发送前提示未定义变量。多级作用域（请求级 > 上下文 > 集合 > 分组 > 环境）+ 继承（集合 / 分组的默认请求头与默认认证，请求级可覆盖；在集合 / 分组设置窗里编辑）；secret 变量真值只存本机 `.trequest/secrets.json`（不进 Git），界面打码显示。
+- **凭证仓库**：Basic / Bearer / API Key / OAuth2（授权码 + PKCE）/ 自定义 HTTP 凭证加密保存在本机（Keychain 主密钥），项目文件只记凭证引用，不含明文；发送时按认证配置自动注入，请求里手写的同名请求头优先。OAuth2 / 自定义 HTTP 凭证收到 401 时自动刷新令牌并重放一次（只对单发 HTTP，最多一次）。
+- **网络设置**：设置 → 网络里配置代理（跟随系统 / 直连 / 手动 HTTP·HTTPS 或 SOCKS）、客户端证书（p12，密码存钥匙串）、TLS 选项（允许不安全 TLS，仅调试用；或叶子证书 SHA-256 指纹白名单）；代理密码同样存钥匙串，不写项目文件。
 - **脚本与断言**：请求可带前置 / 后置 JavaScript（隔离沙箱，不能访问文件、进程和网络）和声明式断言，结果显示在响应区「测试」页；后置脚本写入的上下文变量可以传给下一个请求。
 - **批量运行（Collection Runner）**：菜单「运行 → 运行集合…」（⇧⌘R）或集合标题右键「运行集合…」打开独立窗口——勾选集合 / 请求子集、选环境与并发（1–32）、可选 CSV / JSON 数据源（≤4 MB，列名即 `{{变量}}`）、首错即停；运行中可停止，结果用带阈值配色的表格 + 统计条（总数 / 通过 / 失败 / 跳过 / 取消、成功率、平均 / p70 / p95、状态码分布）展示，可导出 JUnit XML / JSON 报告。定位是集成测试，不是压测；报告只含摘要（不含响应体）且只在会话内存里，不写项目文件。
+- **命令行（`tRequest run`）**：复用批量运行同一套内核，在终端 / CI 里无界面跑集合（`--collection` / `--request` / `--env` / `--data` / `--concurrency` / `--junit` / `--json` 等），退出码 0 / 1 / 2 / 3；另有 `--self-test` 无界面自检。详见下面「命令行」。
 - **cURL 互转**：粘贴 `curl` 命令一键导入为请求；也能把当前请求按当前环境解析变量后复制成 `curl` 命令。
 - **导入 OpenAPI**：菜单「文件 → 导入 OpenAPI…」（⇧⌘O）读 OpenAPI 3.0 / 3.1（JSON 或 YAML，≤10 MB），按 tag 分组新建集合，先给预览（集合 / 请求数 / warnings）再确认写入，可 ⌘Z 撤销。
 - **导入 Postman**：菜单「文件 → 导入 Postman…」（⇧⌘P）自动识别 Postman Collection v2.1（文件夹 → 分组、集合变量 → 环境、脚本注释保留）或 Postman Environment（secret 值留空不落明文）；同样先预览再导入。
@@ -61,7 +65,10 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 | 导入 OpenAPI… | ⇧⌘O |
 | 导入 Postman… | ⇧⌘P |
 | 导出 OpenAPI… | ⇧⌘E |
+| 运行集合… | ⇧⌘R |
+| Git 面板… | ⇧⌘G |
 | 复制为 cURL | ⇧⌘C |
+| 复制为代码（cURL / Swift / Python / JavaScript） | 编辑区「复制为代码 ▾」/ 编辑菜单 |
 | 显示历史… | ⇧⌘H |
 | 凭证管理… | ⇧⌘K |
 | 复制请求 | ⌘D |
@@ -81,10 +88,16 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 - 需求：`docs/PRD.md`
 - 架构与项目目录模型：`docs/ARCHITECTURE.md`
 - 界面文案本地化（i18n 机制 / 英文术语表 / 新增文案规则）：`docs/I18N.md`
+- 安全基线（会拒绝什么 / 会脱敏什么 / 已知接受）：`docs/SECURITY.md`
 - 路线与待办：`docs/ROADMAP.md`
 - 发版说明（面向用户）：`docs/RELEASE_NOTES.md`
-- 开发须知（给 AI / 协作者）：`AGENTS.md`
 - 发布与更新（签名 / 打包 / appcast）：`docs/RELEASE.md`
+- 公证评估（Developer ID / 待定）：`docs/NOTARIZATION.md`
+- gRPC 评估（结论：暂不做）：`docs/GRPC.md`
+- CI 与静态检查：`docs/CI.md`
+- 手动 UI 验收清单（解锁屏幕后照着点）：`docs/MANUAL-QA.md`
+- 开发须知（给 AI / 协作者）：`AGENTS.md`
+- English README：[README.en.md](README.en.md)
 
 ## 功能细节
 
@@ -152,11 +165,13 @@ assert.responseTime(2000);
 
 声明式断言的「断言」tab 里点「+ 添加断言」：可选 状态码等于 / 状态码在范围内 / 状态码为 2xx / JSONPath 存在 / JSONPath 等于 / 响应头存在 / 响应头等于 / 响应耗时小于阈值(ms) / 响应体包含文本，按行填参数、勾选启用；发送后按顺序执行并与脚本里的 `assert.*` 合并显示（声明式在前、脚本在后）。
 
-## 凭证仓库（M2 第一版）
+## 凭证仓库
 
-凭证真值只存在用户级加密仓库 `~/Library/Application Support/tRequest/vault/credentials.json`：Basic / Bearer / API Key 的 secret 用 AES-256-GCM 单独加密（nonce 每次随机，凭证 ID 作附加认证数据），主密钥 32 字节存系统钥匙串（service `io.github.gabinlin1990.trequest.vault`、account `master-key`）；项目 `credentials/refs.json` 只记 ID、名称、类型、注入位置这些元数据，**绝不含明文**，随 Git 走。
+凭证真值只存在用户级加密仓库 `~/Library/Application Support/tRequest/vault/credentials.json`：Basic / Bearer / API Key（以及 OAuth2 的令牌与配置、自定义 HTTP 凭证）的 secret 用 AES-256-GCM 单独加密（nonce 每次随机，凭证 ID 作附加认证数据），主密钥 32 字节存系统钥匙串（service `io.github.gabinlin1990.trequest.vault`、account `master-key`）；项目 `credentials/refs.json` 只记 ID、名称、类型、注入位置这些元数据，**绝不含明文**，随 Git 走。
 
-菜单「**环境 → 凭证管理…**」（⇧⌘K）打开凭证窗口新建 / 编辑 / 删除凭证（默认遮罩，可切「显示明文」）；请求编辑区「**认证**」tab 用「使用凭证」下拉引用本项目里的凭证（或「新建凭证…」「管理凭证…」）。发送时自动注入：Basic → `Authorization: Basic base64(用户名:密码)`、Bearer → `Authorization: Bearer <token>`、API Key → 自定义请求头（默认 `X-API-Key`）或 query 参数；**请求里手写了同名请求头 / 参数时以手写的为准**（不覆盖，准备结果里记一条提示）。凭证被删或本机没有时，请求照常发（不带认证头），请求区顶部提示「未解析凭证：id」。`{{cred:<id>}}` 也能用：Bearer → token、API Key → key、Basic → `base64(用户名:密码)`。同一凭证按 ID 查，改一处（改名 / 换 token）所有引用它的请求下次发送就生效。OAuth2 PKCE 与自定义 HTTP 凭证提供者留到后续版本。
+菜单「**环境 → 凭证管理…**」（⇧⌘K）打开凭证窗口新建 / 编辑 / 删除凭证（默认遮罩，可切「显示明文」）；请求编辑区「**认证**」tab 用「使用凭证」下拉引用本项目里的凭证（或「新建凭证…」「管理凭证…」）。发送时自动注入：Basic → `Authorization: Basic base64(用户名:密码)`、Bearer → `Authorization: Bearer <token>`、API Key → 自定义请求头（默认 `X-API-Key`）或 query 参数；**请求里手写了同名请求头 / 参数时以手写的为准**（不覆盖，准备结果里记一条提示）。凭证被删或本机没有时，请求照常发（不带认证头），请求区顶部提示「未解析凭证：id」。`{{cred:<id>}}` 也能用：Bearer → token、API Key → key、Basic → `base64(用户名:密码)`。同一凭证按 ID 查，改一处（改名 / 换 token）所有引用它的请求下次发送就生效。
+
+另外两类凭证也在凭证窗口里：**OAuth2**（授权码 + PKCE，授权端点 / Token 端点 / Client ID / 可选 Client Secret / Scopes / Redirect URI，用系统 `ASWebAuthenticationSession` 走授权登录，令牌存在 vault 密文里，到期前 60 秒自动刷新，窗口里可「刷新 / 清除 / 测试获取」）和**自定义 HTTP**（向本机回环地址上的 token 端点发请求，超时 5 秒、响应上限 1 MB，按模板取 token 和过期时间）。单发 HTTP 请求收到 401 时，如果这次用到了 OAuth2 / 自定义 HTTP 凭证，会自动强制刷新令牌并重放一次（最多一次，不重跑前置脚本；批量运行 / SSE / WebSocket 不自动重试）。
 
 ## 在 Xcode 里运行（推荐）
 
@@ -179,7 +194,10 @@ sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 swift build                 # 编译
 swift test                  # 跑单测
 bash scripts/test.sh        # 编译 + 全部单测（提交前必跑）
+bash scripts/lint.sh        # 静态检查（密钥 / 禁用写法 / 脚本语法 / workflow YAML）
 bash scripts/build-app.sh   # 组装 build/tRequest.app（本地 ad-hoc 签名、不开沙盒，开发用）
+bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # 发版打包：build/release/tRequest-<版本>.zip + appcast.json（见 docs/RELEASE.md）
+bash scripts/bench.sh       # 性能基准：内存 / CPU / 响应时间（--headless 只跑无窗口部分）
 bash scripts/release.sh --dry-run   # 一键发版预览（改版本号 / 归档说明 / 打包 / 推送，见 docs/RELEASE.md）
 ```
 

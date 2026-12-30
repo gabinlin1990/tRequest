@@ -1,0 +1,303 @@
+English | [简体中文](README.md)
+
+# tRequest
+
+A local-first, native macOS API client. Requests, credential resolution, scripts, and assertions all run on your Mac — and your project is just a Git repository.
+
+The interface ships in **English / Simplified Chinese** (Settings → Language: Follow System / 简体中文 / English). Only those two languages for now; the rules and English glossary live in `docs/I18N.md`. The Chinese README is [README.md](README.md).
+
+## Installation and first launch
+
+- Requirements: macOS 14 or later (the release build runs on both Apple silicon and Intel).
+- Download `tRequest-<version>.zip` from [GitHub Releases](https://github.com/gabinlin1990/tRequest/releases), unzip it, and drag `tRequest.app` into Applications.
+- Release builds are signed with an **Apple Development certificate** with Hardened Runtime enabled and are **not notarized by Apple**. On first launch, right-click `tRequest.app` in Applications and choose **Open** (or go to System Settings → Privacy & Security and click **Open Anyway**). After that, a normal double-click works.
+- The app makes no network calls other than the requests you send and update checks. No accounts, no telemetry.
+
+You can also run it from source (Xcode 16 or later):
+
+```bash
+swift build                      # compile
+bash scripts/build-app.sh        # assemble build/tRequest.app (local debugging; ad-hoc signed, no sandbox)
+open Package.swift               # or open Package.swift in Xcode → scheme TRequestApp → ⌘R
+```
+
+## Feature overview
+
+- **Local projects**: a project is a plain local folder — collections, environments, and credential references are JSON files tracked by Git. Response cache and history live only in the project's `.trequest/` directory (gitignored by default, never committed).
+- **Request workbench**: pick a method, enter a URL, edit query params, headers, and request body. Bodies can be None / JSON / Text / Form / multipart / Binary; edits save automatically, and collection-level actions can be undone with ⌘Z.
+- **GraphQL**: switch the request mode to GraphQL (mutually exclusive with HTTP / SSE / WebSocket). Query, Variables (JSON validation + formatting), and Operation Name are edited separately; on send they are encoded into a GraphQL-over-HTTP JSON body (Content-Type `application/json` — a hand-written Content-Type header is respected). Above the response body a GraphQL result bar shows `data` in green when things went fine, and lists `errors` one by one (message + line/column / path); the raw JSON is still available as Pretty / Raw / Text.
+- **Automatic cookie management**: turn on "Manage cookies automatically" in Settings (on by default) and `Set-Cookie` headers from responses are stored in the project's `.trequest/cookies.json` (not in Git; session cookies stay in memory). Later requests to the same domain get the `Cookie` header automatically (a hand-written `Cookie` header still wins). HTTP, SSE, collection runs, and history replays all share the same project jar. The response headers tab has a "Set-Cookie (N)" section at the top showing each cookie's attributes; Settings can clear the jar in one go (with confirmation).
+- **WebSocket**: switch the request mode to WebSocket (mutually exclusive with HTTP / SSE / GraphQL; enter a `ws://` or `wss://` URL — `http` / `https` are treated as `ws` / `wss`). The handshake carries params / headers / auth / cookies and pre-request script results; once connected the response area becomes a message timeline — `↑` sent / `↓` received, time, a text preview or a binary summary (only the first 64 bytes), click a row for details or to copy. The send box at the bottom sends text on Enter (256 KB per message; oversize shows an inline error without dropping the connection). The toolbar has Disconnect / Connect, Ping (latency), Clear, and sent / received / dropped counters. Messages are never written to disk or history; the timeline keeps the latest 500 messages / 2 MB of text. Post-request scripts and assertions are not evaluated for WebSocket requests, and collection runs skip them.
+- **Response viewer**: status code, timing, size, response headers; the body can be viewed as Pretty / Raw / Text with ⌘F search, copy, and save-as; `image/*` responses render as images. Large responses stream to disk and are read on demand; downloads show progress and can be cancelled at any time.
+- **Environments and variables**: manage multiple environments and switch any time; `{{variables}}` are substituted in the URL, params, headers, and body, and undefined variables are flagged before you send. Multi-level scopes (request > context > collection > group > environment) plus inheritance (collection / group default headers and default auth, overridable per request; edited in the collection / group settings window). Secret variables keep their real values in the local `.trequest/secrets.json` (never in Git) and are masked in the UI.
+- **Credentials vault**: Basic / Bearer / API Key / OAuth2 (authorization code + PKCE) / Custom HTTP credentials are stored encrypted on this Mac (master key in the Keychain); project files hold only credential references, never secrets. On send, the auth configuration injects the right credential automatically, and a hand-written header of the same name still wins. OAuth2 / Custom HTTP credentials refresh their token and replay once on a 401 (single HTTP requests only, at most once).
+- **Network settings**: configure a proxy (Follow System / Direct / manual HTTP·HTTPS or SOCKS), a client certificate (p12, password in the Keychain), and TLS options (allow insecure TLS for debugging only, or a SHA-256 fingerprint allowlist for leaf certificates). Proxy passwords also live in the Keychain, never in project files.
+- **Scripts and assertions**: a request can carry pre-request / post-request JavaScript (isolated sandbox — no file system, process, or network access) and declarative assertions; results show in the response's Tests tab. Context variables written by a post-request script can be passed to the next request.
+- **Collection Runner**: open a dedicated window via Run → Run Collection… (⇧⌘R) or the context menu on a collection header — pick a subset of collections / requests, an environment, and concurrency (1–32), optionally attach a CSV / JSON data source (≤ 4 MB; column names become `{{variables}}`), and stop on first failure. Runs can be stopped; results appear in a color-coded table plus a stats bar (total / passed / failed / skipped / cancelled, success rate, average / p70 / p95, status code distribution) and can be exported as JUnit XML / JSON. It is meant for integration tests, not load testing; reports contain only summaries (no response bodies) and stay in memory — nothing is written to project files.
+- **Command line (`tRequest run`)**: reuses the same engine as the Collection Runner to run collections headlessly in a terminal or CI (`--collection` / `--request` / `--env` / `--data` / `--concurrency` / `--junit` / `--json`, and more), with exit codes 0 / 1 / 2 / 3; there is also a headless `--self-test`. See "Command line" below.
+- **cURL interop**: paste a `curl` command and import it as a request in one step; or copy the current request as a `curl` command with variables resolved against the current environment.
+- **Import OpenAPI**: File → Import OpenAPI… (⇧⌘O) reads OpenAPI 3.0 / 3.1 (JSON or YAML, ≤ 10 MB), creates collections grouped by tag, shows a preview first (collections / request count / warnings), then writes on confirmation — undoable with ⌘Z.
+- **Import Postman**: File → Import Postman… (⇧⌘P) auto-detects Postman Collection v2.1 (folders → groups, collection variables → environment, script comments preserved) or Postman Environment (secret values left blank, never written as plain text); same preview-then-import flow.
+- **Copy as code**: from the editor's "Copy as Code ▾" menu, the sidebar context menu, or the Edit menu, copy the current request as cURL / Swift / Python / JavaScript with variables resolved against the current environment.
+- **Request history**: every send is recorded automatically (last 200 entries); the History window supports search, resend, load into editor, delete, and clear. Sensitive values are masked automatically.
+- **Git panel**: a project is a Git repository — open a dedicated window via File → Git… (⇧⌘G) or the Git bar at the bottom of the sidebar: current branch and ↑/↓ counts, changed files (conflicted / staged / modified / untracked), per-file diff (green additions, red deletions), stage / unstage / commit / fetch / pull (fast-forward only by default, switch to merge-pull after diverging) / push (adds `-u` when there is no upstream) / switch and create branches, recent commits. **Conflicts are listed, never auto-merged**: conflict markers are kept, you can resolve them by hand or Abort Merge; credential / identity / remote problems come with guidance.
+- **Native macOS experience**: sidebar search / collapse / drag to reorder, dedicated History, Credentials, and Environment windows, Settings (request timeout, body font size, response line numbers, update switch), in-app update checks, and a headless `--self-test`.
+
+Not done / not planned: RPA, load testing, cloud sync, online collaboration, cross-platform support, auto-merging Git conflicts. See [docs/ROADMAP.md](docs/ROADMAP.md) for current status and what's next, and [docs/PRD.md](docs/PRD.md) for product positioning and boundaries.
+
+## Quick tour
+
+1. **Create or open a project**: File → New Project… (⇧⌘N) / Open Project… (⌘O). The project folder can be a brand-new empty folder or live inside an existing Git repository.
+2. **Send your first request**: after creating a project with ⇧⌘N, press ⌘N for a new request, enter the URL, pick a method, fill in Params / Headers / Body / Auth / Scripts / Assertions as needed, and press ⌘↩ to send or ⌘. to cancel.
+3. **Set up environments and credentials**: Environment → Manage Environments… to create an environment and switch to it; write `{{variableName}}` in the URL, params, headers, or body. Credentials live under Environment → Credentials… (⇧⌘K) — create one, then select it on the request's Auth tab; `{{cred:credential-id}}` also works.
+4. **Bring in existing APIs**: File → Import cURL… (⇧⌘I) to paste a `curl` command; File → Import OpenAPI… (⇧⌘O) / Import Postman… (⇧⌘P) to pick a JSON / YAML file, preview, and write it into the project; File → Export OpenAPI… (⇧⌘E) exports the project or a single collection as OpenAPI JSON. Going the other way, Edit → Copy as cURL (⇧⌘C) or Copy as Code exports the current request (cURL / Swift / Python / JavaScript).
+5. **Look back at past requests**: View → Show History… (⇧⌘H) to search, resend, or load an entry into the editor.
+6. **Add scripts and assertions**: write pre-request / post-request JavaScript on the Scripts tab, add declarative rules on the Assertions tab, and check per-item results on the response's Tests tab after sending.
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| New project | ⇧⌘N |
+| Open project | ⌘O |
+| New request | ⌘N |
+| Import cURL… | ⇧⌘I |
+| Import OpenAPI… | ⇧⌘O |
+| Import Postman… | ⇧⌘P |
+| Export OpenAPI… | ⇧⌘E |
+| Run Collection… | ⇧⌘R |
+| Git panel… | ⇧⌘G |
+| Copy as cURL | ⇧⌘C |
+| Copy as Code (cURL / Swift / Python / JavaScript) | Editor "Copy as Code ▾" button / Edit menu |
+| Show History… | ⇧⌘H |
+| Credentials… | ⇧⌘K |
+| Duplicate request | ⌘D |
+| Delete request | ⌘⌫ |
+| Save request | ⌘S |
+| Send request | ⌘↩ |
+| Cancel request | ⌘. |
+| Undo / Redo | ⌘Z / ⇧⌘Z |
+| Format JSON body | ⇧⌘F |
+| Find in editor | ⌘F |
+| Settings | ⌘, |
+| Search requests | Search field at the top of the sidebar |
+| Shortcut help | Help → Keyboard Shortcuts… |
+
+## Documentation
+
+- Requirements: `docs/PRD.md`
+- Architecture and project folder model: `docs/ARCHITECTURE.md`
+- UI localization (i18n mechanism / English glossary / rules for new strings): `docs/I18N.md`
+- Security baseline (what gets rejected / redacted / accepted): `docs/SECURITY.md`
+- Roadmap and to-dos: `docs/ROADMAP.md`
+- Release notes (user-facing): `docs/RELEASE_NOTES.md`
+- Release and updates (signing / packaging / appcast): `docs/RELEASE.md`
+- Notarization assessment (Developer ID / decision pending): `docs/NOTARIZATION.md`
+- gRPC assessment (conclusion: not now): `docs/GRPC.md`
+- CI and static checks: `docs/CI.md`
+- Manual UI acceptance checklist: `docs/MANUAL-QA.md`
+- Development notes (for AI / contributors): `AGENTS.md`
+- Chinese README: [README.md](README.md)
+
+## In more detail
+
+### JSON editor and response viewer
+
+When the body type is JSON you get a monospaced editor with line numbers: syntax highlighting, ⌘⇧F to format / one-click minify, and inline validation (`✓ Valid JSON` / `⚠ Line n: error message`; if the text contains `{{variables}}` it only says "contains variable placeholders, validation skipped"). Both request and response bodies use native selection, the ⌘F find bar, and ⌘Z undo. The toolbar above the response body switches between **Pretty / Raw / Text**: **nothing is parsed by default** — a JSON response lands on **Raw** (monospaced, scrollable, no parsing, no highlighting); clicking **Pretty** parses just the visible chunk on demand (2-space indent, key order and number text preserved, highlighting, line numbers). Copy copies the currently displayed text; Save As… copies the on-disk response file as-is. If the body exceeds 200,000 characters only the first part is shown with a notice — use Save As for the whole thing.
+
+Response bodies **stream to disk and are read on demand**: while downloading, chunks are written into the project's `.trequest/cache/` (or the system temp directory if no project is open), and the UI only holds "file + size". Classification looks at response headers plus the first 4 KB; text reads only the needed prefix (at most `character limit × 4` bytes), history previews read the first 4 KB, and image previews downsample straight from the file with ImageIO. Old cache files are deleted when the response changes or closes (plus a 24-hour expiry sweep). During a request the response area shows a "Downloading x / y" progress indicator, and cancelling or timing out deletes the half-written temp file immediately.
+
+## Request body types
+
+The segmented control at the top of the Body tab offers **None / JSON / Text / Form / multipart / Binary**; whatever you've entered for each type is kept when you switch away and back (an empty type sends as "no body"). Form reuses the key-value row editor from params / headers (enabled, name, value; Content-Type `application/x-www-form-urlencoded` is set automatically). multipart edits text fields or file parts row by row (field name, value or file path with "Choose File…", optional Content-Type; paths may contain `{{variables}}`; incomplete rows get inline hints; files are read from disk only when sending and never copied into the project JSON). Binary picks a local file and stores it as base64 in the request JSON (20 MB limit, shows file name + size, restores the original bytes on send). Text lets you change Content-Type (default `text/plain`); JSON fixes `application/json`.
+
+## Importing cURL and copying as cURL
+
+**File → Import cURL…** (⇧⌘I) opens an import window: paste a `curl …` command, and it is parsed into a request appended to the collection of the currently selected request (first collection if nothing is selected, a new "Default Collection" if there are none), then selected automatically. Multi-line continuations, single / double quotes, `'\''` and `$'…'` escapes are supported, along with `-X`, `-H`, `-d/--data/--data-raw/--data-binary/--data-urlencode`, `-F` (text and `@file`), `-G`, `--json`, `-u`, `-A`, `-e`, `-I`, and more. Unsupported options (`-o`, `--proxy`, `--cookie`, `--cert`, …) are not errors — they are listed as notes in the window. `-u user:pass` becomes an `Authorization: Basic` header plus a reminder: plaintext (base64) will be stored in the project file, so consider turning it into a `{{variable}}` reference. Going the other way, the editor's top-right button, the sidebar context menu, and Edit → Copy as cURL (⇧⌘C) produce a shell-ready `curl` command with variables resolved against the **current environment** (single-quote escaping, line continuations with ` \`; a warning if an Authorization header is included; placeholder text with a note for binary bodies).
+
+## Request history
+
+Every send (success, HTTP 4xx/5xx, network failure, preparation failure) writes an entry to the project's `.trequest/history/history.json` (cancels are not recorded; `.trequest/` is gitignored). Each entry stores only the **request snapshot at send time** (URL / params / headers / body / auth reference) plus a result summary (status code, timing, size, environment, error message) and at most 4,096 characters of **response text preview** — never the full response body, so the history file doesn't grow with response size. The latest 200 entries are kept; the oldest are dropped.
+
+**View → Show History…** (⇧⌘H) opens a dedicated History window: the left side lists method / URL / status code / timing / time, newest first, with a search field (⌘F) filtering by method, URL, status code, or environment; the right side shows the request snapshot and response summary. Context menu or buttons let you **Resend** (replays the snapshot against the **current environment** without touching the current draft; the result is recorded as a new history entry and shown in the main window), **Load into Editor** (adds the snapshot as a new request in the current collection, numbering duplicate names automatically; undoable with ⌘Z), **Delete Entry**, and **Clear History…** (with confirmation).
+
+## Environments and variables
+
+`{{variableName}}` in a request is replaced by the enabled variables of the current environment (URL / params / headers / body). Environments are edited in **Environment → Manage Environments…** and stored in the project's `environments/<id>.json` (tracked by Git); which environment is current is recorded per project in `.trequest/state.json` (not in Git). Undefined variables are flagged with a small hint above the request area and left as-is when sending; `{{cred:id}}` is resolved by the credentials vault (see below).
+
+## Scripts and assertions (M3)
+
+The request editor has two more tabs: **Scripts** and **Assertions**. Scripts are JavaScript (one pre-request and one post-request script); assertions are declarative rules. Both are stored with the request in `collections/<id>.json` (tracked by Git) and auto-save 0.6 seconds after an edit, like the body. On send the flow is: **pre-request script → resolve `{{variables}}` → send → declarative assertions → post-request script**, with results shown on the response's **Tests** tab (assertion ✓/✗, actual / expected, script errors, script logs); the status line also shows "Assertions 2/3 passed" or "Script error".
+
+**Script API** (each run creates a fresh isolated sandbox with no file / network / process access; default timeout 2 seconds per script):
+
+| Object | Available API | Where |
+|---|---|---|
+| `request` | read/write `method` / `url` / `headers` / `query` / `body` / `bodyEditable`; `getHeader` / `setHeader` / `removeHeader` / `hasHeader`, `getQuery` / `setQuery` / `removeQuery` / `hasQuery` | Pre-request script |
+| `response` | `status` / `headers` / `getHeader(name)` / `body` (first 64 KB prefix only) / `bodyTruncated` / `bodyByteCount` / `durationMs` | Post-request script |
+| `env` | `get` / `set` / `unset` / `has` / `all` / `keys` (environment variables; `set` applies to this request only and is not written back to the environment file) | Both |
+| `context` | `get` / `set` / `unset` / `has` / `all` / `keys` (runtime context variables; values `set` here are kept for the next request) | Both |
+| `assert` | `status(code?)` / `isOk()` / `jsonPath(path, expected?)` / `responseTime(maxMs)` / `header(name, expected?)` / `bodyContains(text)` / `fail(msg)` | Post-request script |
+| `console` | `log` / `info` / `warn` / `error` (goes to the Tests tab's script log) | Both |
+| `credential` | `credential(id)` returns the value of a credential from the local vault by ID (same value as `{{cred:id}}`) | Both |
+
+- **Variable precedence**: `{{variables}}` resolve **runtime context > environment variables**; `{{cred:<id>}}` still goes only through the credentials vault.
+- **Pre-request script errors** (syntax / runtime / timeout) **abort the send**, and the result plus the Tests tab show the script error and the log / context up to the failure. **Post-request script errors** don't affect the response already received; assertion results are kept.
+- **Context variables (chaining)**: values written by a post-request script via `context.set("token", ...)` are stored in the project's `.trequest/state.json` (not in Git; restored across launches), and the next request can use `{{token}}` or `context.get("token")` in its pre-request script. Environment → Clear Variable Context or the "Clear context variables" button at the bottom of the Scripts tab clears them in one step.
+
+Examples:
+
+```js
+// Pre-request script: add a header dynamically per environment (values from env.set are usable as {{...}} in this request too)
+env.set("traceId", "req-" + Math.random().toString(36).slice(2));
+request.setHeader("X-Trace-Id", "{{traceId}}");
+request.setHeader("Authorization", "Bearer " + context.get("token"));
+```
+
+```js
+// Post-request script: extract a token into context for the next request and assert along the way
+var data = JSON.parse(response.body);
+context.set("token", data.token);
+assert.status(200);
+assert.jsonPath("$.data.user.id");
+assert.responseTime(2000);
+```
+
+On the Assertions tab, click "+ Add Assertion" to add declarative rules: status code equals / status code in range / status code is 2xx / JSONPath exists / JSONPath equals / header exists / header equals / response time under threshold (ms) / body contains text — fill in parameters per row and tick to enable. After sending they run in order and merge with `assert.*` from scripts (declarative first, scripts after).
+
+## Credentials vault
+
+Real credential values live only in a user-level encrypted vault at `~/Library/Application Support/tRequest/vault/credentials.json`: secrets for Basic / Bearer / API Key (plus OAuth2 tokens and configuration, and Custom HTTP credentials) are encrypted individually with AES-256-GCM (fresh random nonce, credential ID as additional authenticated data). The 32-byte master key lives in the system Keychain (service `io.github.gabinlin1990.trequest.vault`, account `master-key`). The project's `credentials/refs.json` holds only metadata — ID, name, type, injection location — and **never plaintext**; it travels with Git.
+
+**Environment → Credentials…** (⇧⌘K) opens the Credentials window to create / edit / delete credentials (masked by default, with a "Show plaintext" toggle); the request editor's **Auth** tab references credentials from this project via the "Use credential" menu (or "New Credential…" / "Manage Credentials…"). On send they are injected automatically: Basic → `Authorization: Basic base64(user:password)`, Bearer → `Authorization: Bearer <token>`, API Key → a custom header (default `X-API-Key`) or a query parameter. **A hand-written header / param of the same name wins** (it is not overwritten; a note is recorded in the preparation result). If a credential was deleted or doesn't exist on this Mac, the request is sent as usual (without the auth header) and the request area shows "Unresolved credentials: id". `{{cred:<id>}}` works too: Bearer → token, API Key → key, Basic → `base64(user:password)`. Lookup is by credential ID, so changing a credential in one place (renaming, rotating the token) applies to every request that references it on the next send.
+
+Two more credential types live in the same window: **OAuth2** (authorization code + PKCE — authorization endpoint / token endpoint / Client ID / optional Client Secret / Scopes / Redirect URI; authorization runs through the system `ASWebAuthenticationSession`, tokens are stored encrypted in the vault, refresh automatically 60 seconds before expiry, and the window offers Refresh / Clear / Test Fetch) and **Custom HTTP** (calls a token endpoint on a loopback address, 5-second timeout, 1 MB response limit, extracts the token and expiry via a template). On a 401 to a single HTTP request, if the request used an OAuth2 / Custom HTTP credential, the app forces a refresh and replays once (at most once, without re-running the pre-request script; collection runs / SSE / WebSocket do not retry).
+
+## Running in Xcode (recommended)
+
+Xcode 16 or later. There is no `.xcodeproj` in the repo — Xcode reads the root `Package.swift` directly.
+
+1. **Open the project**: double-click `Package.swift` at the repo root in Finder, or run `open -a Xcode .` from the repo directory in a terminal.
+2. **Run the app**: pick the `TRequestApp` scheme in the Xcode toolbar and press **⌘R**. Once it builds, the main window appears — a normal tRequest window (menu bar says tRequest, bundle id `io.github.gabinlin1990.trequest`).
+3. **Run the tests**: pick the `tRequest-Package` scheme and press **⌘U**.
+4. **(Optional) Package a double-clickable `tRequest.app`**: run `bash scripts/build-app.sh` in a terminal; the result lands in `build/tRequest.app`. Only needed if you want to copy it to `/Applications` or hand it to someone — for day-to-day development step 2 is enough.
+
+If `swift test` in a terminal complains about missing XCTest, or `xed` / `xcodebuild` says "requires Xcode", the system default is still CommandLineTools — run this once:
+
+```bash
+sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+```
+
+## Command line
+
+```bash
+swift build                 # compile
+swift test                  # run unit tests
+bash scripts/test.sh        # compile + all tests (must pass before committing)
+bash scripts/lint.sh        # static checks (secrets / banned patterns / script syntax / workflow YAML)
+bash scripts/build-app.sh   # assemble build/tRequest.app (local ad-hoc signed, no sandbox, for development)
+bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # release build: build/release/tRequest-<version>.zip + appcast.json (see docs/RELEASE.md)
+bash scripts/bench.sh       # performance benchmark: memory / CPU / response time (--headless skips GUI scenarios)
+bash scripts/release.sh --dry-run   # one-shot release preview (bumps version / archives notes / builds / pushes; see docs/RELEASE.md)
+```
+
+### Headless self-test (`--self-test`)
+
+```bash
+.build/debug/TRequestApp --self-test                  # uses a temp directory, cleans up afterwards
+.build/debug/TRequestApp --self-test /path/to/dir     # use a specific working directory (artifacts kept)
+build/tRequest.app/Contents/MacOS/tRequest --self-test
+```
+
+No windows, no app activation, no network (it only connects to an in-process local HTTP server on 127.0.0.1): creates a project → checks `project.json` / `.gitignore` / folder layout → stores a collection and request → runs GET 200 / GET 404 / POST with a body, printing `PASS/FAIL` per line and `self-test: N/N passed`. Exits 0 when everything passes, 1 otherwise.
+
+`scripts/test.sh` points `DEVELOPER_DIR` at `/Applications/Xcode.app/Contents/Developer` by itself, so the `xcode-select` switch above isn't needed for it; plain `swift build` only needs CommandLineTools.
+
+### Running collections from the CLI (`tRequest run`)
+
+A headless collection runner for CI / scripts: it reuses the same core as the Collection Runner window (`Runner.execute`, the assertion / script sandbox, `RunnerDataSource`, JUnit / JSON reports), opens no window and creates no `NSApplication`, and makes no network requests other than the target requests (and credential endpoints).
+
+```bash
+# Dev build binary (after packaging it lives at build/tRequest.app/Contents/MacOS/tRequest; symlink it as trequest if you like)
+.build/debug/TRequestApp run /path/to/project
+.build/debug/TRequestApp run /path/to/project --env staging --concurrency 8
+.build/debug/TRequestApp run /path/to/project --collection smoke --request login,checkout
+.build/debug/TRequestApp run /path/to/project --data rows.csv --junit out/junit.xml --json out/report.json
+.build/debug/TRequestApp run /path/to/project --timeout 5 --stop-on-first-failure --quiet
+.build/debug/TRequestApp --version
+.build/debug/TRequestApp run --help
+```
+
+| Option | Description |
+|---|---|
+| `--collection <name-or-id>` | Run only this collection (default: all collections, in sidebar tree order) |
+| `--request <name-or-id>` | Run only this request; repeatable or comma-separated (default: no filter) |
+| `--env <name-or-id>` | Environment to run with (default: the environment last selected in `.trequest/state.json`, or none) |
+| `--no-env` | Force no environment (mutually exclusive with `--env`) |
+| `--data <csv/json path>` | Data-driven runs: CSV (header row) or a JSON array of objects; all requests run once per row (limits: 4 MB / 2000 rows / 64 columns) |
+| `--concurrency <N>` | Concurrency, 1–32, default 4 |
+| `--stop-on-first-failure` | Stop starting new items after a failure (unstarted items count as skipped) |
+| `--timeout <seconds>` | Per-request timeout, default 60 |
+| `--junit <out.xml>` | Write a JUnit XML report (parent directories created automatically) |
+| `--json <out.json>` | Write a JSON report (`RunnerReport`, readable back with `RunnerJSONExporter.importReport`) |
+| `--quiet` | Print only the final summary, no per-item lines |
+| `--verbose` | Per-item lines plus assertion details / error details |
+| `--no-color` | Disable ANSI colors (off automatically when output is not a terminal) |
+| `--help` / `-h` | Show help (`tRequest --version` prints the version) |
+
+Options accept both `--flag value` and `--flag=value`; everything after `--` is treated as positional. Results and summaries go to stdout, errors to stderr (CLI output is currently Chinese-only — Core strings are not localized yet, see `docs/I18N.md` §5; the sample below is verbatim):
+
+```
+✓ 登录 (42 ms) [200]
+✗ 下单 (18 ms) [500] — 状态码 500 不在成功范围 200–399
+汇总
+  总数 2 · 通过 1 · 失败 1 · 跳过 0 · 取消 0
+  成功率 50.0%（通过 1 / 执行 2）
+  耗时 平均 30 ms · p70 42 ms · p95 42 ms
+  状态码分布 200×1 · 500×1
+  错误分类 status×1
+  最慢 2 项
+    #1  登录    42 ms  [200]  ✓
+    #2  下单    18 ms  [500]  ✗
+```
+
+| Exit code | Meaning |
+|---|---|
+| `0` | All passed (no failed / cancelled items; a run with only skipped items counts as passed) |
+| `1` | Run completed, but some items failed or were cancelled (including Ctrl-C / SIGTERM) |
+| `2` | Usage / environment error: bad arguments, not a tRequest project, collection / request / environment not found, data source unreadable |
+| `3` | Internal error: project failed to open (e.g. corrupt `project.json`), report failed to write |
+
+Behavior guarantees:
+
+- **Stateless**: by default the CLI **has no Cookie Jar** — it neither reads nor writes the project's `.trequest/cookies.json` (to reuse a login session, set a `Cookie` header or use a credential). Apart from the files named by `--junit` / `--json`, nothing is written (response temp files go to the temp directory and are deleted at the end).
+- **Environment and context**: without `--env`, it uses the environment last selected in `.trequest/state.json`; the initial context variables come from the runtime context stored in the same state file (same as the GUI restores).
+- **Inheritance**: collection / group variables, default headers, and default auth apply per the inheritance rules (same as the Collection Runner window).
+- **Credentials**: read from the user-level vault (the same one the GUI uses, `~/Library/Application Support/tRequest/vault/`, master key still in the Keychain); OAuth2 / Custom HTTP credentials refresh their token before the run.
+- **Entry interception**: the process only takes the CLI path when the first argument is `run` / `--version` / `--help` / `-h` / `help` / `version`; no arguments (Finder / Xcode ⌘R), Finder's `-psn_…`, and `--self-test` behave as before (GUI / headless self-test).
+- **Sandbox**: the local dev build (`scripts/build-app.sh`, ad-hoc, no sandbox) and `.build/debug/TRequestApp` can run the CLI directly; the official release package is an App Sandbox build, where CLI file access to user directories is restricted by the sandbox (ship the CLI with the unsandboxed / dev build).
+
+## Updater (AppUpdater)
+
+In-app updates use the self-maintained [AppUpdater](https://github.com/gabinlin1990/AppUpdater) package (separate repo; `AppUpdaterCore` pure logic + `AppUpdaterUI` AppKit panels, Apache-2.0) instead of Sparkle.
+
+- **How it's pulled in**: `Package.swift` uses a versioned URL dependency `.package(url: "https://github.com/gabinlin1990/AppUpdater.git", from: "0.1.0")`, pinned to an exact commit by the committed root `Package.resolved` (currently `0.1.0` / `a6d0a66`). After cloning this repo, plain `swift build` / `swift test` works — no local AppUpdater checkout needed.
+- **Editing AppUpdater alongside tRequest**: don't change `Package.swift`; at the repo root run `swift package edit AppUpdater --path ../AppUpdater` to switch to local path edit mode, then `swift package unedit AppUpdater` to switch back — or temporarily point the dependency at `.package(path: "../AppUpdater")` (revert before committing).
+- **Configuration**: `Sources/TRequestApp/UpdateSupport.swift`. Its values must match the release scripts: signing domain tag `tRequest-appcast-v1` (`APPCAST_SIGNING_TAG` in `scripts/make-release.sh`), the Ed25519 public key (`scripts/appcast-public-key.txt`), the GitHub source `gabinlin1990/tRequest` (`REPO` in `scripts/release.conf`; Gitee is left empty for now) and Team `47P7D42GZW`. `Tests/TRequestAppTests/UpdaterConfigTests.swift` checks these against the script files.
+- **Entry points**:
+  - Menu tRequest → Check for Updates… (below "About tRequest" in the app menu): calls `AppUpdaterSupport.shared.checkForUpdates()`. The checking HUD, the new-version / release-notes panel, the download progress panel, and install-and-relaunch all come from AppUpdaterUI — tRequest draws no update windows of its own.
+  - 1.5 seconds after launch it calls `autoCheckIfDue()`: at most one automatic check per 24 hours; silent if up to date or on failure.
+  - Settings (⌘,) → Updates: the "Check for updates automatically" switch (on by default; when off, no automatic checks, manual checks still work), the current version, and a Check Now button. Preferences are stored in `UserDefaults` under `tRequest.update.preferences.v1`, last check time under `tRequest.update.lastCheckedAt` (both managed by AppUpdater's `UpdatePreferencesStore` / config prefix `tRequest.update`).
+- **Dependency debugging (DEBUG builds only)**: `-TREQUESTAppcastURL http://127.0.0.1:.../appcast.json` points at a local fake feed (loopback addresses only); local ad-hoc builds (`build-app.sh`) may install an equally ad-hoc new build in DEBUG. Release builds stay fail-closed.
+- `Config/Info.plist` needs no `SUFeedURL` (all update parameters live in code). Signing / appcast / uploading are covered in `docs/RELEASE.md`.
+
+## Open source and license
+
+tRequest is open source under the [Apache License 2.0](LICENSE); all core features are free and open source. The commercial boundary for later paid features (parallel batch testing, data-driven Runner, report export, credential audit, etc.) is described in section 4 of `docs/PRD.md`.
+
+### Acknowledgements
+
+- In-app updates use the separate open-source project [AppUpdater](https://github.com/gabinlin1990/AppUpdater) (Apache-2.0); apart from that there are no third-party runtime libraries — networking, scripting, cryptography, and Git all go through system frameworks and `/usr/bin/git`.
+- The app icon is drawn offscreen with CoreGraphics by `scripts/make-icon.swift` in this repo (`swift scripts/make-icon.swift` regenerates `Config/AppIcon.icns`).
+
+[Apache License 2.0](LICENSE) © 2026 gabinlin1990

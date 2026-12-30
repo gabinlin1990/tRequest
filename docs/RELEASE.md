@@ -1,7 +1,7 @@
 # 发布与更新
 
 > 返回 [README](../README.md) · 需求见 [PRD](PRD.md) · 架构见 [ARCHITECTURE](ARCHITECTURE.md)
-> 发版说明（面向用户）见 [RELEASE_NOTES.md](RELEASE_NOTES.md)；技术明细见 [CHANGELOG.md](../CHANGELOG.md)。
+> 发版说明（面向用户）见 [RELEASE_NOTES.md](RELEASE_NOTES.md)；技术明细见 [CHANGELOG.md](../CHANGELOG.md)；Developer ID 公证评估（结论：暂不公证，待用户定）见 [NOTARIZATION.md](NOTARIZATION.md)。
 
 发布管线照 tShot 抄：**Apple Development 证书签名 + Hardened Runtime + 去掉 `get-task-allow` + App Sandbox，不公证**；
 应用内更新用**自研 appcast**（`appcast.json` + Ed25519 验签 + zip 的 SHA-256），**不引入 Sparkle**（零第三方运行时依赖仍成立）。
@@ -157,3 +157,7 @@ gh release create v0.1.0 build/release/tRequest-0.1.0.zip build/release/appcast.
 - [ ] 发版后下载 GitHub Release 的 `appcast.json` / zip 核对 sha256 与验签（应用内更新实测要等第一个 Release 存在后做）
 - [ ] 决定要不要 Gitee 镜像：要的话由用户建仓后填 `GITEE_REPO`（当前 `scripts/release.conf` 留空）、放 `~/.config/trequest/gitee-token`、确认 SSH 可推；不填则只发 GitHub
 - [ ] 确认首个版本号：`Config/Info.plist` 现在是 `0.1.0`（build 1）
+
+## 7) Developer ID 公证（评估，待用户定）
+
+现在**不公证**（见开头与 §5）。要不要做、`scripts/make-release.sh` 要改哪几处、成本与 Gatekeeper 体验对比写在 [NOTARIZATION.md](NOTARIZATION.md)——结论是维持现状，升级到 Developer ID + 公证由用户确认后再做。
