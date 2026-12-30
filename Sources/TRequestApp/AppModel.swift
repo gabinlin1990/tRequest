@@ -176,6 +176,23 @@ final class AppModel: ObservableObject {
     /// 发请求用的 `URLSession` 配置（单测注入 URLProtocol stub 用；默认 ephemeral）。
     var urlSessionConfiguration: URLSessionConfiguration = .ephemeral
 
+    // MARK: - 凭证（用户级加密仓库 + 项目 credentials/refs.json）
+
+    /// 本项目 `credentials/refs.json` 里的凭证引用（只有元数据；绝无明文）。
+    @Published private(set) var credentialRefs: [CredentialRef] = []
+    /// 本机凭证仓库里的凭证元数据（名字 / 类型 / 上次更新；无明文）。
+    @Published private(set) var credentialSummaries: [CredentialSummary] = []
+    /// 读取凭证仓库时的告警（坏文件 / 跳过条目等）。
+    @Published private(set) var credentialWarnings: [String] = []
+    /// 「新建凭证」请求令牌：每次 +1，已打开的凭证管理窗口据此切到新建草稿。
+    @Published var newCredentialRequestToken: Int = 0
+
+    /// 凭证仓库目录（默认 `~/Library/Application Support/tRequest/vault`）。
+    /// 单测在读写凭证之前用 `configureCredentialVault` 换成临时目录 + 内存主密钥（绝不碰真实 Keychain）。
+    private var credentialVaultDirectory: URL = CredentialVault.defaultDirectoryURL
+    /// 主密钥来源（默认系统钥匙串；真实 Keychain 只编译验证，单测一律注入 `InMemoryMasterKeyProvider`）。
+    private var credentialMasterKeyProvider: MasterKeyProviding = KeychainMasterKeyProvider()
+
     /// 历史最多保留条数（给界面文案用）。
     var historyLimit: Int { historyStore?.limit ?? RequestHistoryStore.defaultLimit }
 
@@ -303,6 +320,10 @@ final class AppModel: ObservableObject {
         // 请求历史（`.trequest/history/`，不进 Git）：换项目重新载入；坏文件回退空列表。
         historyStore = RequestHistoryStore(projectRootURL: incoming.rootURL)
         historyEntries = historyStore?.load() ?? []
+        // 凭证引用（`credentials/refs.json`，只有元数据）+ 本机凭证仓库元数据（不解密、不碰主密钥）。
+        credentialRefs = working.loadCredentialRefs()
+        warnings = working.warnings
+        refreshCredentialState()
         // 恢复上次选中的环境（`.trequest/state.json`，不进 Git）。存着的环境已不在 / 没有记录 → 无环境。
         let storedSelection = working.loadLocalState().selectedEnvironmentID
         isApplyingProjectState = true
@@ -434,7 +455,11 @@ final class AppModel: ObservableObject {
         let startedAt = Date()
         let preparation: RequestPreparation
         do {
-            preparation = try RequestPreparer.prepare(request, environment: environment)
+            preparation = try RequestPreparer.prepare(
+                request,
+                environment: environment,
+                credentials: credentialLookup
+            )
         } catch {
             let errorText = "请求失败：\(describe(error))"
             responseError = errorText
@@ -1192,21 +1217,23 @@ final class AppModel: ObservableObject {
     /// 没有文本可撤销（或焦点不在文本上）才撤销集合操作。
     func performUndo() {
         if performTextUndo(redoing: false) { return }
-        // 环境编辑窗口在前台时，没有文本可撤销就什么都不做，别误撤主窗口的集合操作。
-        if isEnvironmentManagerKeyWindow { return }
+        // 环境编辑 / 凭证管理窗口在前台时，没有文本可撤销就什么都不做，别误撤主窗口的集合操作。
+        if isAuxiliaryEditorKeyWindow { return }
         undo()
     }
 
     /// 菜单「重做」：同上，文本框优先。
     func performRedo() {
         if performTextUndo(redoing: true) { return }
-        if isEnvironmentManagerKeyWindow { return }
+        if isAuxiliaryEditorKeyWindow { return }
         redo()
     }
 
-    /// 当前 key window 是不是环境编辑窗口。
-    private var isEnvironmentManagerKeyWindow: Bool {
-        NSApp.keyWindow?.identifier?.rawValue == EnvironmentManagerWindow.windowIdentifier
+    /// 当前 key window 是不是辅助编辑窗口（环境 / 凭证管理）。
+    private var isAuxiliaryEditorKeyWindow: Bool {
+        guard let identifier = NSApp.keyWindow?.identifier?.rawValue else { return false }
+        return identifier == EnvironmentManagerWindow.windowIdentifier
+            || identifier == CredentialManagerWindow.windowIdentifier
     }
 
     private func performTextUndo(redoing: Bool) -> Bool {
@@ -1341,8 +1368,129 @@ final class AppModel: ObservableObject {
 
     /// 当前草稿 + 当前环境下没解析出来的占位符（实时；nil 表示全都能解析）。
     /// 只扫占位符字符串，不编码请求体、不读文件，放在请求区给一条不打扰的提示。
+    /// 带凭证仓库：`{{cred:id}}` 与 `draftAuth` 引用的凭证在不在也会提示（凭证缺失 →「未解析凭证：id」）。
     var draftVariableHint: String? {
-        RequestPreparer.diagnose(draftRequest(), environment: selectedEnvironment).hint
+        RequestPreparer.diagnose(
+            draftRequest(),
+            environment: selectedEnvironment,
+            credentials: credentialLookup
+        ).hint
+    }
+
+    // MARK: - 凭证（用户级 vault + 项目 refs.json）
+
+    /// 单测 / 内嵌用：换掉凭证仓库目录与主密钥来源（在读写凭证之前调用；不会碰真实 Keychain）。
+    func configureCredentialVault(directory: URL, masterKeyProvider: MasterKeyProviding) {
+        credentialVaultDirectory = directory
+        credentialMasterKeyProvider = masterKeyProvider
+        refreshCredentialState()
+    }
+
+    /// 当前凭证仓库（轻量对象，无内部缓存；主密钥由 provider 自己缓存）。
+    private var credentialVault: CredentialVault {
+        CredentialVault(directoryURL: credentialVaultDirectory, keyProvider: credentialMasterKeyProvider)
+    }
+
+    /// 给 `RequestPreparer` / `AuthInjector` 用的凭证来源（按 id 解密取真值）。
+    var credentialLookup: CredentialProviding { credentialVault }
+
+    /// 重新读一遍凭证仓库元数据（不需要主密钥）。
+    func refreshCredentialState() {
+        let snapshot = credentialVault.snapshot()
+        credentialSummaries = snapshot.credentials
+        credentialWarnings = snapshot.warnings
+    }
+
+    func credentialSummary(id: String) -> CredentialSummary? {
+        credentialSummaries.first { $0.id == id }
+    }
+
+    func credentialRef(id: String) -> CredentialRef? {
+        credentialRefs.first { $0.id == id }
+    }
+
+    /// 凭证仓库里有没有这个凭证（只看元数据，不解密、不碰主密钥）。
+    func hasCredential(id: String) -> Bool {
+        credentialSummaries.contains { $0.id == id }
+    }
+
+    /// 凭证管理窗口编辑用：按 id 解密取完整凭证（含明文 secret；读不出来返回 nil）。
+    func credentialForEditing(id: String) -> StoredCredential? {
+        credentialVault.credential(id: id)
+    }
+
+    /// 按当前环境 + 凭证仓库准备当前草稿（发送前走同一条路；单测可直接调，不发网络）。
+    func preparedDraft() throws -> RequestPreparation {
+        try RequestPreparer.prepare(
+            draftRequest(),
+            environment: selectedEnvironment,
+            credentials: credentialLookup
+        )
+    }
+
+    /// 保存凭证：写用户级 vault；有打开项目时把元数据引用写进 `credentials/refs.json`（无明文）。
+    @discardableResult
+    func saveCredential(_ credential: StoredCredential) -> Bool {
+        do {
+            try credentialVault.save(credential)
+        } catch {
+            message = "保存凭证失败：\(describe(error))"
+            return false
+        }
+        var updatedRefs = credentialRefs
+        let ref = credential.ref
+        if let index = updatedRefs.firstIndex(where: { $0.id == credential.id }) {
+            updatedRefs[index] = ref
+        } else {
+            updatedRefs.append(ref)
+        }
+        if let store {
+            do {
+                try store.save(credentialRefs: updatedRefs)
+            } catch {
+                refreshCredentialState()
+                message = "凭证已保存，但更新项目凭证引用失败：\(describe(error))"
+                return false
+            }
+            credentialRefs = updatedRefs
+        }
+        refreshCredentialState()
+        message = "已保存凭证「\(credential.name)」"
+        return true
+    }
+
+    /// 删除凭证：从 vault 删密文，并从本项目 `credentials/refs.json` 移除引用。
+    /// 引用它的请求（`APIAuthRef.credentialRef(id)`）保留原 id，界面显示「凭证已删除」，可改选别的。
+    @discardableResult
+    func deleteCredential(id: String) -> Bool {
+        let displayName = credentialSummary(id: id)?.name ?? credentialRef(id: id)?.name ?? id
+        do {
+            try credentialVault.delete(id: id)
+        } catch {
+            message = "删除凭证失败：\(describe(error))"
+            return false
+        }
+        var updatedRefs = credentialRefs
+        updatedRefs.removeAll { $0.id == id }
+        if let store, updatedRefs != credentialRefs {
+            do {
+                try store.save(credentialRefs: updatedRefs)
+            } catch {
+                refreshCredentialState()
+                message = "凭证已删除，但更新项目凭证引用失败：\(describe(error))"
+                return false
+            }
+            credentialRefs = updatedRefs
+        }
+        refreshCredentialState()
+        message = "已删除凭证「\(displayName)」"
+        return true
+    }
+
+    /// 打开凭证管理窗口并新建一条空白凭证草稿。
+    func requestNewCredential() {
+        newCredentialRequestToken += 1
+        CredentialManagerWindow.show(model: self)
     }
 
     func environment(withID id: UUID) -> APIEnvironment? {

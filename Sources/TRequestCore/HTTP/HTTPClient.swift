@@ -88,14 +88,16 @@ public struct HTTPClient: @unchecked Sendable {
     ///   - variables: 变量上下文（环境变量）。
     ///   - timeout: 单请求超时秒数。
     ///   - redirectPolicy: 覆盖实例默认重定向策略。
+    ///   - credentials: 凭证来源（`{{cred:<id>}}` 占位符 + `request.auth` 认证注入）。
     public func send(
         _ request: APIRequest,
         variables: [String: String] = [:],
         timeout: TimeInterval = 60,
-        redirectPolicy: HTTPRedirectPolicy? = nil
+        redirectPolicy: HTTPRedirectPolicy? = nil,
+        credentials: CredentialProviding? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
-        let preparation = try RequestPreparer.prepare(request, variables: variables)
+        let preparation = try RequestPreparer.prepare(request, variables: variables, credentials: credentials)
         return try await send(preparation, timeout: timeout, redirectPolicy: redirectPolicy)
     }
 

@@ -78,11 +78,40 @@ my-project/
 
 规则：**明文凭证永远不进项目目录**。`credentials/refs.json` 只有 ID、类型、获取规则、字段名等元数据。
 
-## 2. 凭证仓库（不在项目里）
+## 2. 凭证仓库（不在项目里）——M2 第一版已落地
 
-- 真值存用户级：`~/Library/Application Support/tRequest/vault/` 下存密文（AES-256-GCM），主密钥放 **Keychain**（`kSecClassGenericPassword`，service `io.trequest.vault`）。项目只引用 ID，所以同一个凭证跨项目共享，改一处全部生效。
-- 覆盖：Basic / API Key / Bearer 直接存储；OAuth2 PKCE 走 `ASWebAuthenticationSession`（系统 WebView）；自定义 HTTP 提供者：向用户配置的 `127.0.0.1` 端点发请求，按 JSONPath 取 token 与过期时间，结果带回过期缓存。
-- 沙箱脚本拿不到明文凭证明文：只能通过宿主的 `credential.get(id)` 拿到宿主注入过的请求头，且只能对当前请求使用。
+**基本模型**：凭证明文只在用户级 vault；项目 `credentials/refs.json` 只留引用元数据（`CredentialRef`：`id` / `name` / `kind` / `headerName` / `queryParamName`，**绝无明文**，随 Git 走）。两边用同一个字符串 ID 关联（`CredentialRef.id` = `StoredCredential.id` = `APIAuthRef.credentialRef(id)` = `{{cred:<id>}}`），所以同一个凭证跨项目共享，改一处（按 ID 查）所有引用自动生效。
+
+**覆盖范围**：M2 第一版只做内置三种——**Basic**（用户名 + 密码）、**Bearer**（token）、**API Key**（key + 注入位置：请求头或 query 参数）。OAuth2 PKCE（`ASWebAuthenticationSession`）与自定义 HTTP 提供者（`127.0.0.1` 端点 + JSONPath 取 token / 过期时间）**留到后续**：`CredentialKind` 里有 `.oauth2` / `.customHTTP` 占位，但 `CredentialVault.save` 拒绝保存，`AuthInjector` 也不会注入它们（记进未解析凭证 + 提示）。
+
+**存储位置与文件格式**：`~/Library/Application Support/tRequest/vault/credentials.json`（`CredentialVault.directoryURL` 可注入，单测用临时目录）。`{ "schemaVersion": 1, "credentials": [ … ] }`，每条：
+
+```json
+{
+  "id": "…", "name": "…", "kind": "basic|bearer|apiKey",
+  "headerName": "X-API-Key", "queryParamName": "…", "updatedAt": "ISO8601",
+  "nonce": "base64(12B)", "ciphertext": "base64", "tag": "base64(16B)"
+}
+```
+
+- 元数据明文（列表不需要主密钥）；**secret 单独加密**：CryptoKit `AES.GCM`（AES-256-GCM），nonce 每次随机 12 字节，**凭证 `id` 作为附加认证数据（AAD）**（密文跨条目挪用会解密失败），密文载荷是 JSON `{ schemaVersion, kind, username?, password?, token?, key? }`。
+- 明文只在内存里；不写日志、不进错误文案。原子写（同目录临时文件 + `replaceItemAt`）；目录 0700、文件 0600；文件原本损坏时先备份成 `credentials.json.bak` 再覆盖。
+- 读取容错：文件缺失 → 空仓库（只读不建文件）；空 / 非 JSON → 空仓库 + 可读告警（单条读抛 `.corruptFile`）；缺字段 / 非对象条目 / 未知类型跳过并告警（未知类型条目写回时原样保留）；解密失败 → 跳过（`loadCredential` 抛 `.decryptionFailed(id)`）。
+
+**主密钥**：`MasterKeyProviding` 接口（返回 32 字节）；真实实现 `KeychainMasterKeyProvider`——`kSecClassGenericPassword`，service `io.github.gabinlin1990.trequest.vault`、account `master-key`；`SecItemCopyMatching` 读，没有就 `SecRandomCopyBytes` 生成 32 字节 + `SecItemAdd`（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，不同步 iCloud 钥匙串）；并发首次创建撞 `errSecDuplicateItem` 时重读；读到后缓存在进程内存。`OSStatus` 映射成中文说明（授权失败 / 用户取消 / 不可访问 / 缺权限等）。**这一实现只编译验证过，真实钥匙串行为（是否弹授权框、沙箱下能否访问）待真机验证**；单测一律注入 `InMemoryMasterKeyProvider`。注意 App 开沙箱后 `Application Support` 会落到容器里（`~/Library/Containers/<bundle-id>/Data/Library/Application Support/tRequest/vault/`），发布前再确认路径。
+
+**认证注入规则**（`TRequestCore/Credentials/AuthInjector.swift` + `RequestPreparer`）：在 URL / 请求头变量解析之后执行，比较的是解析后的最终名字。
+
+- Basic → `Authorization: Basic base64(username:password)`（UTF-8）；
+- Bearer → `Authorization: Bearer <token>`；
+- API Key → `queryParamName` 非空加 query 参数 `name=<key>`，否则加请求头 `headerName ?? "X-API-Key"`: `<key>`；
+- **冲突策略：显式优先**——请求里手写了同名请求头（不区分大小写）或同名 query 参数时不覆盖、不重复加，只在 `RequestPreparation.notes` 里记一句「…未注入（手写优先）」；
+- 凭证不存在 / 解不开 → 记进 `unresolved.credentials`（原样不发认证头，不拦发送），界面提示「未解析凭证：id」；OAuth2 / 自定义 HTTP / kind 与 secret 错配同样记 unresolved + 提示；
+- `{{cred:<id>}}` 占位符由 `CredentialPlaceholder` 解析成 `StoredCredential.secretValue`：Bearer → token；API Key → key；Basic → `base64(username:password)`（所以写 `Authorization: Basic {{cred:id}}` 正好可用）；缺失同样原样保留 + 记未解析凭证。
+
+**App 侧**：`AppModel.saveCredential` 写 vault 后把元数据 upsert 进项目 `refs.json`；`deleteCredential` 删 vault 密文 + 移除 refs.json 引用（引用它的请求保留悬空 id，认证 tab 显示「凭证已删除」可改选）；发送（`startSend`）与草稿提示（`draftVariableHint`）都把 vault 当 `CredentialProviding` 传入。入口：菜单「环境 → 凭证管理…」⇧⌘K（独立窗口 `CredentialManagerView`，`CredentialManagerWindow`）+ 认证 tab「使用凭证」下拉 /「新建凭证…」/「管理凭证…」。
+
+**沙箱脚本**（M3）拿不到明文凭证：只能通过宿主的 `credential.get(id)` 拿到宿主注入过的请求头，且只能对当前请求使用。
 
 ## 3. 脚本沙箱
 
@@ -112,7 +141,7 @@ my-project/
 
 - **M0 骨架**（已落地）：SwiftPM 工程 + 核心模型 + `ProjectStore` + `.gitignore` 模板 + GET/POST 发送 + 最小 SwiftUI 窗口，能跑能测。落地时的两点偏差：`.trequest/certs` 目录留到 M2 客户端证书一起建；M0 未注入鉴权头（`APIAuthRef` 只做存取）。
 - **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。（环境切换 / 变量解析 / 环境编辑器 / 未定义变量提示已落地，实现见 §9；cURL 导入 + 复制为 cURL 已落地：`TRequestCore/Curl/` 的 `CurlParser` / `CurlGenerator`，App 侧「文件 → 导入 cURL…」窗口 `CurlImportView.swift` + 侧栏右键 / 编辑区按钮 / 菜单「编辑 → 复制为 cURL」，见 CHANGELOG；集合/全局变量、secret 变量、自动补全仍待做。请求历史已落地：`TRequestCore/History/` 的 `RequestHistoryEntry` / `RequestHistoryStore` + 独立窗口 `HistoryView.swift`（显示 → 显示历史…），实现见 §10。）
-- **M2 凭证仓库**：Keychain + 加密 vault、Basic/API Key/Bearer、凭证引用解析、鉴权头注入。
+- **M2 凭证仓库**（第一版已落地，实现见 §2）：Keychain 主密钥 + AES-256-GCM 加密 vault、Basic/API Key/Bearer、凭证引用解析、认证注入、凭证管理窗口。OAuth2 PKCE 与自定义 HTTP 凭证提供者仍待做（M6 规划）。
 - **M2.5 GraphQL**：GraphQL 请求编辑（query/mutation + variables + operationName，复用 HTTP 层）、响应 `data` / `errors` 分区展示、schema 内省与补全（可后置）。订阅（subscription）依赖 WebSocket，随后期里程碑。
 - **M3 脚本 + 断言**：JSC 沙箱、前置/后置、断言套件、上下文链式传递。
 - **M4 OpenAPI + 迁移导入**：3.0/3.1 导入（tags 分组、容错警告）、导出子集；Postman / Insomnia 导入（迁移入口，免费）。
@@ -159,7 +188,7 @@ my-project/
 - 环境编辑器：菜单「环境 → 管理环境…」打开独立窗口（`EnvironmentManagerView`）；左侧环境列表 + 新建 / 重命名（alert 输入）/ 删除（先确认），右侧复用 `KeyValueEditor` 编辑变量表；结构操作立即写盘，变量表编辑 0.5s 防抖写盘（关窗 / 换项目时 `flushEnvironmentSaves()` 立刻落盘）。
 - 菜单「环境」：`无环境` + 动态环境列表（Toggle 打勾当前环境）+「管理环境…」。
 
-**留给后续**：M2 凭证仓库通过 `credentialProvider` / `extraProvider` 接上 `{{cred:id}}`；secret 变量（值存 vault、打码显示）与变量自动补全尚未做；集合 / 请求级作用域预留了 `overrides` 入口。
+**留给后续**：`{{cred:id}}` 已由 M2 凭证仓库通过 `credentialProvider` / `extraProvider` 接上（见 §2）；secret 变量（值存 vault、打码显示）与变量自动补全尚未做；集合 / 请求级作用域预留了 `overrides` 入口。
 
 ## 10. 请求历史（M1 落地）
 
