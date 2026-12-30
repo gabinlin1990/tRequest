@@ -23,6 +23,10 @@ public struct WorkspaceSnapshot: Equatable, Sendable {
 /// 撤销时 `UndoManager` 回调 `restore`，把快照写回状态；重做靠回调里再次登记的反向快照完成。
 /// 写盘、刷新界面由 `restore` 回调的实现负责。
 public final class WorkspaceUndoHistory {
+    /// 撤销栈上限（步）。每步是一份 `WorkspaceSnapshot`（collections 数组，COW 共享未改部分），
+    /// 不设上限时长会话 + 大集合会线性增长（`docs/MEMORY.md` §3.4 W5）；超出后 `UndoManager` 丢最旧的。
+    public static let maxUndoLevels = 50
+
     public let undoManager: UndoManager
     private let currentProvider: () -> WorkspaceSnapshot
     private let restoreHandler: (WorkspaceSnapshot) -> Void
@@ -37,6 +41,8 @@ public final class WorkspaceUndoHistory {
         self.restoreHandler = restore
         // 不走 runloop 自动分组：每次 record 显式成组，保证「一次操作 = 一步撤销」。
         undoManager.groupsByEvent = false
+        // 撤销栈上限（W5）：超出后最旧的一步被丢掉。
+        undoManager.levelsOfUndo = Self.maxUndoLevels
     }
 
     public var canUndo: Bool { undoManager.canUndo }

@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-30（Asia/Shanghai）· 基线：`main`（M3 接线合入后）· 单测：`scripts/test.sh` 638 项全绿
+> 更新：2026-12-30（Asia/Shanghai）· 基线：`main`（安全加固 + 质量修复批次合入后）· 单测：`scripts/test.sh` 772 项全绿（Core 632 + App 140）
 > 用途：一眼看清「做了什么 / 还差什么 / 下一步做什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ 用户。
@@ -9,7 +9,7 @@
 
 ## 1. 已完成（截至 2026-12-30）
 
-代码约 18,400 行（`Sources/` 65 个 Swift 文件），638 个 XCTest（Core 540 + App 98）。
+代码约 20,300 行（`Sources/` 70 个 Swift 文件），772 个 XCTest（Core 632 + App 140）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
@@ -34,10 +34,10 @@
 
 ## 2. 进行中
 
+> 2026-12-30 更新：请求体类型编辑器（#27）与响应体图片预览（#28）都已合入 `main`，上一轮「进行中」表里那两行作废。安全加固 + 质量修复批次（App 侧接线 + 审计 Top 10）也已合入。
+
 | 项 | 线程 / 分支 | 现状 | 待办 |
 |---|---|---|---|
-| 请求体类型编辑器（无 / JSON / 文本 / 表单 / multipart / 二进制文件选择） | #27 · `feat/body-editor`（worktree `husky-aardwolf`） | 已改 `AppModel.swift`、新增 `BodyEditorSupport.swift`，未提交 | 补齐 + 单测 + 合并 |
-| 响应体图片预览 | #28 · `feat/image-preview`（worktree `junior-dormouse`） | 刚起，worktree 还没有改动 | 同上 |
 | **真机验收** | — | **所有 UI 交互从头到尾只做过编译 + 纯逻辑单测，从未启动过 GUI 点过**（开发环境无 GUI 权限） | 见 §6，发版前必须逐项走 |
 
 ---
@@ -169,7 +169,7 @@
 
 ## 6. 真机验收 checklist（发版前）
 
-所有 UI 都只看过编译和单测，按功能走一遍（建议先合并 #27 / #28 再一起走）：
+所有 UI 都只看过编译和单测，按功能走一遍：
 
 - [ ] 启动、打开 / 新建项目、侧栏多选、右键分组、行内改名、⌘Z 撤销
 - [ ] 请求编辑各 tab：参数 / 头 / JSON 校验与格式化（⌘⇧F）/ 请求体类型切换与文件选择
@@ -181,21 +181,22 @@
 - [ ] 环境管理窗（管理环境…）、设置窗（超时 / 字号 / 行号 / 更新开关）、帮助快捷键表
 - [ ] 更新器：菜单「检查更新…」、启动延迟自动检查、真实 GitHub 源（有 Release 之后）
 - [ ] 发版包：`make-release.sh` 产物装到 `/Applications` 后同样跑一遍
+- [ ] 质量修复批次新增的 UI 行为（同样只看过编译）：请求区「准备告警」小字条、发送前「项目外文件」确认弹窗（默认按钮「取消」）、滚动 / 输入时的高亮与行号刷新、辅助窗口关窗即释放（重开重建）、凭证窗关闭后明文草稿清空
 
 ---
 
 ## 7. 建议的下 3 步（按顺序）
 
-1. **合并 #27 请求体编辑器与 #28 图片预览，然后走一遍 §6 真机验收 checklist。**
-   理由：这两项补齐了「请求能搭全、响应能看全」的最后一环，之后工作台就是可用状态；至今 428 项单测全是纯逻辑，**唯一没验证过的是界面本身**，越晚实机验收，越可能一次性爆出一堆交互问题；而且 App Sandbox / Keychain / 文件选择这些只有真机能暴露。验收发现的坑优先级高于任何新功能。
-2. **补齐 PRD 的 HTTP 硬能力：流式上传 / 下载 + 进度 + 取消（大响应落盘），顺带代理、客户端证书、请求级覆盖，并补重定向自动化测试、修 `runGit` 与空名头旧账。**
-   理由：PRD §1 明文要求、目前是最大一块缺口；它决定了工具能不能处理真实接口（大文件、慢接口、内网证书、走公司代理）；`runGit` 和空名头是两处小改动，趁这一轮一起清掉，为 Git 入口和后续请求级覆盖铺路。
-3. **做 M3 脚本沙箱 + 断言（前置 / 后置脚本、断言、上下文链式传递），之后接 M4 OpenAPI + Postman/Insomnia 导入、M5 批量运行与报告。**
-   理由：脚本 + 断言是 PRD 定位的**差异化重点**（「集成测试」而不是「手动点接口」），没有它批量运行和报告也无从判断成败；OpenAPI 导入解决「已有项目迁进来」，批量运行则是付费增值的主项。三者按这个依赖顺序排。
-4. **最后发首版 0.1.0**（GitHub Release，Gitee 镜像与是否公证由用户定），发版前补 `AppIcon.icns` 与沙盒版实机验证。
-   理由：更新器（appcast + Ed25519）只有存在第一个 Release 之后才真正能被验证；首版可以先发「手动搭请求 + 环境 + 凭证 + 历史 + cURL」这一档，把真实使用反馈带进后面几轮。
+> 2026-12-30 更新：前一轮建议里的「合并 #27 请求体编辑器与 #28 图片预览」「HTTP 硬能力（流式上传 / 下载 + 进度 + 取消）」「M3 脚本沙箱 + 断言」**都已完成并合入**（图片预览、请求体编辑器、响应流式落盘、上传流式、M3 脚本 / 断言、安全审计加固、质量审计 Top 10）。下面是此刻的排序：
 
-> 如果时间只够做一件事：**先做第 1 步**——把手上未合并的两项合掉、走真机验收。功能再多，界面没点过就不能算完成。
+1. **走一遍 §6 真机验收 checklist（含质量修复批次新增的 UI 行为）。**
+   理由：772 项单测全是纯逻辑，**唯一没验证过的是界面本身**（开发环境无 GUI 权限）；越晚实机验收，越可能一次性爆出一堆交互问题；App Sandbox / Keychain / 文件选择这些只有真机能暴露。验收发现的坑优先级高于任何新功能。
+2. **补齐 PRD 的 HTTP 硬能力剩下的一半：请求级覆盖（超时 / 重定向 / 代理 / 证书）、代理配置、客户端证书、响应大小上限（审计 L5）。**
+   理由：流式下载 / 上传已经落地，剩下的这几项决定工具能不能处理真实的内网接口（证书、公司代理、慢接口按请求调超时）；响应大小上限是安全审计里唯一还没修的建议项。
+3. **M4 OpenAPI + Postman/Insomnia 导入 → M5 批量运行与报告；随后补 `AppIcon.icns`、沙盒版实机验证，发首版 0.1.0**（GitHub Release，Gitee 镜像与是否公证由用户定）。
+   理由：脚本 + 断言是 PRD 定位的**差异化重点**（「集成测试」而不是「手动点接口」），批量运行和报告依赖它完成后的评估模型；OpenAPI 导入解决「已有项目迁进来」；更新器（appcast + Ed25519）只有存在第一个 Release 之后才真正能被验证。
+
+> 如果时间只够做一件事：**先做第 1 步**——走真机验收。功能再多，界面没点过就不能算完成。
 
 ---
 
@@ -207,7 +208,7 @@
 |---|---|---|
 | M1 | 请求头 CRLF / 非法头名校验进主路径（`RequestPreparer` 统一校验 + `warnings`；`CurlParser -H` 同源校验） | ✅ 已修（`HTTPHeaderValidation`） |
 | M2 | 历史敏感信息脱敏（敏感头值 / 敏感 query 值 / userinfo 密码 → `••••`）+ `.trequest` 0700 / 文件 0600 + 旧权限修正 | ✅ 已修（`HistoryRedaction`、`SecureFilePermissions`） |
-| M3 | multipart 文件路径安全（`invalidFilePath`；`externalFilePaths` 列项目外文件 + 大小；cURL `@绝对路径/..` 警告） | ✅ Core 已做；App 侧确认弹窗待接 |
+| M3 | multipart 文件路径安全（`invalidFilePath`；`externalFilePaths` 列项目外文件 + 大小；cURL `@绝对路径/..` 警告） | ✅ 已修（Core + App 侧确认弹窗：默认按钮「取消」） |
 | M4 | 脚本沙箱 fail-closed（超时保护不可用拒绝执行）+ 源码 200 KB 上限 + 日志总长上限 | ✅ 已修（`ScriptTimeoutEnforcer`、`ScriptLimits`） |
 | L1 | multipart `Content-Type` / 字段名 / 文件名净化（去 CR/LF 与控制字符） | ✅ 已修（`BodyEncoder`） |
 | L2 | URL 协议白名单（只 http/https）+ 重定向跨 origin 剥离凭据 / 非 http 不跟随 | ✅ 已修（`HTTPURLPolicy`、`HTTPRedirectSecurity`） |
@@ -218,10 +219,10 @@
 | L5 | 响应体落盘无大小上限（磁盘 DoS） | 待做（可配置上限） |
 | L6 | cURL `-u` 明文 Authorization 写入项目 JSON | 已知取舍，待产品决策（已有警告） |
 
-**App 侧待接**（下一批质量修复线程）：
-- `RequestPreparer.prepare` / `RequestExecution.prepare`（及 `run`）传 `projectDirectory`（项目根），否则 `externalFilePaths` 保守列出全部文件片段；拿 `preparation.externalFilePaths` 在发送前弹一次确认（「将读取项目外文件：…（N 字节）」）。
-- 历史重放（`replayHistoryEntry`）与「载入到编辑器」改用 `entry.replayRequest`（去掉脱敏占位符头 / query 项；当前用 `entry.request` 时 `RequestPreparer` 也会跳过占位符并给 warning，行为安全但不干净）。
-- 把 `preparation.warnings`（非法请求头被跳过等）在请求编辑区 / 发送结果里展示。
-- `RequestExecution.prepare` 目前 App 没传 `bodyStorageDirectory`（请求体落系统临时目录属预期）；可顺手传项目 cache 目录。
+**App 侧接线（✅ 已接，质量修复批次）**：
+- `AppModel.startSend` / `preparedDraft` 都给 `RequestExecution.prepare` / `RequestPreparer.prepare` 传 `projectDirectory: projectURL`（项目根）与 `bodyStorageDirectory: .trequest/cache`（请求体不再落系统临时目录）；`preparation.externalFilePaths` 非空时发送前弹 `NSAlert`（列出路径 / 大小 / 字段名，**默认按钮「取消」**，次要「仍要发送」；确认闭包 `confirmExternalFileAccess` 可注入，单测覆盖）；用户取消 → 不发送、不记历史。
+- 历史重放 `replayHistoryEntry` 与「载入到编辑器」`loadHistoryEntryIntoEditor` 改用 `entry.replayRequest`（脱敏占位符头 / query 项直接去掉，既不发也不存回项目）。
+- `preparation.warnings` 写到 `AppModel.preparationWarnings`，请求编辑区顶部「准备告警」小字条展示（不弹窗、不拦发送；开始新发送 / 换请求 / 取消时清空）。
+- 一次发送内凭证只解一次：`CredentialCache`（每次发送建一个，脚本 `credential(id)` 桥接 / `{{cred:id}}` 占位符 / 认证注入共用，发送结束丢弃）；界面实时提示 `draftVariableHint` 改走 `CredentialPresenceProviding`（`credentialSummaries` 内存快照，只看存在性 + 类型、**不解密**）。
 
 **审计里的未验清单**（仍需真机动态验证）：CFNetwork 对 CR/LF 头值的实际行为（现在我们在应用层就拦掉了）、沙盒下 `--self-test` 监听 127.0.0.1、沙盒下外部 multipart 路径的访问表现、更新器端到端、UI 层运行时泄漏。

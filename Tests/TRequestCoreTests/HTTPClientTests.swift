@@ -67,7 +67,7 @@ final class HTTPClientTests: XCTestCase {
         XCTAssertEqual(response.headers["Content-Type"], "application/json")
         XCTAssertEqual(response.finalURL?.absoluteString, sent.url?.absoluteString)
         XCTAssertGreaterThan(response.durationMs, 0, "耗时应大于 0")
-        XCTAssertEqual(response.bodyText, "{\"ok\":true}")
+        XCTAssertEqual(response.bodyText(), "{\"ok\":true}")
     }
 
     // MARK: - POST + 请求体

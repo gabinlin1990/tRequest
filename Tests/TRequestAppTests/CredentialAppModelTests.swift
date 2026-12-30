@@ -185,6 +185,7 @@ final class CredentialAppModelTests: XCTestCase {
         XCTAssertEqual(preparation.headerValue(for: "Authorization"), "Bearer tok-abc")
         XCTAssertEqual(preparation.headerValue(for: "X-Copy"), "tok-abc")
         XCTAssertTrue(preparation.unresolved.isEmpty)
+        model.refreshVariableHintNow()
         XCTAssertNil(model.draftVariableHint)
     }
 
@@ -231,6 +232,7 @@ final class CredentialAppModelTests: XCTestCase {
         XCTAssertEqual(preparation.unresolvedCredentials, ["cred-missing"])
         XCTAssertNil(preparation.headerValue(for: "Authorization"))
         XCTAssertEqual(preparation.url.absoluteString, "https://api.test/me")
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未解析凭证：cred-missing")
     }
 
@@ -238,13 +240,48 @@ final class CredentialAppModelTests: XCTestCase {
         let (model, _, _) = makeModel()
         model.draftURL = "https://api.test/me"
         model.draftAuth = .credentialRef("cred-later")
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未解析凭证：cred-later")
 
         XCTAssertTrue(model.saveCredential(bearer(id: "cred-later", token: "t")))
+        model.refreshVariableHintNow()
         XCTAssertNil(model.draftVariableHint)
 
         XCTAssertTrue(model.deleteCredential(id: "cred-later"))
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未解析凭证：cred-later")
+    }
+
+    // MARK: - 提示用存在性表，不触发 vault 解密（Q2 / N3）
+
+    func testDraftVariableHintRefreshNeverDecryptsVault() throws {
+        let projectRoot = makeTemporaryDirectory()
+        let vaultDirectory = makeTemporaryDirectory()
+        let provider = InMemoryMasterKeyProvider(key: Self.testKey)
+        let model = AppModel()
+        model.configureCredentialVault(directory: vaultDirectory, masterKeyProvider: provider)
+        model.openOrCreateProject(at: projectRoot)
+        XCTAssertTrue(model.saveCredential(bearer(id: "cred-hint", token: "tok-secret-123")))
+        model.newRequest()
+        model.draftURL = "https://api.test/me"
+        // 同一凭证三种引用都出现：占位符 ×2 + 认证注入
+        model.draftHeaders = [
+            KeyValueItem(key: "X-Copy", value: "{{cred:cred-hint}}"),
+            KeyValueItem(key: "Authorization", value: "Bearer {{cred:cred-hint}}")
+        ]
+        model.draftAuth = .credentialRef("cred-hint")
+
+        let decryptionsBefore = provider.callCount
+        model.refreshVariableHintNow()
+        XCTAssertNil(model.draftVariableHint, "凭证存在 → 没有未解析提示")
+        XCTAssertEqual(provider.callCount, decryptionsBefore, "变量提示只看存在性，不该动主密钥 / 不解密")
+
+        // 删掉凭证后再算：提示改成「未解析凭证」，同样不解密
+        XCTAssertTrue(model.deleteCredential(id: "cred-hint"))
+        let decryptionsAfterDelete = provider.callCount
+        model.refreshVariableHintNow()
+        XCTAssertEqual(model.draftVariableHint, "未解析凭证：cred-hint")
+        XCTAssertEqual(provider.callCount, decryptionsAfterDelete, "缺失凭证的提示也不解密")
     }
 
     // MARK: - 删除凭证
@@ -272,8 +309,10 @@ final class CredentialAppModelTests: XCTestCase {
         // 请求里的引用保留原 id，提示「未解析凭证」；可改选别的。
         XCTAssertEqual(model.draftAuth, .credentialRef(credential.id))
         XCTAssertEqual(try model.preparedDraft().unresolvedCredentials, [credential.id])
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未解析凭证：cred-basic")
         model.draftAuth = .none
+        model.refreshVariableHintNow()
         XCTAssertNil(model.draftVariableHint)
 
         // 删掉的凭证不会因为项目还开着又冒出来。

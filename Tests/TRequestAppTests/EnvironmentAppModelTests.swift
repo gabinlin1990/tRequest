@@ -176,26 +176,58 @@ final class EnvironmentAppModelTests: XCTestCase {
         model.openOrCreateProject(at: root)
         model.newRequest()
         model.draftURL = "{{baseUrl}}/users/{{id}}"
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未定义变量：baseUrl、id", "没有环境时两个都未定义")
 
         let id = try XCTUnwrap(model.addEnvironment(named: "QA"))
         model.setEnvironmentVariables(id: id, [KeyValueItem(key: "baseUrl", value: "https://qa.example.com")])
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未定义变量：baseUrl、id", "只是新建了环境，还没切过去")
 
         model.selectEnvironment(id)
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未定义变量：id", "选了只定义了 baseUrl 的环境")
 
         model.setEnvironmentVariables(id: id, [
             KeyValueItem(key: "baseUrl", value: "https://qa.example.com"),
             KeyValueItem(key: "id", value: "42")
         ])
+        model.refreshVariableHintNow()
         XCTAssertNil(model.draftVariableHint, "变量补齐后提示消失")
 
         model.draftHeaders = [KeyValueItem(key: "Authorization", value: "Bearer {{cred:sso}}")]
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未解析凭证：sso")
 
         // 切回无环境：两个普通变量重新变成未定义，凭证仍提示
         model.selectEnvironment(nil)
+        model.refreshVariableHintNow()
         XCTAssertEqual(model.draftVariableHint, "未定义变量：baseUrl、id；未解析凭证：sso")
+    }
+
+    // MARK: - 提示是防抖缓存（Q2）：不在 body 里逐键重算
+
+    func testDraftVariableHintIsCachedUntilExplicitRefreshOrDebounce() async throws {
+        let root = makeTemporaryDirectory()
+        let model = AppModel()
+        model.openOrCreateProject(at: root)
+        model.newRequest()
+        model.draftURL = "{{cachedVar}}/x"
+        // 草稿改了但还没到 0.3s 防抖点：缓存值仍是旧值（视图只读缓存，不会每键重算）
+        XCTAssertNil(model.draftVariableHint)
+
+        // 显式刷新立刻更新
+        model.refreshVariableHintNow()
+        XCTAssertEqual(model.draftVariableHint, "未定义变量：cachedVar")
+
+        // 调度防抖刷新：0.3 秒后自动更新
+        model.draftURL = "https://api.test/ok"
+        model.scheduleVariableHintRefresh()
+        XCTAssertEqual(model.draftVariableHint, "未定义变量：cachedVar", "防抖期间还是旧值")
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, model.draftVariableHint != nil {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNil(model.draftVariableHint, "防抖到点后自动重算")
     }
 }

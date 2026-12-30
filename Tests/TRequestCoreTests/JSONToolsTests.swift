@@ -385,4 +385,66 @@ final class JSONToolsTests: XCTestCase {
         XCTAssertEqual(JSONTools.minifyJSON(pretty ?? ""), doc)
         XCTAssertEqual(JSONTools.minifyJSON(doc), doc)
     }
+
+    // MARK: - tokenizeRanges（高亮路径不造 String，Q8 / H1）
+
+    func testTokenizeRangesMatchesTokenizeKindsAndRanges() {
+        let samples = [
+            #"{"a": 1, "b": [true, false, null], "c": {"d": "x\"y"}, "e": 1.5e-3}"#,
+            #"{"unterminated": "abc"#,
+            "  {  }\n\t[1,2,3,]  ",
+            "not json at all: ???",
+            "{\"k\": \"值\"}",
+            "01 1.2.3 -1.5e+2 True null true false -"
+        ]
+        for sample in samples {
+            let full = JSONTools.tokenize(sample)
+            let ranges = JSONTools.tokenizeRanges(sample)
+            XCTAssertEqual(ranges.map(\.kind), full.map(\.kind), "kind 序列一致：\(sample)")
+            XCTAssertEqual(ranges.map(\.range), full.map(\.range), "range 序列一致：\(sample)")
+            // 首尾相接、覆盖全文（按 range 长度求和 = 文本长度）
+            let covered = ranges.reduce(0) { $0 + $1.range.length }
+            XCTAssertEqual(covered, (sample as NSString).length, "恰好覆盖整个输入：\(sample)")
+            var cursor = 0
+            for token in ranges {
+                XCTAssertEqual(token.range.location, cursor, "token 首尾相接：\(sample)")
+                cursor = NSMaxRange(token.range)
+            }
+            // 按 range 取回原文拼起来 = 原文本（原文照程序化取，不靠 token.text）
+            let ns = sample as NSString
+            XCTAssertEqual(ranges.map { ns.substring(with: $0.range) }.joined(), sample)
+        }
+    }
+
+    func testTokenizeRangesKeywordAndPunctuationKinds() {
+        let text = #"{"t":true,"f":false,"n":null,"T":True,"x":nope}"#
+        let kinds = JSONTools.tokenizeRanges(text).filter { $0.kind != .whitespace }
+        // 找 true / false / null 的 kind
+        func kindOf(_ literal: String) -> JSONTokenKind? {
+            let ns = text as NSString
+            let range = ns.range(of: literal)
+            guard range.location != NSNotFound else { return nil }
+            return JSONTools.tokenizeRanges(text).first { $0.range == range }?.kind
+        }
+        XCTAssertEqual(kindOf("true"), .bool)
+        XCTAssertEqual(kindOf("false"), .bool)
+        XCTAssertEqual(kindOf("null"), .null)
+        XCTAssertEqual(kindOf("True"), .invalid, "大小写敏感")
+        XCTAssertEqual(kindOf("nope"), .invalid, "关键字必须整词匹配（nope 不是 null）")
+        // 标点：{ } : , 都是 punctuation：2 个花括号 + 5 个冒号 + 4 个逗号
+        XCTAssertEqual(kinds.filter { $0.kind == .punctuation }.count, 11)
+        XCTAssertEqual(kinds.last?.kind, .punctuation, "以 } 收尾")
+    }
+
+    func testTokenizeRangesLargeDocumentDoesNotCoverWithWrongCount() {
+        // 200k 字符以内的量级：tokenizeRanges 能跑完，range 覆盖全文，kind 合法（普通测试就够，内存实测留给基准）
+        let item = #"{"id":12345,"ok":true,"name":"abc"}"#
+        let doc = "[" + Array(repeating: item, count: 2_000).joined(separator: ",") + "]"
+        let ns = doc as NSString
+        XCTAssertGreaterThan(ns.length, 50_000)
+        let ranges = JSONTools.tokenizeRanges(doc)
+        XCTAssertEqual(ranges.reduce(0) { $0 + $1.range.length }, ns.length)
+        XCTAssertEqual(ranges.filter { $0.kind == .key }.count, 6_000)
+        XCTAssertEqual(ranges.filter { $0.kind == .bool }.count, 2_000)
+    }
 }

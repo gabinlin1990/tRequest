@@ -45,6 +45,10 @@ enum CodeTextLimits {
     /// 响应体展示上限（`ResponseBodyDisplay.defaultCharacterLimit`）也是 200,000 字符，
     /// 所以正常显示出来的响应体都在高亮范围内；超过阈值的只在编辑器里退化为纯文本。
     static let highlightCharacterLimit = 200_000
+    /// 高亮只染「可见区 ± 这么多码元」（上下各留一屏余量，滚动时再补染），不每次重设整段 attributes（Q8）。
+    static let visibleHighlightPadding = 4_000
+    /// 撤销栈上限（和集合级撤销一致，W5 / Q6）。
+    static let undoLevels = WorkspaceUndoHistory.maxUndoLevels
 }
 
 // MARK: - 可复用的代码编辑器 / 只读代码查看器
@@ -170,6 +174,8 @@ struct CodeTextEditor: NSViewRepresentable {
         weak var ruler: LineNumberRuler?
 
         private var highlightWorkItem: DispatchWorkItem?
+        /// 最近一次用户编辑（`textView(_:shouldChangeTextIn:replacementString:)` 记下，`textDidChange` 时用）。
+        private var pendingEdit: LineStartIndex.Edit?
         private(set) var appliedFontSize: CGFloat = 0
         private(set) var appliedHighlight: CodeHighlightMode?
         private var isEditableApplied: Bool?
@@ -263,9 +269,26 @@ struct CodeTextEditor: NSViewRepresentable {
 
         @objc private func clipViewDidScroll(_ notification: Notification) {
             ruler?.needsDisplay = true
+            // 高亮只染可见区：滚动后新露出来的那段要补染（同样走 0.12s 防抖，快速滚动不会每帧算）。
+            scheduleHighlight()
         }
 
         // MARK: NSTextViewDelegate
+
+        /// 用户编辑前记下「哪一段旧文本被换成多长」——行号尺据此增量更新行首（不扫全文，Q7）。
+        /// 格式化 / 换请求这类程序化改字不走这里（`textView.string = …` 不触发），走全量重建。
+        func textView(
+            _ textView: NSTextView,
+            shouldChangeTextIn affectedCharRange: NSRange,
+            replacementString: String?
+        ) -> Bool {
+            pendingEdit = LineStartIndex.Edit(
+                location: affectedCharRange.location,
+                oldLength: affectedCharRange.length,
+                newLength: (replacementString ?? "").utf16.count
+            )
+            return true
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let textView, (notification.object as? NSTextView) === textView else { return }
@@ -273,11 +296,15 @@ struct CodeTextEditor: NSViewRepresentable {
             if parent.text != textView.string {
                 parent.text = textView.string
             }
-            if textView.isHorizontallyResizable {
-                // 不折行模式：横向可滚，输入把行拉长后让 text view 跟着内容变宽
-                textView.sizeToFit()
+            // 不折行模式的 `sizeToFit()`（输入把行拉长后让 text view 变宽）也挪进了 0.12s 防抖的工作项（Q7）：
+            // 每次按键全文布局太贵。
+            // 行号尺：有编辑描述就增量更新（O(编辑处 + 行数)），否则全量重建。
+            if let edit = pendingEdit {
+                ruler?.applyEdit(edit, newText: textView.string)
+            } else {
+                ruler?.refreshLineCount()
             }
-            ruler?.refreshLineCount()
+            pendingEdit = nil
             scheduleHighlight()
         }
 
@@ -285,12 +312,22 @@ struct CodeTextEditor: NSViewRepresentable {
 
         func scheduleHighlight(delay: TimeInterval = 0.12) {
             highlightWorkItem?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.highlightNow() }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                if let textView = self.textView, textView.isHorizontallyResizable {
+                    textView.sizeToFit()
+                }
+                self.highlightNow()
+            }
             highlightWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
 
         /// 立刻按当前文本重算属性（只改 attributes，不替换字符）。
+        ///
+        /// Q8：只处理**可见区 ± `visibleHighlightPadding`**（`setAttributes` 与 token 上色都只在这个窗口里），
+        /// token 用 `JSONTools.tokenizeRanges`（不造 String）。窗口外的旧颜色留在 textStorage 里，
+        /// 滚动到可见时这一段会被重新「重置 + 上色」，所以不会残留错色。
         func highlightNow() {
             highlightWorkItem?.cancel()
             highlightWorkItem = nil
@@ -301,17 +338,24 @@ struct CodeTextEditor: NSViewRepresentable {
             let fontSize = CGFloat(parent.fontSize)
             let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
             let mode = parent.highlight
-            let fullRange = NSRange(location: 0, length: storage.length)
+            let window = visibleWindow(for: textView, length: storage.length)
             let text = storage.string
 
             storage.beginEditing()
-            storage.setAttributes([.font: font, .foregroundColor: CodePalette.plain], range: fullRange)
-            if mode == .json, text.utf16.count <= CodeTextLimits.highlightCharacterLimit {
+            storage.setAttributes([.font: font, .foregroundColor: CodePalette.plain], range: window)
+            if mode == .json, storage.length <= CodeTextLimits.highlightCharacterLimit {
                 // 文本里有 {{变量}} 时非法 token 不染红（编辑器里占位符不是语法错误）
                 let placeholderMode = text.contains("{{")
-                for token in JSONTools.tokenize(text) {
+                let windowEnd = NSMaxRange(window)
+                for token in JSONTools.tokenizeRanges(text) {
+                    // token 与窗口有交集才上色（token 已按位置升序，过了窗口尾部就可以停）。
+                    let tokenEnd = NSMaxRange(token.range)
+                    if tokenEnd <= window.location { continue }
+                    if token.range.location >= windowEnd { break }
                     guard let color = CodePalette.color(for: token.kind, placeholderMode: placeholderMode) else { continue }
-                    storage.addAttribute(.foregroundColor, value: color, range: token.range)
+                    let clipped = NSIntersectionRange(token.range, window)
+                    guard clipped.length > 0 else { continue }
+                    storage.addAttribute(.foregroundColor, value: color, range: clipped)
                 }
             }
             storage.endEditing()
@@ -319,6 +363,25 @@ struct CodeTextEditor: NSViewRepresentable {
 
             appliedFontSize = fontSize
             appliedHighlight = mode
+        }
+
+        /// 当前可见的字符区间 ± 余量（拿不到布局信息时退回全文）。
+        private func visibleWindow(for textView: NSTextView, length: Int) -> NSRange {
+            let full = NSRange(location: 0, length: length)
+            guard length > 0 else { return full }
+            guard let layoutManager = textView.layoutManager, let container = textView.textContainer else {
+                return full
+            }
+            let origin = textView.textContainerOrigin
+            let visible = textView.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+            guard visible.width > 0, visible.height > 0 else { return full }
+            let glyphRange = layoutManager.glyphRange(forBoundingRect: visible, in: container)
+            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            let padding = CodeTextLimits.visibleHighlightPadding
+            let start = max(0, charRange.location - padding)
+            let end = min(length, NSMaxRange(charRange) + padding)
+            guard end > start else { return full }
+            return NSRange(location: start, length: end - start)
         }
     }
 }
@@ -332,7 +395,12 @@ struct CodeTextEditor: NSViewRepresentable {
 final class CodeTextView: NSTextView {
     var onFormatShortcut: (() -> Void)?
 
-    private let ownUndoManager = UndoManager()
+    private let ownUndoManager: UndoManager = {
+        let manager = UndoManager()
+        // W5 / Q6：撤销栈要有上限，200k 文本里反复编辑不会无限攒快照。
+        manager.levelsOfUndo = CodeTextLimits.undoLevels
+        return manager
+    }()
     override var undoManager: UndoManager? { ownUndoManager }
 
     override func insertTab(_ sender: Any?) {
@@ -367,8 +435,8 @@ final class CodeTextView: NSTextView {
 final class LineNumberRuler: NSRulerView {
     private weak var textView: NSTextView?
     private let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-    /// 每条逻辑行的起始 UTF-16 偏移。
-    private var lineStarts: [Int] = [0]
+    /// 每条逻辑行的起始 UTF-16 偏移（支持按编辑范围增量更新，见 `LineStartIndex` / Q7）。
+    private var index = LineStartIndex()
     private let leftPadding: CGFloat = 6
     private let rightPadding: CGFloat = 8
 
@@ -388,20 +456,32 @@ final class LineNumberRuler: NSRulerView {
 
     override var isFlipped: Bool { true }
 
-    /// 重算每行起点 + 按最大行号位数调整尺宽（文本变化后调用）。
-    func refreshLineCount() {
-        let string = (textView?.string ?? "") as NSString
-        var starts = [0]
-        var location = 0
-        while location < string.length {
-            let lineEnd = NSMaxRange(string.lineRange(for: NSRange(location: location, length: 0)))
-            if lineEnd < string.length { starts.append(lineEnd) }
-            location = lineEnd
-        }
-        lineStarts = starts
+    /// 每行起点（只读视图；测试 / 调试用）。
+    var lineStarts: [Int] { index.starts }
 
+    /// 全量重算每行起点 + 按最大行号位数调整尺宽（换文本 / 换字号 / 换折行设置时调用）。
+    func refreshLineCount() {
+        index.rebuild((textView?.string ?? "") as NSString)
+        applyThickness()
+    }
+
+    /// 增量更新（每次按键走这条）：只重扫改动所在的那一段，不扫全文（Q7）。
+    func applyEdit(_ edit: LineStartIndex.Edit, newText: String) {
+        let text = newText as NSString
+        // 索引和这次编辑对不上（比如文本被外部整段换过）→ 退化成全量重建。
+        guard index.textLength + (edit.newLength - edit.oldLength) == text.length else {
+            index.rebuild(text)
+            applyThickness()
+            return
+        }
+        index.apply(edit, to: text)
+        applyThickness()
+    }
+
+    /// 尺宽按最大行号位数调整。
+    private func applyThickness() {
         let digitWidth = ("0" as NSString).size(withAttributes: [.font: numberFont]).width
-        let digits = CGFloat(String(starts.count).count)
+        let digits = CGFloat(String(index.lineCount).count)
         let thickness = max(34, ceil(digits * digitWidth + leftPadding + rightPadding + 2))
         if abs(thickness - ruleThickness) > 0.5 {
             ruleThickness = thickness
@@ -445,18 +525,8 @@ final class LineNumberRuler: NSRulerView {
         let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
 
         // 第一个可见字符所在的行（二分找「起点 <= 该字符偏移」的最后一行）
-        var low = 0
-        var high = lineStarts.count - 1
-        while low < high {
-            let mid = (low + high + 1) / 2
-            if lineStarts[mid] <= charRange.location {
-                low = mid
-            } else {
-                high = mid - 1
-            }
-        }
-
-        var line = low
+        let lineStarts = index.starts
+        var line = index.lineIndex(at: charRange.location)
         while line < lineStarts.count, lineStarts[line] <= NSMaxRange(charRange), lineStarts[line] < string.length {
             let glyph = layoutManager.glyphIndexForCharacter(at: lineStarts[line])
             let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)

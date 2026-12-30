@@ -235,7 +235,9 @@ final class HistoryAppModelTests: XCTestCase {
         model.draftURL = "http://[bad"
         HistoryStubURLProtocol.reset()
         model.send()
-        // 准备阶段直接失败：同步完成，不发网络请求
+        // 准备阶段在后台线程跑（Q10）：等它失败回来，不发网络请求
+        let failed = await waitUntil { !model.isSending && model.responseError != nil }
+        XCTAssertTrue(failed, "准备失败应结束发送状态")
         XCTAssertNotNil(model.responseError)
         XCTAssertFalse(model.isSending)
         XCTAssertTrue(HistoryStubURLProtocol.requests.isEmpty)

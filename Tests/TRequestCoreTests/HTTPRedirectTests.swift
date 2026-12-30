@@ -62,7 +62,7 @@ final class HTTPRedirectTests: XCTestCase {
         )
 
         XCTAssertEqual(response.statusCode, 200, "跟随 302 后应拿到目标 200")
-        XCTAssertEqual(response.bodyText, "arrived")
+        XCTAssertEqual(response.bodyText(), "arrived")
         XCTAssertEqual(response.finalURL?.path, "/final", "finalURL 应是重定向目标")
         XCTAssertEqual(response.finalURL?.absoluteString, server.baseURL + "/final")
         XCTAssertEqual(server.requests.map(\.path), ["/start", "/final"], "应先后请求原地址和目标地址")
@@ -79,7 +79,7 @@ final class HTTPRedirectTests: XCTestCase {
             timeout: 10
         )
         XCTAssertEqual(response.statusCode, 200)
-        XCTAssertEqual(response.bodyText, "arrived")
+        XCTAssertEqual(response.bodyText(), "arrived")
         XCTAssertEqual(response.finalURL?.path, "/final")
     }
 
@@ -96,7 +96,7 @@ final class HTTPRedirectTests: XCTestCase {
         )
 
         XCTAssertEqual(response.statusCode, 302, "不跟随时应把 302 原样交回")
-        XCTAssertEqual(response.bodyText, "moved")
+        XCTAssertEqual(response.bodyText(), "moved")
         let location = response.headers.first { $0.key.caseInsensitiveCompare("Location") == .orderedSame }?.value
         XCTAssertEqual(location, "/final", "3xx 响应的 Location 头应保留")
         XCTAssertEqual(response.finalURL?.path, "/start", "不跟随时 finalURL 仍是原地址")
@@ -146,7 +146,7 @@ final class HTTPRedirectTests: XCTestCase {
             redirectPolicy: HTTPRedirectPolicy.follow
         )
         XCTAssertEqual(response.statusCode, 200)
-        XCTAssertEqual(response.bodyText, "arrived")
+        XCTAssertEqual(response.bodyText(), "arrived")
         XCTAssertEqual(response.finalURL?.path, "/final")
         XCTAssertEqual(created.requests.map(\.path), ["/start", "/final"])
     }
@@ -322,7 +322,7 @@ final class HTTPRedirectTests: XCTestCase {
         let response = try await makeClient(storageDirectory: scratch).send(request, timeout: 10, redirectPolicy: HTTPRedirectPolicy.follow)
 
         XCTAssertEqual(response.statusCode, 200)
-        XCTAssertEqual(response.bodyText, "second")
+        XCTAssertEqual(response.bodyText(), "second")
         XCTAssertEqual(source.requests.map(\.path), ["/start"])
         XCTAssertEqual(target.requests.map(\.path), ["/final"])
         let first = try XCTUnwrap(source.requests.first)
@@ -360,7 +360,7 @@ final class HTTPRedirectTests: XCTestCase {
             )
             // 我们的委托对 file:// 返回 nil（不跟随）→ 3xx 原样返回
             XCTAssertEqual(response.statusCode, 302, "file:// 重定向不跟随，3xx 原样返回")
-            XCTAssertNotEqual(response.bodyText, "root:", "绝不能把 /etc/passwd 读进响应体")
+            XCTAssertNotEqual(response.bodyText(), "root:", "绝不能把 /etc/passwd 读进响应体")
         } catch {
             // 某些系统版本 URLSession 在网络层就直接拒绝跟随 file://（NSURLError -1102 等）——同样没有读到文件
             XCTAssertFalse(error.localizedDescription.contains("root:"))

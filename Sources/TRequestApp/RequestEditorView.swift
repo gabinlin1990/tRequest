@@ -24,26 +24,34 @@ struct RequestEditorView: View {
             nameBar
             tabBar
             variableHintBar
+            preparationWarningsBar
             Hairline()
             tabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // 自动保存：草稿字段变化后防抖落盘（界面不放保存按钮，⌘S 仍在菜单里）。
-        .onChange(of: model.draftName) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftMethod) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftURL) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftQueryItems) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftHeaders) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftBodyKind) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftBodyText) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftTextContentType) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftFormItems) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftMultipartParts) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftBinaryBase64) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftAuth) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftPreRequestScript) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftPostResponseScript) { _, _ in model.scheduleAutosave() }
-        .onChange(of: model.draftAssertions) { _, _ in model.scheduleAutosave() }
+        // 自动保存 + 变量提示：草稿字段变化后防抖落盘（0.6s）并防抖重算未解析占位符提示（0.3s）。
+        // 提示是缓存值（`model.draftVariableHint`）：视图只读，不在 body 里逐键扫描草稿 / 查凭证（审计 Q2）。
+        .onChange(of: model.draftName) { _, _ in draftDidChange() }
+        .onChange(of: model.draftMethod) { _, _ in draftDidChange() }
+        .onChange(of: model.draftURL) { _, _ in draftDidChange() }
+        .onChange(of: model.draftQueryItems) { _, _ in draftDidChange() }
+        .onChange(of: model.draftHeaders) { _, _ in draftDidChange() }
+        .onChange(of: model.draftBodyKind) { _, _ in draftDidChange() }
+        .onChange(of: model.draftBodyText) { _, _ in draftDidChange() }
+        .onChange(of: model.draftTextContentType) { _, _ in draftDidChange() }
+        .onChange(of: model.draftFormItems) { _, _ in draftDidChange() }
+        .onChange(of: model.draftMultipartParts) { _, _ in draftDidChange() }
+        .onChange(of: model.draftBinaryBase64) { _, _ in draftDidChange() }
+        .onChange(of: model.draftAuth) { _, _ in draftDidChange() }
+        .onChange(of: model.draftPreRequestScript) { _, _ in draftDidChange() }
+        .onChange(of: model.draftPostResponseScript) { _, _ in draftDidChange() }
+        .onChange(of: model.draftAssertions) { _, _ in draftDidChange() }
+    }
+
+    /// 草稿字段改动：触发自动保存（0.6s 防抖）与变量提示重算（0.3s 防抖）。
+    private func draftDidChange() {
+        model.scheduleAutosave()
+        model.scheduleVariableHintRefresh()
     }
 
     // MARK: - 名称
@@ -134,6 +142,29 @@ struct RequestEditorView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
             .help("在环境里补上这些变量，或检查拼写。没解析的占位符会原样保留并发出去。")
+        }
+    }
+
+    // MARK: - 发送前准备阶段的告警（小字，不弹窗）
+
+    /// 非法请求头被跳过、历史脱敏占位符被跳过等（`RequestPreparation.warnings`）：发送后在请求区顶部提示一行。
+    @ViewBuilder
+    private var preparationWarningsBar: some View {
+        if !model.preparationWarnings.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                Text(model.preparationWarnings.joined(separator: "；"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .help("发送前准备请求时发现的问题（不拦发送）：被跳过的请求头不会被发出去。")
         }
     }
 

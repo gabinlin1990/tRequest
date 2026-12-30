@@ -7,14 +7,14 @@ import TRequestCore
 /// 左侧：历史列表（时间倒序）——方法标签 + URL（等宽截断）+ 状态码胶囊 + 耗时 + 时间，顶部搜索框（⌘F 聚焦）过滤；
 /// 右侧：详情——请求快照（参数 / 请求头 / 请求体）+ 响应摘要（状态 / 耗时 / 大小 / 预览），
 ///       按钮「重新发送」「载入到编辑器」；右键菜单：重新发送 / 载入到编辑器 / 删除此条 / 清空历史（先确认）。
-/// 窗口写法参考 `EnvironmentManagerWindow`（独立 NSWindow，单例、关闭不释放）。
+/// 窗口写法参考 `EnvironmentManagerWindow`（独立 NSWindow；关窗即释放，重开重建，见 `AuxiliaryWindowHost`）。
 @MainActor
 enum HistoryWindow {
     static let windowIdentifier = "tRequest.history"
-    private static var window: NSWindow?
+    private static var host: AuxiliaryWindowHost?
 
     static func show(model: AppModel) {
-        if let window {
+        if let window = host?.window {
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -27,8 +27,13 @@ enum HistoryWindow {
         candidate.minSize = NSSize(width: 700, height: 400)
         candidate.isReleasedWhenClosed = false
         candidate.center()
-        window = candidate
+        host = AuxiliaryWindowHost(window: candidate, onClose: { host = nil })
         candidate.makeKeyAndOrderFront(nil)
+    }
+
+    /// 关掉历史窗口（关窗即释放；测试 / 关停用）。
+    static func close() {
+        host?.window.close()
     }
 }
 

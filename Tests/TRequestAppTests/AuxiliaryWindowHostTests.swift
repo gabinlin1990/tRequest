@@ -1,0 +1,67 @@
+import XCTest
+import AppKit
+import TRequestCore
+@testable import TRequestApp
+
+/// 辅助窗口「关窗即释放」的宿主（Q5 / W1）：`windowWillClose` 清空持有者引用，且只触发一次。
+/// 不打开任何窗口（不 `makeKeyAndOrderFront`、不弹 GUI）：只构造一个不显示的空窗口验证回调与释放。
+@MainActor
+final class AuxiliaryWindowHostTests: XCTestCase {
+
+    func testWindowWillCloseClearsHostReferenceOnce() {
+        var host: AuxiliaryWindowHost?
+        var closeCount = 0
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+        window.isReleasedWhenClosed = false
+        host = AuxiliaryWindowHost(window: window) {
+            closeCount += 1
+            host = nil
+        }
+        XCTAssertNotNil(host)
+        XCTAssertTrue(window.delegate === host, "宿主自己当 NSWindowDelegate")
+
+        // 关窗：delegate 回调 → 静态引用清空（窗口随之可释放）
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+        XCTAssertEqual(closeCount, 1)
+        XCTAssertNil(host, "关窗后不再静态持有 → 窗口 / hosting controller / 视图一起释放")
+
+        // 再调一次：回调已取走，不会重复清一次
+        let hostBefore = host
+        host = nil
+        if let delegate = window.delegate {
+            delegate.windowWillClose?(Notification(name: NSWindow.willCloseNotification, object: window))
+        }
+        XCTAssertEqual(closeCount, 1, "关窗回调只触发一次")
+        XCTAssertNil(hostBefore)
+        window.delegate = nil
+    }
+
+    func testAllAuxiliaryWindowsDeclareIdentifiersAndCloseHelpers() {
+        // 5 个辅助窗口都有唯一标识（AppModel 用标识判断 ⌘Z 落点）+ 关窗入口
+        let identifiers = [
+            HistoryWindow.windowIdentifier,
+            CredentialManagerWindow.windowIdentifier,
+            EnvironmentManagerWindow.windowIdentifier,
+            HelpWindow.windowIdentifier
+        ]
+        XCTAssertEqual(Set(identifiers).count, identifiers.count, "辅助窗口标识不能重复")
+        // 没打开过窗口时 close() 是安全的空操作
+        HistoryWindow.close()
+        CredentialManagerWindow.close()
+        EnvironmentManagerWindow.close()
+        HelpWindow.close()
+        CurlImportWindow.close()
+    }
+
+    func testEditorUndoLimitConstants() {
+        XCTAssertEqual(CodeTextLimits.undoLevels, 50, "编辑器自带撤销栈上限 50（W5 / Q6）")
+        XCTAssertEqual(CodeTextLimits.undoLevels, WorkspaceUndoHistory.maxUndoLevels)
+        XCTAssertGreaterThan(CodeTextLimits.highlightCharacterLimit, 0)
+        XCTAssertGreaterThan(CodeTextLimits.visibleHighlightPadding, 0)
+    }
+}

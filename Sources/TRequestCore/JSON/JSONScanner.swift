@@ -28,24 +28,57 @@ func isJSONPunctuationUnit(_ u: UInt16) -> Bool {
 
 // MARK: - 词法扫描
 
+/// UTF-16 码元的只读视图：直接读 `NSString.character(at:)`，不把整段文本复制成 `[UInt16]`
+/// （200k 字符就是 400 KB 的临时数组，见 `docs/MEMORY.md` §6.2 H1）。
+struct UTF16Units {
+    private let ns: NSString
+    let count: Int
+
+    init(_ text: String) {
+        let ns = text as NSString
+        self.ns = ns
+        self.count = ns.length
+    }
+
+    init(_ ns: NSString) {
+        self.ns = ns
+        self.count = ns.length
+    }
+
+    subscript(index: Int) -> UInt16 { ns.character(at: index) }
+}
+
+/// 一个高亮用的 token：只记类型和范围，**不造 String**（`JSONToken.text` 在高亮路径上没人用）。
+public struct JSONTokenRange: Equatable, Sendable {
+    public let kind: JSONTokenKind
+    /// 在源文本里的 UTF-16 码元范围（和 `NSRange` / `NSAttributedString` 的偏移一致）。
+    public let range: NSRange
+
+    public init(kind: JSONTokenKind, range: NSRange) {
+        self.kind = kind
+        self.range = range
+    }
+}
+
 extension JSONTools {
 
-    /// 把文本切成高亮用的 token。
+    /// 把文本切成高亮用的 token（只给类型 + 范围，不分配字符串）。
     ///
     /// 容错优先：不完整 / 非法 JSON（编辑器里正在输入的内容）也返回已有 token，不抛错、不崩。
-    /// 每个 token 的 `range` 是 UTF-16 码元偏移；所有 token 首尾相接、不重叠，恰好覆盖整个输入
-    /// （`tokens.map(\.text).joined() == 原文本`）。
-    public static func tokenize(_ text: String) -> [JSONToken] {
-        let units = Array(text.utf16)
+    /// 所有 token 首尾相接、不重叠，恰好覆盖整个输入（`ranges.map(\.range).reduce(0) { $0 + $1.length } == 文本长度`）。
+    /// 高亮路径用这个；需要 token 原文（报错文案等）用 `tokenize(_:)` 或自己按 `range` 取。
+    public static func tokenizeRanges(_ text: String) -> [JSONTokenRange] {
+        tokenizeRanges(UTF16Units(text))
+    }
+
+    static func tokenizeRanges(_ units: UTF16Units) -> [JSONTokenRange] {
         let count = units.count
-        let ns = text as NSString
-        var tokens: [JSONToken] = []
+        var tokens: [JSONTokenRange] = []
         tokens.reserveCapacity(max(8, count / 3))
         var i = 0
 
         func emit(_ kind: JSONTokenKind, _ start: Int, _ end: Int) {
-            let range = NSRange(location: start, length: end - start)
-            tokens.append(JSONToken(kind: kind, range: range, text: ns.substring(with: range)))
+            tokens.append(JSONTokenRange(kind: kind, range: NSRange(location: start, length: end - start)))
         }
 
         while i < count {
@@ -75,12 +108,7 @@ extension JSONTools {
             } else if isWordStartUnit(unit) { // 字母 / _
                 let start = i
                 while i < count, isWordUnit(units[i]) { i += 1 }
-                let word = ns.substring(with: NSRange(location: start, length: i - start))
-                switch word {
-                case "true", "false": emit(.bool, start, i)
-                case "null": emit(.null, start, i)
-                default: emit(.invalid, start, i)
-                }
+                emit(wordKind(units, from: start, to: i), start, i)
             } else if isJSONPunctuationUnit(unit) {
                 emit(.punctuation, i, i + 1)
                 i += 1
@@ -96,6 +124,40 @@ extension JSONTools {
         }
         return tokens
     }
+
+    /// 把文本切成带原文的 token（校验器 / 报错文案 / 测试用）。
+    ///
+    /// 高亮路径别用这个：每个 token 都会 `substring` 出一份 `String`（H1）；用 `tokenizeRanges(_:)`。
+    /// 每个 token 的 `range` 是 UTF-16 码元偏移；所有 token 首尾相接、不重叠，恰好覆盖整个输入
+    /// （`tokens.map(\.text).joined() == 原文本`）。
+    public static func tokenize(_ text: String) -> [JSONToken] {
+        let ns = text as NSString
+        return tokenizeRanges(UTF16Units(ns)).map { token in
+            JSONToken(kind: token.kind, range: token.range, text: ns.substring(with: token.range))
+        }
+    }
+
+    /// 关键字（`true` / `false` / `null`）判定：按码元直接比，不造字符串。
+    private static func wordKind(_ units: UTF16Units, from start: Int, to end: Int) -> JSONTokenKind {
+        switch end - start {
+        case 4:
+            if units[start] == 0x74, units[start + 1] == 0x72, units[start + 2] == 0x75, units[start + 3] == 0x65 {
+                return .bool // true
+            }
+            if units[start] == 0x6E, units[start + 1] == 0x75, units[start + 2] == 0x6C, units[start + 3] == 0x6C {
+                return .null // null
+            }
+            return .invalid
+        case 5:
+            if units[start] == 0x66, units[start + 1] == 0x61, units[start + 2] == 0x6C,
+               units[start + 3] == 0x73, units[start + 4] == 0x65 {
+                return .bool // false
+            }
+            return .invalid
+        default:
+            return .invalid
+        }
+    }
 }
 
 // MARK: - 字符串 / 数字扫描
@@ -103,7 +165,7 @@ extension JSONTools {
 /// 扫一个字符串字面量（`units[start] == '"'`）。
 /// 返回结束位置（不包含）和是否合法：必须闭合、转义合法、不能有裸控制字符（含换行）。
 /// 不合法时也尽量只消费到「出问题的地方」为止（遇到裸换行就停，让后面几行还能正常高亮）。
-func scanStringLiteral(_ units: [UInt16], from start: Int) -> (end: Int, valid: Bool) {
+func scanStringLiteral(_ units: UTF16Units, from start: Int) -> (end: Int, valid: Bool) {
     let n = units.count
     var i = start + 1
     var valid = true
@@ -151,7 +213,7 @@ func scanStringLiteral(_ units: [UInt16], from start: Int) -> (end: Int, valid: 
 /// 扫一个数字字面量（`units[start]` 是 `-` 或数字）。
 /// 严格的 JSON 数字文法：`-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?`。
 /// 不合法时把后面黏着的数字 / 字母 / 点一起吞掉标成一个 invalid token。
-func scanNumberLiteral(_ units: [UInt16], from start: Int) -> (end: Int, valid: Bool) {
+func scanNumberLiteral(_ units: UTF16Units, from start: Int) -> (end: Int, valid: Bool) {
     let n = units.count
     var i = start
     var valid = true

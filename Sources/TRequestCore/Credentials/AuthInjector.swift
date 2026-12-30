@@ -100,6 +100,32 @@ public enum AuthInjector {
         return outcome
     }
 
+    /// 只判「凭证在不在 / 类型能不能注入」，**不解密**（诊断 / 界面实时提示用）。
+    ///
+    /// 与 `inject(auth:credentials:)` 的 `unresolvedCredentials` 判定一致，区别只在于：
+    /// - 不看凭证内容，所以「内容与类型对不上」这种要解密才知道的情况这里不报（发送时 `inject` 会报）；
+    /// - 不读 vault、不碰主密钥（`docs/MEMORY.md` §3.2 N3）。
+    public static func unresolvedCredentialIDs(
+        auth: APIAuthRef,
+        presence: CredentialPresenceProviding?
+    ) -> [String] {
+        guard let rawID = auth.credentialID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawID.isEmpty else {
+            return []
+        }
+        guard let presence else { return [rawID] }
+        switch presence.presence(of: rawID) {
+        case .missing:
+            return [rawID]
+        case .present(let kind):
+            switch kind {
+            case .oauth2, .customHTTP:
+                return [rawID]
+            case .basic, .bearer, .apiKey:
+                return []
+            }
+        }
+    }
+
     private static func markKindMismatch(_ credential: StoredCredential, rawID: String, into outcome: inout Outcome) {
         outcome.unresolvedCredentials = [rawID]
         let displayName = credential.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? rawID : credential.name
@@ -114,6 +140,21 @@ public enum AuthInjector {
 /// - 不是 `cred:` 开头的 key 返回 nil（交回给普通变量解析）；
 /// - 凭证缺失 / 解不开返回 nil（解析器会把它记进未解析凭证并原样保留占位符）。
 public enum CredentialPlaceholder {
+    /// 诊断专用的占位符解析器：只看凭证在不在（不解密）。
+    ///
+    /// 返回的「值」是空串——`RequestPreparer.diagnose` 只统计 `{{cred:id}}` 有没有解析出来，
+    /// 不看解析结果是什么。`presence == nil` 时返回 nil（按「没有凭证来源」处理，全部记未解析）。
+    public static func makePresenceProvider(presence: CredentialPresenceProviding?) -> VariableResolver.PlaceholderProvider? {
+        guard let presence else { return nil }
+        return { key in
+            guard key.hasPrefix(VariableResolver.credentialPrefix) else { return nil }
+            let id = String(key.dropFirst(VariableResolver.credentialPrefix.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, presence.presence(of: id).exists else { return nil }
+            return ""
+        }
+    }
+
     /// 造一个给 `VariableResolver.extraProvider` 用的占位符解析器；`credentials == nil` 时返回 nil。
     public static func makeProvider(credentials: CredentialProviding?) -> VariableResolver.PlaceholderProvider? {
         guard let credentials else { return nil }

@@ -73,7 +73,9 @@ final class AppModel: ObservableObject {
     /// 当前环境 id（nil = 无环境）。切换后立即生效，并记到项目的 `.trequest/state.json`（不进 Git）。
     @Published var selectedEnvironmentID: UUID? {
         didSet {
-            guard !isApplyingProjectState, oldValue != selectedEnvironmentID else { return }
+            guard oldValue != selectedEnvironmentID else { return }
+            scheduleVariableHintRefresh()
+            guard !isApplyingProjectState else { return }
             persistSelectedEnvironment()
         }
     }
@@ -138,7 +140,16 @@ final class AppModel: ObservableObject {
     /// multipart 的分片行（文本 / 文件）。
     @Published var draftMultipartParts: [DraftMultipartPart] = []
     /// binary 请求体的 base64 内容。
-    @Published var draftBinaryBase64: String = ""
+    /// 变化时算一次字节数缓存（`draftBinaryByteCount`）：视图只读缓存，不在 SwiftUI body 里
+    /// 对整串 base64 `trim` + `Data(base64Encoded:)` 解密一遍（审计 Q4）。
+    @Published var draftBinaryBase64: String = "" {
+        didSet {
+            guard oldValue != draftBinaryBase64 else { return }
+            updateDraftBinaryByteCount()
+        }
+    }
+    /// 当前二进制请求体的字节数（`draftBinaryBase64` 变化时算一次，视图直接读）。
+    @Published private(set) var draftBinaryByteCount: Int = 0
     /// 二进制文件当前的文件名（只在本次会话展示用，不进模型）。
     @Published var draftBinaryFileName: String = ""
     /// 读二进制文件时的内联错误（太大 / 读不了 / 空文件）。
@@ -178,6 +189,9 @@ final class AppModel: ObservableObject {
     /// 下载进度（`isSending` 时由进度回调驱动；完成 / 失败 / 取消清空）。
     @Published var downloadProgress: HTTPDownloadProgress?
     @Published var responseError: String?
+    /// 最近一次发送「请求准备」阶段的告警（非法请求头被跳过、脱敏占位符被跳过等，来自 `RequestPreparation.warnings`）。
+    /// 小字提示、不弹窗、不拦发送；开始新发送 / 换请求 / 取消时清空。
+    @Published private(set) var preparationWarnings: [String] = []
     @Published var isSending: Bool = false
     /// 当前响应 / 最近一次发送的执行结果（脚本日志、脚本错误、断言结果、context 变更）；
     /// 开始新发送、切换请求、换项目、取消 / 网络失败时清掉（前置脚本中止发送时保留，用来展示脚本错误）。
@@ -227,6 +241,8 @@ final class AppModel: ObservableObject {
     private var historyStore: RequestHistoryStore?
     private var sendTask: Task<Void, Never>?
     private var autosaveTask: Task<Void, Never>?
+    /// 变量提示的 0.3 秒防抖任务（Q2：不在 SwiftUI body 里逐键重算）。
+    private var variableHintTask: Task<Void, Never>?
     /// 程序化改选区时跳过「按选区变化猜主项」的启发式。
     private var isApplyingSelection = false
     /// 载入项目 / 恢复本地状态期间改 `selectedEnvironmentID` 不回写磁盘。
@@ -319,12 +335,15 @@ final class AppModel: ObservableObject {
         // 换项目前先把上一个项目还没落盘的环境变量改动写掉（写到旧 store）。
         flushEnvironmentSaves()
 
+        // 换项目：在途请求直接作废（Q9：旧响应不写进新项目的界面）。
+        abortInFlightSend()
         var working = incoming
         projectURL = incoming.rootURL
         warnings = []
         response = nil
         responseError = nil
         executionResult = nil
+        preparationWarnings = []
 
         var meta: ProjectMeta?
         do {
@@ -457,6 +476,8 @@ final class AppModel: ObservableObject {
     }
 
     /// 发送当前草稿：先用当前环境把 `{{变量}}` 解析成最终请求（未定义变量保持原样、由请求区的提示条提示），再发出去。
+    ///
+    /// 双发策略：`isSending` 期间**禁止并发发送**（这里直接忽略；要重发先 `cancel()`）。
     func send() {
         guard !isSending else { return }
         startSend(request: draftRequest(), environment: selectedEnvironment, persistDraftAfterSuccess: true)
@@ -465,71 +486,121 @@ final class AppModel: ObservableObject {
     /// 发送一条请求并记录历史（成功 / 失败都记一条带结果摘要；取消不记）。
     ///
     /// 走 `RequestExecution` 编排（见 `docs/ARCHITECTURE.md` §3）：
-    /// 前置脚本 + 请求准备（同步，出错直接报错不发送）→ `HTTPClient.send` → 后置脚本 + 声明式断言。
-    /// 没有脚本 / 断言时与旧行为完全一致（不读响应体前缀、不多跑任何东西）。
+    /// 阶段 1 前置脚本 + 请求准备（**后台线程**：JS 执行、变量解析、multipart 文件分片落盘都不占主线程，Q10）
+    /// → 项目外文件确认（安全审计 M3）→ `HTTPClient.send` → 阶段 2 后置脚本 + 声明式断言（后台）。
+    ///
+    /// 代次（Q1）：每次发送拿一个 `sendGeneration`；成功 / 失败 / 准备失败 / 取消的**所有**回调都先校验
+    /// 代次仍是当前代次才改状态——取消后立刻重发、切走请求、换项目，旧任务的迟到结果一律丢弃，
+    /// 不会覆写新状态、也不会把 `isSending` 改错。
+    ///
     /// - 记录用的是**发送那一刻**的 `request` 快照（不是草稿后续改动）；
-    /// - 历史写失败只在 `message` 里提示，不打断发送流程（响应照常显示）。
+    /// - 历史写失败只在 `message` 里提示，不打断发送流程（响应照常显示）；
+    /// - 读取项目目录外文件的请求在发送前要确认（默认按钮「取消」）；用户取消 → 不发送、不记历史。
     private func startSend(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
+        // 兜底：调用方（send / replayHistoryEntry）都保证当前没有在途发送；万一有，旧任务直接作废。
+        sendTask?.cancel()
+
+        sendGeneration &+= 1
+        let generation = sendGeneration
         responseError = nil
         response = nil
         executionResult = nil
         downloadProgress = nil
-        sendGeneration &+= 1
-        let generation = sendGeneration
+        preparationWarnings = []
+        isSending = true
 
         // 超时秒数在「设置」里改（@AppStorage 键 requestTimeoutSeconds）。
         let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
         let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
 
         let startedAt = Date()
-        // 阶段 1：前置脚本 + 变量解析准备（同步，不发网络）。
-        let scriptPreparation: ExecutionPreparation
-        do {
-            scriptPreparation = try RequestExecution.prepare(
-                request,
-                environment: environment,
-                context: contextVariables,
-                credentials: credentialLookup,
-                scriptCredentialProvider: scriptCredentialProvider
-            )
-        } catch {
-            let errorText = "请求失败：\(describe(error))"
-            responseError = errorText
-            _ = appendHistory(RequestHistoryEntry.failure(
-                request: request,
-                errorMessage: errorText,
-                durationMs: nil,
-                environment: environment
-            ))
-            return
+        // 一次发送的凭证解密缓存（Q11 / N3）：同 id 只解一次，发送结束随这次调用释放。
+        let credentials = CredentialCache(credentialVault)
+        let scriptCredentialProvider: (@Sendable (String) -> String?) = { id in
+            credentials.credential(id: id)?.secretValue
         }
+        let context = contextVariables
+        let cacheDirectory = responseCacheDirectory()
+        let projectDirectory = projectURL
+        let uploadStorage = urlSessionConfiguration
 
-        // 前置脚本已经跑过：先把它对 context 的变更落到运行时上下文（后面发送失败 / 取消也保留）。
-        applyContext(scriptPreparation.context)
-
-        if scriptPreparation.isAborted {
-            // 前置脚本出错（语法 / 运行期 / 超时）→ 中止发送，结果里保留脚本错误与出错前的日志 / context。
-            let reason = scriptPreparation.abortedBy?.message ?? "未知错误"
-            let errorText = "前置脚本出错，已中止发送：\(reason)"
-            responseError = errorText
-            executionResult = RequestExecution.abortedResult(scriptPreparation)
-            message = errorText
-            let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
-            _ = appendHistory(RequestHistoryEntry.failure(
-                request: scriptPreparation.request,
-                errorMessage: errorText,
-                durationMs: elapsedMs,
-                environment: environment
-            ))
-            return
-        }
-        guard let preparation = scriptPreparation.preparation else { return }
-
-        isSending = true
-        // 响应体流式落盘到项目 `.trequest/cache/`（没打开项目时落系统临时目录）。
-        let client = HTTPClient(configuration: urlSessionConfiguration, storageDirectory: responseCacheDirectory())
         sendTask = Task { [weak self] in
+            // 阶段 1：前置脚本 + 变量解析准备（后台线程；取消后结果直接丢弃）。
+            let prepareResult: Result<ExecutionPreparation, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try RequestExecution.prepare(
+                        request,
+                        environment: environment,
+                        context: context,
+                        credentials: credentials,
+                        scriptCredentialProvider: scriptCredentialProvider,
+                        limits: .default,
+                        bodyStorageDirectory: cacheDirectory,
+                        projectDirectory: projectDirectory
+                    )
+                }
+            }.value
+
+            guard let self, self.sendGeneration == generation else { return }
+
+            let scriptPreparation: ExecutionPreparation
+            switch prepareResult {
+            case .success(let value):
+                scriptPreparation = value
+            case .failure(let error):
+                let errorText = "请求失败：\(self.describe(error))"
+                guard self.finishSendAttempt(generation) else { return }
+                self.responseError = errorText
+                _ = self.appendHistory(RequestHistoryEntry.failure(
+                    request: request,
+                    errorMessage: errorText,
+                    durationMs: nil,
+                    environment: environment
+                ))
+                return
+            }
+
+            // 前置脚本已经跑过：先把它对 context 的变更落到运行时上下文（后面发送失败 / 取消也保留）。
+            self.applyContext(scriptPreparation.context)
+
+            if scriptPreparation.isAborted {
+                // 前置脚本出错（语法 / 运行期 / 超时）→ 中止发送，结果里保留脚本错误与出错前的日志 / context。
+                let reason = scriptPreparation.abortedBy?.message ?? "未知错误"
+                let errorText = "前置脚本出错，已中止发送：\(reason)"
+                guard self.finishSendAttempt(generation) else { return }
+                self.responseError = errorText
+                self.executionResult = RequestExecution.abortedResult(scriptPreparation)
+                self.message = errorText
+                let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
+                _ = self.appendHistory(RequestHistoryEntry.failure(
+                    request: scriptPreparation.request,
+                    errorMessage: errorText,
+                    durationMs: elapsedMs,
+                    environment: environment
+                ))
+                return
+            }
+            guard let preparation = scriptPreparation.preparation else {
+                _ = self.finishSendAttempt(generation)
+                return
+            }
+            // 准备阶段的告警（非法请求头被跳过、脱敏占位符被跳过等）：小字提示，不弹窗、不拦发送。
+            self.preparationWarnings = preparation.warnings
+
+            // 安全（M3）：请求会读项目目录之外的文件 → 发送前确认（默认按钮「取消」）。
+            // 用户取消：不发送、不记历史（历史只记真发出去的请求）。
+            if !preparation.externalFilePaths.isEmpty,
+               !self.confirmExternalFileAccess(preparation.externalFilePaths) {
+                let text = "已取消发送：请求要读取项目目录外的文件，未确认"
+                guard self.finishSendAttempt(generation) else { return }
+                self.responseError = text
+                self.message = text
+                return
+            }
+
             do {
+                // 响应体流式落盘到项目 `.trequest/cache/`（没打开项目时落系统临时目录）。
+                let client = HTTPClient(configuration: uploadStorage, storageDirectory: self.responseCacheDirectory())
                 let result = try await client.send(preparation, timeout: timeout, progress: { [weak self] bytesReceived, expectedBytes in
                     Task { @MainActor [weak self] in
                         guard let self, self.isSending, self.sendGeneration == generation else { return }
@@ -539,17 +610,17 @@ final class AppModel: ObservableObject {
                         )
                     }
                 })
+                // 发送过程中被取消 / 切走：这次响应作废（Q1 / Q9）——不写 UI、不记历史。
+                guard self.sendGeneration == generation else { return }
                 // 阶段 2：后置脚本 + 声明式断言（读响应体前缀 / 跑 JS，离开主线程做）。
                 let execution = await Task.detached(priority: .userInitiated) {
                     RequestExecution.complete(scriptPreparation, response: result)
                 }.value
-                guard let self else { return }
-                self.finishSendGeneration()
+                guard self.finishSendAttempt(generation) else { return }
                 self.response = result
                 self.executionResult = execution
                 self.applyContext(execution.context)
                 self.responseError = nil
-                self.isSending = false
                 self.message = Self.responseSummary(result: result, execution: execution)
                 _ = self.appendHistory(RequestHistoryEntry.success(
                     request: request,
@@ -561,19 +632,16 @@ final class AppModel: ObservableObject {
                     self.persistDraft(announce: false)
                 }
             } catch is CancellationError {
-                guard let self else { return }
                 // 取消不记历史（没有结果的半次请求，留着只会污染列表）。
-                self.finishSendGeneration()
+                // 代次已变（用户取消 / 切走 / 新发送）时这里什么都不做：状态由取消 / 新发送那一方负责。
+                guard self.finishSendAttempt(generation) else { return }
                 self.executionResult = nil
                 self.responseError = "请求已取消"
-                self.isSending = false
             } catch {
-                guard let self else { return }
                 let errorText = "请求失败：\(self.describe(error))"
-                self.finishSendGeneration()
+                guard self.finishSendAttempt(generation) else { return }
                 self.executionResult = nil
                 self.responseError = errorText
-                self.isSending = false
                 let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
                 _ = self.appendHistory(RequestHistoryEntry.failure(
                     request: request,
@@ -584,6 +652,30 @@ final class AppModel: ObservableObject {
                 ))
             }
         }
+    }
+
+    /// 结束一次发送尝试：只有仍是当前代次才生效（清 `isSending` / 任务 / 进度，并把代次 +1 丢弃迟到回调）。
+    /// 返回 false = 这次尝试已被取消 / 被新发送取代，调用方必须原样返回、不要改任何状态（Q1）。
+    @discardableResult
+    private func finishSendAttempt(_ generation: Int) -> Bool {
+        guard sendGeneration == generation else { return false }
+        isSending = false
+        sendTask = nil
+        downloadProgress = nil
+        sendGeneration &+= 1
+        return true
+    }
+
+    /// 中断在途请求（切请求 / 换项目 / 关闭项目 / 重置草稿时调）：任务取消、代次作废、状态清干净。
+    /// 不写「请求已取消」之类的错误——调用方紧接着要展示的是新选中的请求（Q9）。
+    func abortInFlightSend() {
+        guard sendTask != nil || isSending else { return }
+        sendTask?.cancel()
+        sendTask = nil
+        sendGeneration &+= 1
+        isSending = false
+        downloadProgress = nil
+        preparationWarnings = []
     }
 
     /// 状态行摘要：响应状态码 + 耗时；有断言 / 脚本错误时补一句。
@@ -598,18 +690,12 @@ final class AppModel: ObservableObject {
         return text
     }
 
-    /// 脚本里 `credential(id)` 桥接：按 id 从本机凭证仓库取 `secretValue`（与 `{{cred:id}}` 同值；查不到返回 nil）。
-    /// 只在脚本运行期间调用，不落盘、不进历史。
-    private var scriptCredentialProvider: (@Sendable (String) -> String?)? {
-        let vault = credentialVault
-        return { id in vault.credential(id: id)?.secretValue }
-    }
-
     /// 把执行结果里的 context 写回运行时上下文并落盘（只在有变化时写盘）。
     private func applyContext(_ updated: [String: String]) {
         guard updated != contextVariables else { return }
         contextVariables = updated
         persistLocalState()
+        scheduleVariableHintRefresh()
     }
 
     /// 清空运行时上下文变量（环境菜单 / 脚本 tab 的「清除上下文变量」；写盘，可重开恢复为空）。
@@ -618,22 +704,52 @@ final class AppModel: ObservableObject {
         guard !contextVariables.isEmpty else { return false }
         contextVariables = [:]
         persistLocalState()
+        scheduleVariableHintRefresh()
         message = "已清空上下文变量"
         return true
     }
 
-    /// 结束一次发送：代次 +1（丢弃迟到的进度回调）并清空进度条。
-    private func finishSendGeneration() {
-        sendGeneration &+= 1
-        downloadProgress = nil
-    }
-
-    /// 取消进行中的请求。
+    /// 取消进行中的请求。立即生效：`isSending` 置 false、任务取消、代次 +1（旧任务的一切迟到回调作废）。
     func cancel() {
+        guard sendTask != nil || isSending else { return }
         sendTask?.cancel()
         sendTask = nil
+        sendGeneration &+= 1
         isSending = false
-        finishSendGeneration()
+        downloadProgress = nil
+        executionResult = nil
+        responseError = "请求已取消"
+    }
+
+    /// 发送前的「读取项目目录外文件」确认（安全审计 M3）。`externalFilePaths` 非空才会调；
+    /// 返回 true = 用户确认「仍要发送」。默认弹 `NSAlert`（默认按钮「取消」）；单测注入闭包。
+    var confirmExternalFileAccess: ([ExternalFileReference]) -> Bool = { references in
+        AppModel.presentExternalFileAlert(references)
+    }
+
+    /// 项目外文件确认弹窗：列出路径 / 大小 / 字段名；**默认按钮是「取消」**，「仍要发送」是次要按钮（极端安全默认）。
+    static func presentExternalFileAlert(_ references: [ExternalFileReference]) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "请求要读取项目目录之外的文件"
+        var lines = references.prefix(8).map { reference -> String in
+            let size = reference.byteCount.map { "，\(BodyEditorSupport.formatByteCount($0))" } ?? "，文件不存在或不可读"
+            let field = reference.fieldName.isEmpty ? "" : "（字段 \(reference.fieldName)）"
+            return "• \(reference.path)\(field)\(size)"
+        }
+        if references.count > 8 {
+            lines.append("… 等 \(references.count) 个文件")
+        }
+        alert.informativeText = """
+        \(lines.joined(separator: "\n"))
+
+        这些文件不在当前项目目录里，发送时会被读出来上传。请确认路径是你想上传的。
+        """
+        let cancelButton = alert.addButton(withTitle: "取消")
+        cancelButton.keyEquivalent = "\r"
+        let sendButton = alert.addButton(withTitle: "仍要发送")
+        sendButton.keyEquivalent = ""
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     // MARK: - 响应体按需读取（懒分类 / 懒文本 / 懒解析）
@@ -728,7 +844,8 @@ final class AppModel: ObservableObject {
     private func appendHistory(_ entry: RequestHistoryEntry) -> Bool {
         guard let historyStore else { return true }
         do {
-            historyEntries = try historyStore.append(entry)
+            // Q3 / N4：用内存里的列表追加，不再每次 `load()` 整份重读历史文件（写一次盘，读 0 次）。
+            historyEntries = try historyStore.append(entry, to: historyEntries)
             return true
         } catch {
             message = "历史记录写入失败：\(describe(error))"
@@ -741,7 +858,9 @@ final class AppModel: ObservableObject {
     @discardableResult
     func replayHistoryEntry(id: UUID) -> Bool {
         guard !isSending, let entry = historyEntries.first(where: { $0.id == id }) else { return false }
-        startSend(request: entry.request, environment: selectedEnvironment, persistDraftAfterSuccess: false)
+        // 脱敏历史：`request` 快照里敏感头 / query 是占位符（••••），重放要用 `replayRequest`（去掉这些占位符，
+        // 别把「••••」当真实值发出去）——凭证靠请求里的凭证引用 / 用户补上。
+        startSend(request: entry.replayRequest, environment: selectedEnvironment, persistDraftAfterSuccess: false)
         return true
     }
 
@@ -758,7 +877,8 @@ final class AppModel: ObservableObject {
         flushDraftQuietly()
 
         let anchorID = primaryRequestID ?? selectedRequestIDs.first
-        let snapshot = entry.request
+        // 与重放一致：用脱敏快照的 `replayRequest`（去掉值为「••••」的敏感头 / query 参数，别把占位符存回项目）。
+        let snapshot = entry.replayRequest
         var createdID: UUID?
         var createdName = snapshot.name
         let ok = applyCollectionChange(named: "从历史载入请求") { collections in
@@ -821,6 +941,8 @@ final class AppModel: ObservableObject {
     // MARK: - 草稿 ↔ 模型
 
     private func resetDraft() {
+        abortInFlightSend()
+        preparationWarnings = []
         draftID = UUID()
         draftName = "新请求"
         draftMethod = .get
@@ -834,6 +956,7 @@ final class AppModel: ObservableObject {
         draftPostResponseScript = ""
         draftAssertions = []
         draftIsPersisted = false
+        refreshVariableHintNow()
     }
 
     /// 清掉各请求体类型的编辑缓冲（重新载入草稿 / 重置草稿时调，避免上一条请求的内容串进来）。
@@ -874,9 +997,22 @@ final class AppModel: ObservableObject {
         case .multipart:
             return draftMultipartParts.isEmpty ? .none : .multipart(draftMultipartParts.map(\.multipartPart))
         case .binary:
-            let base64 = draftBinaryBase64.trimmingCharacters(in: .whitespacesAndNewlines)
-            return base64.isEmpty ? .none : .binary(base64: base64)
+            // Q4：不每次 `trim` 整串（20 MB base64 每次调用都复制一份）。空判定只看首字节，
+            // 首 / 尾真有空白才裁；正常路径零复制（COW 共享）。
+            let base64 = draftBinaryBase64
+            guard let first = base64.utf8.first else { return .none }
+            let trailing = base64.utf8.last ?? first
+            if Self.isASCIIWhitespace(first) || Self.isASCIIWhitespace(trailing) {
+                let trimmed = base64.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? .none : .binary(base64: trimmed)
+            }
+            return .binary(base64: base64)
         }
+    }
+
+    /// ASCII 空白字节（base64 文本里可能出现的 `trim` 目标）。
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0B || byte == 0x0C
     }
 
     // MARK: - 请求体：二进制文件选择
@@ -884,9 +1020,10 @@ final class AppModel: ObservableObject {
     /// 二进制请求体单文件上限（20 MB，与 `BodyEditorSupport.binaryFileSizeLimit` 一致）。
     static let binaryFileSizeLimit = BodyEditorSupport.binaryFileSizeLimit
 
-    /// 当前二进制请求体的字节数（由 base64 解出来算）。
-    var draftBinaryByteCount: Int {
-        BodyEditorSupport.base64DecodedByteCount(draftBinaryBase64)
+    /// 当前二进制请求体的字节数（缓存：由 `draftBinaryBase64.didSet` 算一次，视图只读它）。
+    private func updateDraftBinaryByteCount() {
+        let count = BodyEditorSupport.base64DecodedByteCount(draftBinaryBase64)
+        if draftBinaryByteCount != count { draftBinaryByteCount = count }
     }
 
     /// 选文件（NSOpenPanel）→ 后台读盘转 base64。
@@ -959,6 +1096,9 @@ final class AppModel: ObservableObject {
 
     /// 主项变了 / 外部恢复后重新载入草稿。
     private func loadDraftFromSelection() {
+        // 切选中要取消在途请求（Q9）：旧响应不写到新选中的请求上。
+        abortInFlightSend()
+        preparationWarnings = []
         guard let selected = primaryRequestID else {
             resetDraft()
             return
@@ -998,6 +1138,8 @@ final class AppModel: ObservableObject {
         response = nil
         responseError = nil
         executionResult = nil
+        preparationWarnings = []
+        refreshVariableHintNow()
     }
 
     private func findRequest(id: UUID) -> APIRequest? {
@@ -1674,17 +1816,41 @@ final class AppModel: ObservableObject {
         return environments.first { $0.id == id }
     }
 
-    /// 当前草稿 + 当前环境下没解析出来的占位符（实时；nil 表示全都能解析）。
-    /// 只扫占位符字符串，不编码请求体、不读文件，放在请求区给一条不打扰的提示。
-    /// 带凭证仓库：`{{cred:id}}` 与 `draftAuth` 引用的凭证在不在也会提示（凭证缺失 →「未解析凭证：id」）。
-    /// 运行时上下文变量（`contextVariables`）覆盖同名环境变量（与发送时的优先级一致：context > 环境）。
-    var draftVariableHint: String? {
-        RequestPreparer.diagnose(
+    /// 当前草稿 + 当前环境下没解析出来的占位符（**缓存值**；nil 表示全都能解析）。
+    ///
+    /// 靠 `scheduleVariableHintRefresh()` 在草稿 / 环境 / 上下文 / 凭证列表变化后 0.3 秒防抖算一次
+    /// （`refreshVariableHintNow()` 立刻算），视图只读这个缓存值——不在 SwiftUI `body` 里逐键重算（审计 Q2）。
+    ///
+    /// 诊断走 `presence:`（`credentialSummaries` 的内存快照）：只判凭证在不在 / 类型能不能注入，
+    /// **不解密**（不读 vault 文件、不碰主密钥，N3）。运行时上下文覆盖同名环境变量（context > 环境）。
+    @Published private(set) var draftVariableHint: String?
+
+    /// 凭证存在性表（内存元数据，`refreshCredentialState()` 时更新；不解密）。
+    var credentialPresence: CredentialPresenceProviding {
+        CredentialPresenceTable(summaries: credentialSummaries)
+    }
+
+    /// 立刻重算变量提示（载入草稿 / 换环境 / 单测用）。
+    func refreshVariableHintNow() {
+        variableHintTask?.cancel()
+        variableHintTask = nil
+        let hint = RequestPreparer.diagnose(
             draftRequest(),
             environment: selectedEnvironment,
             overrides: contextVariables,
-            credentials: credentialLookup
+            presence: credentialPresence
         ).hint
+        if draftVariableHint != hint { draftVariableHint = hint }
+    }
+
+    /// 0.3 秒防抖重算变量提示（草稿字段 / 环境 / 上下文 / 凭证变化后调）。
+    func scheduleVariableHintRefresh() {
+        variableHintTask?.cancel()
+        variableHintTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.refreshVariableHintNow()
+        }
     }
 
     // MARK: - 凭证（用户级 vault + 项目 refs.json）
@@ -1709,6 +1875,7 @@ final class AppModel: ObservableObject {
         let snapshot = credentialVault.snapshot()
         credentialSummaries = snapshot.credentials
         credentialWarnings = snapshot.warnings
+        scheduleVariableHintRefresh()
     }
 
     func credentialSummary(id: String) -> CredentialSummary? {
@@ -1734,7 +1901,10 @@ final class AppModel: ObservableObject {
         try RequestPreparer.prepare(
             draftRequest(),
             environment: selectedEnvironment,
-            credentials: credentialLookup
+            overrides: contextVariables,
+            credentials: CredentialCache(credentialVault),
+            bodyStorageDirectory: responseCacheDirectory(),
+            projectDirectory: projectURL
         )
     }
 

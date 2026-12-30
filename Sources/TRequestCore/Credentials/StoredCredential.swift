@@ -210,6 +210,69 @@ public protocol CredentialProviding: Sendable {
     func credential(id: String) -> StoredCredential?
 }
 
+/// 凭证「在不在 + 什么类型」的只读来源（**不解密**、不碰主密钥）。
+///
+/// 界面实时提示（`RequestPreparer.diagnose`）只关心这两件事，别为了问存在性去调
+/// `CredentialProviding.credential(id:)`（那会读 vault 文件 + AES-GCM 解密，见 `docs/MEMORY.md` §3.2 N3）。
+public protocol CredentialPresenceProviding: Sendable {
+    /// 凭证存在性 + 类型（`missing` = 仓库里没有这条）。
+    func presence(of id: String) -> CredentialPresence
+}
+
+/// 一条凭证的存在性 + 类型。
+public enum CredentialPresence: Equatable, Sendable {
+    /// 仓库里没有这个 id。
+    case missing
+    /// 存在，类型是 `kind`。
+    case present(kind: CredentialKind)
+
+    /// 是否存在（不关心类型）。
+    public var exists: Bool {
+        if case .present = self { return true }
+        return false
+    }
+
+    /// 类型能不能被 `AuthInjector` 自动注入（OAuth2 / 自定义 HTTP 暂不支持）。
+    public var isInjectable: Bool {
+        guard case .present(let kind) = self else { return false }
+        switch kind {
+        case .oauth2, .customHTTP: return false
+        case .basic, .bearer, .apiKey: return true
+        }
+    }
+}
+
+/// 内存里的存在性表（元数据摘要 → 存在性；`CredentialSummary` 或测试数据构造）。
+public struct CredentialPresenceTable: CredentialPresenceProviding, Sendable {
+    private let kinds: [String: CredentialKind]
+
+    public init(kinds: [String: CredentialKind]) {
+        self.kinds = kinds
+    }
+
+    /// 用 `CredentialVault.snapshot().credentials` 这类元数据摘要构造（不解密）。
+    public init(summaries: [CredentialSummary]) {
+        var kinds: [String: CredentialKind] = [:]
+        for summary in summaries where kinds[summary.id] == nil {
+            kinds[summary.id] = summary.kind
+        }
+        self.kinds = kinds
+    }
+
+    public init(_ credentials: [StoredCredential]) {
+        var kinds: [String: CredentialKind] = [:]
+        for credential in credentials where kinds[credential.id] == nil {
+            kinds[credential.id] = credential.kind
+        }
+        self.kinds = kinds
+    }
+
+    public func presence(of id: String) -> CredentialPresence {
+        guard let kind = kinds[id] else { return .missing }
+        return .present(kind: kind)
+    }
+}
+
 /// 固定凭证表（测试 / 内存注入用）。
 public struct CredentialTable: CredentialProviding, Sendable {
     private let storage: [String: StoredCredential]

@@ -112,7 +112,7 @@ final class ResponseStreamingTests: XCTestCase {
         XCTAssertEqual(try first?.body.readAll(), Data("hello".utf8))
         XCTAssertEqual(first?.byteCount, 5)
         XCTAssertEqual(first?.body.byteCount, 5)
-        XCTAssertEqual(first?.bodyText, "hello")
+        XCTAssertEqual(first?.bodyText(), "hello")
 
         // 再发一次：新响应用新文件；旧响应释放后删除旧文件
         let second = try await client.send(APIRequest(method: .get, url: "https://api.test/hello2"), timeout: 10)
