@@ -1,10 +1,14 @@
 import Foundation
 
-/// 响应结果（M0 只要元信息 + 全量字节，大响应落盘策略留给后续里程碑）。
-public struct HTTPResponse: Sendable, Equatable {
+/// 响应结果：只持元信息 + 落盘响应体引用（`ResponseBody`），不常驻完整 `Data`。
+///
+/// 按需读取走 `body.readPrefix / readRange`，或 `HTTPResponse.readBody(range:)`；
+/// 大响应另存为直接拷贝 `body.fileURL`。`body` 是引用类型，最后一个引用释放时删除临时文件。
+public struct HTTPResponse: Sendable {
     public let statusCode: Int
     public let headers: [String: String]
-    public let body: Data
+    /// 响应体（落盘文件 + 字节数）。
+    public let body: ResponseBody
     public let durationMs: Double
     public let byteCount: Int
     public let finalURL: URL?
@@ -12,30 +16,71 @@ public struct HTTPResponse: Sendable, Equatable {
     public init(
         statusCode: Int,
         headers: [String: String],
-        body: Data,
+        body: ResponseBody,
         durationMs: Double,
-        byteCount: Int,
+        byteCount: Int? = nil,
         finalURL: URL?
     ) {
         self.statusCode = statusCode
         self.headers = headers
         self.body = body
         self.durationMs = durationMs
-        self.byteCount = byteCount
+        self.byteCount = byteCount ?? body.byteCount
         self.finalURL = finalURL
     }
 
-    /// 响应体按 UTF-8 解出的文本（界面展示用；解不出给空串）。
-    public var bodyText: String {
-        String(data: body, encoding: .utf8) ?? ""
+    /// 响应体落盘文件的 URL（等同 `body.fileURL`）。
+    public var bodyFileURL: URL { body.fileURL }
+
+    /// 读响应体前 `maxBytes` 字节。
+    public func readBody(maxBytes: Int) throws -> Data {
+        try body.readPrefix(maxBytes: maxBytes)
     }
 
-    /// 按 Content-Type 猜的解码文本，解不出时回退 UTF-8 替换非法字节。
-    public var displayText: String {
-        if let text = String(data: body, encoding: .utf8) { return text }
-        return String(decoding: body, as: UTF8.self)
+    /// 按字节范围读响应体。
+    public func readBody(range: Range<Int64>) throws -> Data {
+        try body.read(range: range)
+    }
+
+    /// 整份按 UTF-8 解码成文本（自检 / 测试用小响应；界面展示不要用——会整块读进内存）。
+    public var bodyText: String {
+        guard let data = try? body.readAll() else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 }
+
+extension HTTPResponse: Equatable {
+    /// 响应体按对象身份比较（同一份落盘文件才算同）。
+    public static func == (lhs: HTTPResponse, rhs: HTTPResponse) -> Bool {
+        lhs.statusCode == rhs.statusCode
+            && lhs.headers == rhs.headers
+            && lhs.durationMs == rhs.durationMs
+            && lhs.byteCount == rhs.byteCount
+            && lhs.finalURL == rhs.finalURL
+            && lhs.body === rhs.body
+    }
+}
+
+/// 下载进度快照（`HTTPClient.send` 的进度回调 → `AppModel.downloadProgress`）。
+public struct HTTPDownloadProgress: Equatable, Sendable {
+    public let bytesReceived: Int64
+    /// 预期总字节数（`Content-Length` / `expectedContentLength`；未知时为 nil）。
+    public let expectedBytes: Int64?
+
+    public init(bytesReceived: Int64, expectedBytes: Int64?) {
+        self.bytesReceived = bytesReceived
+        self.expectedBytes = expectedBytes
+    }
+
+    /// 0...1 的进度；总长度未知时为 nil（界面显示已下载字节数）。
+    public var fraction: Double? {
+        guard let expectedBytes, expectedBytes > 0 else { return nil }
+        return min(1, max(0, Double(bytesReceived) / Double(expectedBytes)))
+    }
+}
+
+/// 进度回调：已下载字节数 + 预期总字节数（未知为 nil）。
+public typealias HTTPProgressHandler = @Sendable (_ bytesReceived: Int64, _ expectedBytes: Int64?) -> Void
 
 /// 重定向策略。
 public enum HTTPRedirectPolicy: Sendable, Equatable {
@@ -65,17 +110,36 @@ public enum HTTPClientError: Error, LocalizedError, CustomStringConvertible {
     }
 }
 
-/// `URLSession` 封装：注入变量、编码请求体、发送、把响应变成 `HTTPResponse`。
+/// `URLSession` 封装：注入变量、编码请求体、发送、把响应**流式落盘**成 `HTTPResponse`。
 ///
 /// 配置可注入，便于单测用 `URLProtocol` stub 拦截（不绑真实 socket）。
+///
+/// 响应体不整块进内存：`URLSessionDataDelegate` 每收到一块数据就写进落盘文件
+/// （`storageDirectory` 下的 `response-<uuid>.body`；没传时用系统临时目录的 `tRequest-response-cache/`）。
+/// 取消 / 超时 / 网络错误 / 写盘失败都会删掉写了一半的临时文件。
+///
 /// 取消：调用方取消承载 `send` 的 Task 即可（内部会在取消时 `task.cancel()`）。
 public struct HTTPClient: @unchecked Sendable {
     public let configuration: URLSessionConfiguration
     public let redirectPolicy: HTTPRedirectPolicy
+    /// 响应体落盘目录（nil = 系统临时目录下的默认缓存目录）。
+    public let storageDirectory: URL?
+    /// 进度回调的最小间隔（秒）；0 = 每次收到数据都回调。
+    public let progressInterval: TimeInterval
 
-    public init(configuration: URLSessionConfiguration = .ephemeral, redirectPolicy: HTTPRedirectPolicy = .follow) {
+    public init(
+        configuration: URLSessionConfiguration = .ephemeral,
+        redirectPolicy: HTTPRedirectPolicy = .follow,
+        storageDirectory: URL? = nil,
+        progressInterval: TimeInterval = 0.1
+    ) {
+        // 规则 N1：不使用 URL 缓存（ephemeral 默认仍带 500 KB 内存缓存）。
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.configuration = configuration
         self.redirectPolicy = redirectPolicy
+        self.storageDirectory = storageDirectory
+        self.progressInterval = progressInterval
     }
 
     /// 发送请求。
@@ -89,41 +153,47 @@ public struct HTTPClient: @unchecked Sendable {
     ///   - timeout: 单请求超时秒数。
     ///   - redirectPolicy: 覆盖实例默认重定向策略。
     ///   - credentials: 凭证来源（`{{cred:<id>}}` 占位符 + `request.auth` 认证注入）。
+    ///   - progress: 下载进度回调（已收到字节数 / 预期总字节数；按 `progressInterval` 节流）。
     public func send(
         _ request: APIRequest,
         variables: [String: String] = [:],
         timeout: TimeInterval = 60,
         redirectPolicy: HTTPRedirectPolicy? = nil,
-        credentials: CredentialProviding? = nil
+        credentials: CredentialProviding? = nil,
+        progress: HTTPProgressHandler? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
         let preparation = try RequestPreparer.prepare(request, variables: variables, credentials: credentials)
-        return try await send(preparation, timeout: timeout, redirectPolicy: redirectPolicy)
+        return try await send(preparation, timeout: timeout, redirectPolicy: redirectPolicy, progress: progress)
     }
 
     /// 直接发送已经准备好的请求（变量已解析，见 `RequestPreparer.prepare`）。
     public func send(
         _ preparation: RequestPreparation,
         timeout: TimeInterval = 60,
-        redirectPolicy: HTTPRedirectPolicy? = nil
+        redirectPolicy: HTTPRedirectPolicy? = nil,
+        progress: HTTPProgressHandler? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
 
         let urlRequest = preparation.makeURLRequest(timeout: timeout)
         let policy = redirectPolicy ?? self.redirectPolicy
-        let delegate = RedirectPolicyDelegate(policy: policy)
+
+        let directory = storageDirectory ?? ResponseBody.defaultDirectory()
+        ResponseBody.prepareCacheDirectory(directory)
+        let destination = ResponseBody.makeTemporaryFileURL(in: directory)
+
+        let gate = ProgressGate(interval: progressInterval, handler: progress)
+        let delegate = StreamingResponseDelegate(policy: policy, destinationURL: destination, progressGate: gate)
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         let startedAt = DispatchTime.now().uptimeNanoseconds
-        let (data, urlResponse) = try await perform(session: session, request: urlRequest)
+        let outcome = try await performStreaming(session: session, request: urlRequest, delegate: delegate)
         let finishedAt = DispatchTime.now().uptimeNanoseconds
         let durationMs = Double(finishedAt - startedAt) / 1_000_000.0
 
-        guard let httpResponse = urlResponse as? HTTPURLResponse else {
-            throw HTTPClientError.nonHTTPResponse
-        }
-
+        let httpResponse = outcome.response
         var headers: [String: String] = [:]
         for (key, value) in httpResponse.allHeaderFields {
             if let key = key as? String {
@@ -133,12 +203,13 @@ public struct HTTPClient: @unchecked Sendable {
             }
         }
 
+        let body = ResponseBody(fileURL: outcome.fileURL, byteCount: outcome.byteCount, ownsFile: true)
         return HTTPResponse(
             statusCode: httpResponse.statusCode,
             headers: headers,
-            body: data,
+            body: body,
             durationMs: durationMs,
-            byteCount: data.count,
+            byteCount: outcome.byteCount,
             finalURL: httpResponse.url ?? urlRequest.url
         )
     }
@@ -155,27 +226,18 @@ public struct HTTPClient: @unchecked Sendable {
         try RequestPreparer.prepare(request, resolver: resolver).makeURLRequest(timeout: timeout)
     }
 
-    // MARK: - 发送（支持取消）
+    // MARK: - 发送（流式落盘 + 可取消）
 
-    private func perform(session: URLSession, request: URLRequest) async throws -> (Data, URLResponse) {
+    private func performStreaming(
+        session: URLSession,
+        request: URLRequest,
+        delegate: StreamingResponseDelegate
+    ) async throws -> StreamedResponse {
         let box = TaskBox()
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, URLResponse), Error>) in
-                let task = session.dataTask(with: request) { data, response, error in
-                    if let error {
-                        if let urlError = error as? URLError, urlError.code == .cancelled {
-                            continuation.resume(throwing: CancellationError())
-                        } else {
-                            continuation.resume(throwing: error)
-                        }
-                        return
-                    }
-                    guard let response else {
-                        continuation.resume(throwing: HTTPClientError.emptyResponse)
-                        return
-                    }
-                    continuation.resume(returning: (data ?? Data(), response))
-                }
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<StreamedResponse, Error>) in
+                delegate.attach(continuation: continuation)
+                let task = session.dataTask(with: request)
                 box.set(task)
                 task.resume()
             }
@@ -185,13 +247,20 @@ public struct HTTPClient: @unchecked Sendable {
     }
 }
 
+/// 流式下载完成后的结果（文件已经写完并关闭）。
+private struct StreamedResponse: Sendable {
+    let response: HTTPURLResponse
+    let fileURL: URL
+    let byteCount: Int
+}
+
 /// 线程安全地持有 dataTask，保证「取消」与「启动」的先后顺序不影响结果。
 private final class TaskBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var task: URLSessionDataTask?
+    private var task: URLSessionTask?
     private var cancelled = false
 
-    func set(_ task: URLSessionDataTask) {
+    func set(_ task: URLSessionTask) {
         lock.lock()
         let alreadyCancelled = cancelled
         self.task = task
@@ -208,12 +277,120 @@ private final class TaskBox: @unchecked Sendable {
     }
 }
 
-/// 重定向策略代理：`.none` 时不跟随（把 3xx 原样返回）。
-private final class RedirectPolicyDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let policy: HTTPRedirectPolicy
+/// 进度节流：首次立即回调，之后间隔至少 `interval` 秒（0 = 不节流）。
+private final class ProgressGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let interval: TimeInterval
+    private let handler: HTTPProgressHandler?
+    private var lastEmitUptime: UInt64?
 
-    init(policy: HTTPRedirectPolicy) {
+    init(interval: TimeInterval, handler: HTTPProgressHandler?) {
+        self.interval = interval
+        self.handler = handler
+    }
+
+    func emit(received: Int64, expected: Int64?) {
+        guard let handler else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        lock.lock()
+        if let last = lastEmitUptime, interval > 0 {
+            let elapsed = Double(now - last) / 1_000_000_000
+            if elapsed < interval {
+                lock.unlock()
+                return
+            }
+        }
+        lastEmitUptime = now
+        lock.unlock()
+        handler(received, expected)
+    }
+}
+
+/// `URLSessionDataDelegate`：收到 response 时建落盘文件，收到数据块就写盘，完成 / 失败 / 取消时恢复 continuation。
+/// 同时处理重定向策略（`.none` 时不跟随，把 3xx 原样返回）。
+private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let policy: HTTPRedirectPolicy
+    private let destinationURL: URL
+    private let progressGate: ProgressGate
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<StreamedResponse, Error>?
+    private var httpResponse: HTTPURLResponse?
+    private var fileHandle: FileHandle?
+    private var bytesWritten: Int = 0
+    private var expectedBytes: Int64?
+    private var writeError: Error?
+    private var finished = false
+
+    init(policy: HTTPRedirectPolicy, destinationURL: URL, progressGate: ProgressGate) {
         self.policy = policy
+        self.destinationURL = destinationURL
+        self.progressGate = progressGate
+    }
+
+    func attach(continuation: CheckedContinuation<StreamedResponse, Error>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(with: HTTPClientError.nonHTTPResponse)
+            return
+        }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destinationURL.path) {
+            try? fm.removeItem(at: destinationURL)
+        }
+        guard fm.createFile(atPath: destinationURL.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: destinationURL) else {
+            completionHandler(.cancel)
+            finish(with: CocoaError(.fileWriteUnknown))
+            return
+        }
+        lock.lock()
+        httpResponse = http
+        fileHandle = handle
+        let expected = http.expectedContentLength
+        expectedBytes = expected > 0 ? expected : nil
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard !finished, let handle = fileHandle else {
+            lock.unlock()
+            return
+        }
+        do {
+            try handle.write(contentsOf: data)
+            bytesWritten += data.count
+        } catch {
+            writeError = error
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        let total = Int64(bytesWritten)
+        let expected = expectedBytes
+        lock.unlock()
+        progressGate.emit(received: total, expected: expected)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            finish(with: error)
+        } else {
+            finishSuccessfully()
+        }
     }
 
     func urlSession(
@@ -229,5 +406,66 @@ private final class RedirectPolicyDelegate: NSObject, URLSessionTaskDelegate, @u
         case .none:
             completionHandler(nil)
         }
+    }
+
+    // MARK: - 结束
+
+    private func finishSuccessfully() {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        let handle = fileHandle
+        fileHandle = nil
+        let response = httpResponse
+        let written = bytesWritten
+        let error = writeError
+        lock.unlock()
+
+        try? handle?.close()
+
+        if let error {
+            failAndCleanup(error: error, continuation: continuation)
+            return
+        }
+        guard let response else {
+            failAndCleanup(error: HTTPClientError.emptyResponse, continuation: continuation)
+            return
+        }
+        continuation?.resume(returning: StreamedResponse(response: response, fileURL: destinationURL, byteCount: written))
+    }
+
+    private func finish(with error: Error) {
+        let mapped: Error
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            mapped = CancellationError()
+        } else {
+            mapped = error
+        }
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        let handle = fileHandle
+        fileHandle = nil
+        let writeError = self.writeError
+        lock.unlock()
+
+        try? handle?.close()
+        failAndCleanup(error: writeError ?? mapped, continuation: continuation)
+    }
+
+    /// 失败 / 取消 / 超时：删掉写了一半的临时文件。
+    private func failAndCleanup(error: Error, continuation: CheckedContinuation<StreamedResponse, Error>?) {
+        try? FileManager.default.removeItem(at: destinationURL)
+        continuation?.resume(throwing: error)
     }
 }

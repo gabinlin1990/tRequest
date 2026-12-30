@@ -200,40 +200,37 @@ public extension RequestHistoryEntry {
 
 /// 历史里的响应预览：把响应体裁成 ≤ 4096 字符的文本；二进制 / 空响应 / 非法 UTF-8 不存预览。
 public enum RequestHistoryPreview {
+    /// 生成预览时最多从响应体文件读的字节数（4 KB）。
+    public static let previewByteLimit = 4096
+
     /// 生成预览。
     ///
     /// - 空 body → nil；
     /// - 二进制（含 NUL / 控制字符，或不是合法 UTF-8）→ nil（不存乱码，也不存原始字节）；
-    /// - 文本 → 最多 `characterLimit` 个字符，**只在需要的前缀上解码**（最多 `characterLimit × 4` 字节），
-    ///   不会因为几百 MB 的响应体把所有字节都拷成字符串。
+    /// - 文本 → 只从落盘文件读前 `previewByteLimit`（4 KB）字节（不读全文），解出后按 `Character` 截到 `characterLimit`。
     public static func make(
         contentType: String?,
-        body: Data,
+        body: ResponseBody,
         characterLimit: Int = RequestHistoryEntry.previewCharacterLimit
     ) -> String? {
-        guard !body.isEmpty, characterLimit > 0 else { return nil }
-        // 二进制特征（与 ResponseBodyDisplay.decodeText 一致）：NUL / 除 \t \n \f \r 外的控制字符
-        for byte in body {
-            if byte < 0x09 || (byte > 0x0D && byte < 0x20) || byte == 0x7F {
-                return nil
-            }
-        }
-        // 只取足够解出 characterLimit 个字符的字节前缀（UTF-8 一个字符最多 4 字节）
-        let maxBytes = min(body.count, characterLimit * 4)
-        var slice = body.prefix(maxBytes)
-        var decoded: String?
-        // 前缀可能切在多字节字符中间：最多往回退 3 个字节再解
-        for _ in 0..<4 {
-            guard !slice.isEmpty else { break }
-            if let text = String(data: Data(slice), encoding: .utf8) {
-                decoded = text
-                break
-            }
-            slice = slice.dropLast(1)
-        }
-        // 全是非法 UTF-8 字节（退到空也没解出来）→ 当二进制，不存预览
-        guard let decoded, !decoded.isEmpty else { return nil }
+        guard body.byteCount > 0, characterLimit > 0 else { return nil }
+        let readLength = min(body.byteCount, previewByteLimit)
+        guard let prefix = try? body.readPrefix(maxBytes: readLength), !prefix.isEmpty else { return nil }
+        // 二进制特征（与 ResponseBodyDisplay 一致）：NUL / 除 \t \n \f \r 外的控制字符
+        if ResponseBodyDisplay.containsBinaryControlBytes(prefix) { return nil }
+        // 前缀可能切在多字节字符中间（decodeUTF8Prefix 会去掉不完整尾部；非法 UTF-8 返回 nil）
+        guard let decoded = ResponseBodyDisplay.decodeUTF8Prefix(prefix), !decoded.isEmpty else { return nil }
         return String(decoded.prefix(characterLimit))
+    }
+
+    /// 小段字节的便利重载（单测 / 内部小数据用；写临时文件后走同一条落盘路径）。
+    public static func make(
+        contentType: String?,
+        body data: Data,
+        characterLimit: Int = RequestHistoryEntry.previewCharacterLimit
+    ) -> String? {
+        guard !data.isEmpty, let responseBody = try? ResponseBody(data: data) else { return nil }
+        return make(contentType: contentType, body: responseBody, characterLimit: characterLimit)
     }
 }
 
