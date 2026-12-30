@@ -115,6 +115,11 @@ final class ImportExportAppModelTests: XCTestCase {
 
     // MARK: - OpenAPI 导入
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testOpenAPIImportStagesPreviewThenWritesCollectionsPerTag() async throws {
         let root = makeTemporaryDirectory()
         let model = openEmptyProject(root)

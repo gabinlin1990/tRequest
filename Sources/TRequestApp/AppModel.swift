@@ -72,10 +72,18 @@ struct ResponseTextViewState: Equatable {
 /// 界面状态（全部在 MainActor 上）。所有错误只提示，不崩。
 @MainActor
 final class AppModel: ObservableObject {
+    // MARK: - 界面语言（i18n）
+
+    /// 当前界面语言设置（读 `UserDefaults.appLanguage`；由设置窗 `setAppLanguage` 改写）。
+    /// `@Published`：语言一变，观察 AppModel 的 SwiftUI 视图（主窗 / 设置 / 各辅助窗）全部重算文案。
+    @Published var appLanguage: AppLanguage = L10n.language
+    /// 监听 `L10n.didChangeNotification`（UserDefaults / 测试 override 变化）的观察者。
+    @MainActor private var languageObserver: NSObjectProtocol?
+
     // MARK: - 项目
 
     @Published var projectURL: URL?
-    @Published var projectName: String = "未打开项目"
+    @Published var projectName: String = L10n.t("未打开项目", "No Project")
     @Published var collections: [CollectionGroup] = []
     @Published var sidebarSections: [SidebarSection] = []
     @Published var environments: [APIEnvironment] = []
@@ -128,13 +136,13 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
-    @Published private(set) var undoMenuTitle = "撤销"
-    @Published private(set) var redoMenuTitle = "重做"
+    @Published private(set) var undoMenuTitle = L10n.t("撤销", "Undo")
+    @Published private(set) var redoMenuTitle = L10n.t("重做", "Redo")
 
     // MARK: - 草稿（当前编辑中的请求）
 
     @Published var draftID: UUID = UUID()
-    @Published var draftName: String = "新请求"
+    @Published var draftName: String = L10n.t("新请求", "New Request")
     @Published var draftMethod: HTTPMethod = .get
     /// 请求模式：HTTP（普通请求）或 SSE（Server-Sent Events 事件流）。跟随草稿自动保存进请求模型。
     @Published var draftRequestMode: RequestMode = .http
@@ -328,7 +336,7 @@ final class AppModel: ObservableObject {
         } catch {
             if !cookiePersistFailureAnnounced {
                 cookiePersistFailureAnnounced = true
-                message = "Cookie 写入失败：\(describe(error))"
+                message = L10n.t("Cookie 写入失败：\(describe(error))", "Failed to write cookies: \(describe(error))")
             }
         }
     }
@@ -352,7 +360,9 @@ final class AppModel: ObservableObject {
         cookieJar.removeAll()
         saveCookieJar()
         cookieCount = 0
-        message = removed > 0 ? "已清空 \(removed) 条 Cookie" : "Cookie 已经是空的"
+        message = removed > 0
+            ? L10n.t("已清空 \(removed) 条 Cookie", "Cleared \(removed) cookie(s)")
+            : L10n.t("Cookie 已经是空的", "The cookie jar is already empty")
         return removed
     }
 
@@ -504,11 +514,52 @@ final class AppModel: ObservableObject {
     static let bodyPreviewLimit = ResponseBodyDisplay.defaultCharacterLimit
 
     init() {
+        installLanguageObserver()
         // 开发 / 自动化用：环境变量 TREQUEST_PROJECT_PATH 指到一个项目目录时，启动即打开它
         //（目录里没有 project.json 就新建一个）。不设这个变量时行为和以前一样。
         if let path = ProcessInfo.processInfo.environment["TREQUEST_PROJECT_PATH"], !path.isEmpty {
             openOrCreateProject(at: URL(fileURLWithPath: path))
         }
+    }
+
+    deinit {
+        if let languageObserver {
+            NotificationCenter.default.removeObserver(languageObserver)
+        }
+    }
+
+    // MARK: - 界面语言切换
+
+    /// 设置窗改语言：写 UserDefaults + 发通知（值真的变了才发）→ 刷新本模型的文案状态。
+    func setAppLanguage(_ language: AppLanguage) {
+        L10n.language = language
+        syncLanguageState()
+    }
+
+    /// 挂上 `L10n.didChangeNotification`：不管语言是从设置窗还是外部（UserDefaults / 测试 override）变的，
+    /// 本模型的 `appLanguage` 与存下来的文案（未打开项目标题 / 撤销重做菜单标题）都跟着刷新。
+    private func installLanguageObserver() {
+        appLanguage = L10n.language
+        languageObserver = NotificationCenter.default.addObserver(
+            forName: L10n.didChangeNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.syncLanguageState() }
+            } else {
+                Task { @MainActor in self?.syncLanguageState() }
+            }
+        }
+    }
+
+    /// 文案语言变化后的状态同步（幂等）：`appLanguage`、未打开项目时的占位标题、撤销 / 重做菜单标题。
+    /// 已存下的普通状态消息（`message`）按当时语言生成，不重写——切语言后重开或再操作会刷新。
+    func syncLanguageState() {
+        let current = L10n.language
+        if appLanguage != current { appLanguage = current }
+        if projectURL == nil, projectName != L10n.t("未打开项目", "No Project") {
+            projectName = L10n.t("未打开项目", "No Project")
+        }
+        refreshUndoState()
     }
 
     /// 打开已有项目；目录还是空的就新建（不弹面板）。
@@ -520,7 +571,7 @@ final class AppModel: ObservableObject {
                 apply(store: try ProjectStore.createProject(at: url, name: url.lastPathComponent, initGit: false))
             }
         } catch {
-            message = "打开项目失败：\(describe(error))"
+            message = L10n.t("打开项目失败：\(describe(error))", "Failed to open project: \(describe(error))")
         }
     }
 
@@ -529,38 +580,38 @@ final class AppModel: ObservableObject {
     /// 新建项目（NSSavePanel 选目录）。
     func createProject() {
         let panel = NSSavePanel()
-        panel.title = "新建 tRequest 项目"
-        panel.message = "选择新项目的文件夹位置与名称"
+        panel.title = L10n.t("新建 tRequest 项目", "New tRequest Project")
+        panel.message = L10n.t("选择新项目的文件夹位置与名称", "Choose the folder and name for the new project")
         panel.nameFieldStringValue = "tRequestProject"
         panel.canCreateDirectories = true
-        panel.prompt = "创建"
+        panel.prompt = L10n.t("创建", "Create")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let store = try ProjectStore.createProject(at: url, name: url.lastPathComponent, initGit: true)
             apply(store: store)
-            message = "已创建项目：\(url.path)"
+            message = L10n.t("已创建项目：\(url.path)", "Created project: \(url.path)")
         } catch {
-            message = "创建项目失败：\(describe(error))"
+            message = L10n.t("创建项目失败：\(describe(error))", "Failed to create project: \(describe(error))")
         }
     }
 
     /// 打开已有项目（NSOpenPanel 选目录）。
     func openProject() {
         let panel = NSOpenPanel()
-        panel.title = "打开 tRequest 项目"
-        panel.message = "选择包含 project.json 的项目目录"
+        panel.title = L10n.t("打开 tRequest 项目", "Open tRequest Project")
+        panel.message = L10n.t("选择包含 project.json 的项目目录", "Choose the project folder that contains project.json")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.prompt = "打开"
+        panel.prompt = L10n.t("打开", "Open")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let store = try ProjectStore.loadProject(at: url)
             apply(store: store)
-            message = "已打开项目：\(url.path)"
+            message = L10n.t("已打开项目：\(url.path)", "Opened project: \(url.path)")
         } catch {
-            message = "打开项目失败：\(describe(error))"
+            message = L10n.t("打开项目失败：\(describe(error))", "Failed to open project: \(describe(error))")
         }
     }
 
@@ -588,7 +639,7 @@ final class AppModel: ObservableObject {
         do {
             meta = try working.loadMeta()
         } catch {
-            message = "读取 project.json 失败：\(describe(error))"
+            message = L10n.t("读取 project.json 失败：\(describe(error))", "Failed to read project.json: \(describe(error))")
         }
         projectName = meta?.name ?? incoming.rootURL.lastPathComponent
 
@@ -636,14 +687,14 @@ final class AppModel: ObservableObject {
     /// 新建请求（放进第一个集合；没有集合就建一个"默认集合"）。
     func newRequest() {
         guard store != nil else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return
         }
         flushDraftQuietly()
-        let request = APIRequest(name: "新请求", method: .get, url: "https://httpbin.org/get")
-        let ok = applyCollectionChange(named: "新建请求") { collections in
+        let request = APIRequest(name: L10n.t("新请求", "New Request"), method: .get, url: "https://httpbin.org/get")
+        let ok = applyCollectionChange(named: L10n.t("新建请求", "New Request")) { collections in
             if collections.isEmpty {
-                collections.append(CollectionGroup(name: "默认集合"))
+                collections.append(CollectionGroup(name: L10n.t("默认集合", "Default Collection")))
             }
             collections[0].items.append(.request(request))
             return true
@@ -653,22 +704,22 @@ final class AppModel: ObservableObject {
             collapsedCollectionIDs.remove(firstCollectionID)
         }
         applySelection([request.id], primary: request.id)
-        message = "已新建请求「\(request.name)」"
+        message = L10n.t("已新建请求「\(request.name)」", "Created request “\(request.name)”")
     }
 
     /// 把草稿写回集合树并落盘；成功返回 true。`announce` 控制是否更新提示文案。
     @discardableResult
     func persistDraft(announce: Bool) -> Bool {
         guard let store else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return false
         }
         guard draftIsPersisted else {
-            message = "当前没有选中已保存的请求"
+            message = L10n.t("当前没有选中已保存的请求", "No saved request is selected")
             return false
         }
         if draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            message = "请求名不能为空"
+            message = L10n.t("请求名不能为空", "Request name cannot be empty")
             return false
         }
         let request = draftRequest()
@@ -679,18 +730,18 @@ final class AppModel: ObservableObject {
             do {
                 try store.save(collection: updated[index])
             } catch {
-                message = "保存失败：\(describe(error))"
+                message = L10n.t("保存失败：\(describe(error))", "Failed to save: \(describe(error))")
                 return false
             }
             touched = true
         }
         guard touched else {
-            message = "当前请求不在任何集合里，未能保存"
+            message = L10n.t("当前请求不在任何集合里，未能保存", "This request is not in any collection, so it could not be saved")
             return false
         }
         collections = updated
         rebuildSidebar()
-        if announce { message = "已保存「\(request.name)」" }
+        if announce { message = L10n.t("已保存「\(request.name)」", "Saved “\(request.name)”") }
         // 显式保存（⌘S）后刷新 Git 状态；自动保存不刷新（避免每次停键都起 git 子进程）。
         if announce { refreshGitStatus() }
         return true
@@ -832,7 +883,7 @@ final class AppModel: ObservableObject {
             case .success(let value):
                 scriptPreparation = value
             case .failure(let error):
-                let errorText = "请求失败：\(self.describe(error))"
+                let errorText = L10n.t("请求失败：\(self.describe(error))", "Request failed: \(self.describe(error))")
                 guard self.finishSendAttempt(generation) else { return }
                 self.responseError = errorText
                 _ = self.appendHistory(RequestHistoryEntry.failure(
@@ -849,8 +900,8 @@ final class AppModel: ObservableObject {
 
             if scriptPreparation.isAborted {
                 // 前置脚本出错（语法 / 运行期 / 超时）→ 中止发送，结果里保留脚本错误与出错前的日志 / context。
-                let reason = scriptPreparation.abortedBy?.message ?? "未知错误"
-                let errorText = "前置脚本出错，已中止发送：\(reason)"
+                let reason = scriptPreparation.abortedBy?.message ?? L10n.t("未知错误", "Unknown Error")
+                let errorText = L10n.t("前置脚本出错，已中止发送：\(reason)", "Pre-request script error — sending aborted: \(reason)")
                 guard self.finishSendAttempt(generation) else { return }
                 self.responseError = errorText
                 self.executionResult = RequestExecution.abortedResult(scriptPreparation)
@@ -875,7 +926,7 @@ final class AppModel: ObservableObject {
             // 用户取消：不发送、不记历史（历史只记真发出去的请求）。
             if !preparation.externalFilePaths.isEmpty,
                !self.confirmExternalFileAccess(preparation.externalFilePaths) {
-                let text = "已取消发送：请求要读取项目目录外的文件，未确认"
+                let text = L10n.t("已取消发送：请求要读取项目目录外的文件，未确认", "Sending cancelled: the request reads files outside the project folder and was not confirmed")
                 guard self.finishSendAttempt(generation) else { return }
                 self.responseError = text
                 self.message = text
@@ -932,10 +983,10 @@ final class AppModel: ObservableObject {
                 // 代次已变（用户取消 / 切走 / 新发送）时这里什么都不做：状态由取消 / 新发送那一方负责。
                 guard self.finishSendAttempt(generation) else { return }
                 self.executionResult = nil
-                self.responseError = "请求已取消"
+                self.responseError = L10n.t("请求已取消", "Request cancelled")
                 self.saveCookieJar()
             } catch {
-                let errorText = "请求失败：\(self.describe(error))"
+                let errorText = L10n.t("请求失败：\(self.describe(error))", "Request failed: \(self.describe(error))")
                 guard self.finishSendAttempt(generation) else { return }
                 // 失败 / 超时前重定向中间响应的 Set-Cookie 可能已经存进 jar：照样落盘。
                 self.saveCookieJar()
@@ -1035,7 +1086,7 @@ final class AppModel: ObservableObject {
             case .success(let value):
                 scriptPreparation = value
             case .failure(let error):
-                let errorText = "请求失败：\(self.describe(error))"
+                let errorText = L10n.t("请求失败：\(self.describe(error))", "Request failed: \(self.describe(error))")
                 guard self.finishSSEAttempt(generation) else { return }
                 self.failSSE(errorText)
                 _ = self.appendHistory(RequestHistoryEntry.failure(
@@ -1050,8 +1101,8 @@ final class AppModel: ObservableObject {
             self.applyContext(scriptPreparation.context)
 
             if scriptPreparation.isAborted {
-                let reason = scriptPreparation.abortedBy?.message ?? "未知错误"
-                let errorText = "前置脚本出错，已中止发送：\(reason)"
+                let reason = scriptPreparation.abortedBy?.message ?? L10n.t("未知错误", "Unknown Error")
+                let errorText = L10n.t("前置脚本出错，已中止发送：\(reason)", "Pre-request script error — sending aborted: \(reason)")
                 guard self.finishSSEAttempt(generation) else { return }
                 self.failSSE(errorText)
                 self.executionResult = RequestExecution.abortedResult(scriptPreparation)
@@ -1073,7 +1124,7 @@ final class AppModel: ObservableObject {
 
             if !preparation.externalFilePaths.isEmpty,
                !self.confirmExternalFileAccess(preparation.externalFilePaths) {
-                let text = "已取消发送：请求要读取项目目录外的文件，未确认"
+                let text = L10n.t("已取消发送：请求要读取项目目录外的文件，未确认", "Sending cancelled: the request reads files outside the project folder and was not confirmed")
                 guard self.finishSSEAttempt(generation) else { return }
                 self.failSSE(text)
                 self.message = text
@@ -1093,7 +1144,7 @@ final class AppModel: ObservableObject {
                         self.sseStream?.statusCode = info.statusCode
                         self.sseStream?.headers = info.headers
                         self.sseStream?.finalURL = info.finalURL?.absoluteString
-                        self.message = "SSE 已连接 · \(info.statusCode)"
+                        self.message = L10n.t("SSE 已连接 · \(info.statusCode)", "SSE connected · \(info.statusCode)")
                     case .event(let event):
                         self.appendSSEEvent(event, generation: generation)
                     case .skippedEvent(let totalSkipped):
@@ -1107,7 +1158,7 @@ final class AppModel: ObservableObject {
                 self.sseStream?.phase = .closed
                 self.sseStream?.endedAt = Date()
                 let count = self.sseStream?.totalEventCount ?? 0
-                self.message = "SSE 流已结束（共 \(count) 个事件）"
+                self.message = L10n.t("SSE 流已结束（共 \(count) 个事件）", "SSE stream ended (\(count) events)")
                 self.recordSSEHistory(
                     request: request,
                     snapshot: self.sseStream,
@@ -1174,7 +1225,7 @@ final class AppModel: ObservableObject {
         if let sseError = error as? SSEClientError {
             return sseError.description
         }
-        return "SSE 连接失败：\(describe(error))"
+        return L10n.t("SSE 连接失败：\(describe(error))", "SSE connection failed: \(describe(error))")
     }
 
     /// 记一条 SSE 请求历史（不存响应体 / 事件流全文：`byteCount` / `responsePreview` 都留空）。
@@ -1216,7 +1267,7 @@ final class AppModel: ObservableObject {
         if sseStream?.endedAt == nil { sseStream?.endedAt = Date() }
         // 连接建立时（2xx 响应头）收到的 Set-Cookie 已存进 jar：停止后落盘。
         saveCookieJar()
-        message = "已停止 SSE 流"
+        message = L10n.t("已停止 SSE 流", "SSE stream stopped")
     }
 
     /// 清空当前 SSE 流已显示的事件（不断开连接；计数从 0 重新开始）。
@@ -1227,7 +1278,7 @@ final class AppModel: ObservableObject {
         sseStream?.totalEventCount = 0
         sseStream?.droppedEventCount = 0
         sseStream?.skippedEventCount = 0
-        message = "已清空 SSE 事件"
+        message = L10n.t("已清空 SSE 事件", "Cleared SSE events")
     }
 
     /// 结束一次发送尝试：只有仍是当前代次才生效（清 `isSending` / 任务 / 进度，并把代次 +1 丢弃迟到回调）。
@@ -1262,12 +1313,15 @@ final class AppModel: ObservableObject {
 
     /// 状态行摘要：响应状态码 + 耗时；有断言 / 脚本错误时补一句。
     private static func responseSummary(result: HTTPResponse, execution: ExecutionResult) -> String {
-        var text = "响应 \(result.statusCode) · \(String(format: "%.0f", result.durationMs)) ms"
+        var text = L10n.t(
+            "响应 \(result.statusCode) · \(String(format: "%.0f", result.durationMs)) ms",
+            "Response \(result.statusCode) · \(String(format: "%.0f", result.durationMs)) ms"
+        )
         if let summary = execution.assertionSummary {
             text += " · \(summary)"
         }
         if execution.scriptError != nil {
-            text += " · 脚本出错"
+            text += L10n.t(" · 脚本出错", " · Script error")
         }
         return text
     }
@@ -1287,7 +1341,7 @@ final class AppModel: ObservableObject {
         contextVariables = [:]
         persistLocalState()
         scheduleVariableHintRefresh()
-        message = "已清空上下文变量"
+        message = L10n.t("已清空上下文变量", "Cleared context variables")
         return true
     }
 
@@ -1309,7 +1363,7 @@ final class AppModel: ObservableObject {
         isSending = false
         downloadProgress = nil
         executionResult = nil
-        responseError = "请求已取消"
+        responseError = L10n.t("请求已取消", "Request cancelled")
     }
 
     /// 发送前的「读取项目目录外文件」确认（安全审计 M3）。`externalFilePaths` 非空才会调；
@@ -1322,23 +1376,23 @@ final class AppModel: ObservableObject {
     static func presentExternalFileAlert(_ references: [ExternalFileReference]) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "请求要读取项目目录之外的文件"
+        alert.messageText = L10n.t("请求要读取项目目录之外的文件", "This request reads files outside the project folder")
         var lines = references.prefix(8).map { reference -> String in
-            let size = reference.byteCount.map { "，\(BodyEditorSupport.formatByteCount($0))" } ?? "，文件不存在或不可读"
-            let field = reference.fieldName.isEmpty ? "" : "（字段 \(reference.fieldName)）"
+            let size = reference.byteCount.map { L10n.t("，\(BodyEditorSupport.formatByteCount($0))", ", \(BodyEditorSupport.formatByteCount($0))") } ?? L10n.t("，文件不存在或不可读", ", file missing or unreadable")
+            let field = reference.fieldName.isEmpty ? "" : L10n.t("（字段 \(reference.fieldName)）", " (field \(reference.fieldName))")
             return "• \(reference.path)\(field)\(size)"
         }
         if references.count > 8 {
-            lines.append("… 等 \(references.count) 个文件")
+            lines.append(L10n.t("… 等 \(references.count) 个文件", "… and \(references.count) files in total"))
         }
         alert.informativeText = """
         \(lines.joined(separator: "\n"))
 
-        这些文件不在当前项目目录里，发送时会被读出来上传。请确认路径是你想上传的。
+        \(L10n.t("这些文件不在当前项目目录里，发送时会被读出来上传。请确认路径是你想上传的。", "These files are outside the current project folder and will be read and uploaded when sending. Please make sure these are the paths you want to upload."))
         """
-        let cancelButton = alert.addButton(withTitle: "取消")
+        let cancelButton = alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         cancelButton.keyEquivalent = "\r"
-        let sendButton = alert.addButton(withTitle: "仍要发送")
+        let sendButton = alert.addButton(withTitle: L10n.t("仍要发送", "Send Anyway"))
         sendButton.keyEquivalent = ""
         return alert.runModal() == .alertSecondButtonReturn
     }
@@ -1452,7 +1506,7 @@ final class AppModel: ObservableObject {
             historyEntries = try historyStore.append(entry, to: historyEntries)
             return true
         } catch {
-            message = "历史记录写入失败：\(describe(error))"
+            message = L10n.t("历史记录写入失败：\(describe(error))", "Failed to write history: \(describe(error))")
             return false
         }
     }
@@ -1475,7 +1529,7 @@ final class AppModel: ObservableObject {
     @discardableResult
     func loadHistoryEntryIntoEditor(id: UUID) -> UUID? {
         guard store != nil else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return nil
         }
         guard let entry = historyEntries.first(where: { $0.id == id }) else { return nil }
@@ -1486,10 +1540,10 @@ final class AppModel: ObservableObject {
         let snapshot = entry.replayRequest
         var createdID: UUID?
         var createdName = snapshot.name
-        let ok = applyCollectionChange(named: "从历史载入请求") { collections in
+        let ok = applyCollectionChange(named: L10n.t("从历史载入请求", "Load from History")) { collections in
             let index: Int
             if collections.isEmpty {
-                collections.append(CollectionGroup(name: "默认集合"))
+                collections.append(CollectionGroup(name: L10n.t("默认集合", "Default Collection")))
                 index = 0
             } else if let anchorID, let found = collections.firstIndex(where: { $0.request(withID: anchorID) != nil }) {
                 index = found
@@ -1512,7 +1566,7 @@ final class AppModel: ObservableObject {
             collapsedCollectionIDs.remove(collectionID)
         }
         applySelection([createdID], primary: createdID)
-        message = "已从历史载入为新请求「\(createdName)」"
+        message = L10n.t("已从历史载入为新请求「\(createdName)」", "Loaded from history as a new request “\(createdName)”")
         return createdID
     }
 
@@ -1524,7 +1578,7 @@ final class AppModel: ObservableObject {
             historyEntries = try historyStore.remove(id: id)
             return true
         } catch {
-            message = "删除历史失败：\(describe(error))"
+            message = L10n.t("删除历史失败：\(describe(error))", "Failed to delete the history entry: \(describe(error))")
             return false
         }
     }
@@ -1538,7 +1592,7 @@ final class AppModel: ObservableObject {
             historyEntries = []
             return true
         } catch {
-            message = "清空历史失败：\(describe(error))"
+            message = L10n.t("清空历史失败：\(describe(error))", "Failed to clear history: \(describe(error))")
             return false
         }
     }
@@ -1549,7 +1603,7 @@ final class AppModel: ObservableObject {
         abortInFlightSend()
         preparationWarnings = []
         draftID = UUID()
-        draftName = "新请求"
+        draftName = L10n.t("新请求", "New Request")
         draftMethod = .get
         draftRequestMode = .http
         draftGraphQLEnabled = false
@@ -1643,12 +1697,12 @@ final class AppModel: ObservableObject {
     /// 非沙盒的开发构建直接可读；发布版用 `user-selected.read-only` 授权读用户选的文件。
     func chooseBinaryFile() {
         let panel = NSOpenPanel()
-        panel.title = "选择二进制请求体文件"
-        panel.message = "文件会读成 base64 存进请求 JSON（上限 20 MB）"
+        panel.title = L10n.t("选择二进制请求体文件", "Choose a Binary Request Body File")
+        panel.message = L10n.t("文件会读成 base64 存进请求 JSON（上限 20 MB）", "The file is read as base64 and stored in the request JSON (up to 20 MB)")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "选择"
+        panel.prompt = L10n.t("选择", "Choose")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await loadBinaryFile(at: url) }
     }
@@ -1668,14 +1722,17 @@ final class AppModel: ObservableObject {
             draftBinaryBase64 = base64
             draftBinaryFileName = fileName
             draftBinaryError = nil
-            message = "已选择文件：\(fileName)（\(BodyEditorSupport.formatByteCount(byteCount))）"
+            message = L10n.t("已选择文件：\(fileName)（\(BodyEditorSupport.formatByteCount(byteCount))）", "File chosen: \(fileName) (\(BodyEditorSupport.formatByteCount(byteCount)))")
             scheduleAutosave()
         case .tooLarge(let fileName, let byteCount, let limit):
-            draftBinaryError = "文件太大：\(fileName)（\(BodyEditorSupport.formatByteCount(byteCount))），上限 \(BodyEditorSupport.formatByteCount(limit))。可以改用 multipart 文件分片（发送时才读盘，文件不进项目 JSON）。"
-            message = "二进制请求体文件太大：\(fileName)"
+            draftBinaryError = L10n.t(
+                "文件太大：\(fileName)（\(BodyEditorSupport.formatByteCount(byteCount))），上限 \(BodyEditorSupport.formatByteCount(limit))。可以改用 multipart 文件分片（发送时才读盘，文件不进项目 JSON）。",
+                "File too large: \(fileName) (\(BodyEditorSupport.formatByteCount(byteCount))) — the limit is \(BodyEditorSupport.formatByteCount(limit)). Use a multipart file part instead: it is read from disk when sending and never stored in the project JSON."
+            )
+            message = L10n.t("二进制请求体文件太大：\(fileName)", "Binary request body file is too large: \(fileName)")
         case .unreadable(let fileName, let detail):
-            draftBinaryError = "读不了文件：\(fileName)（\(detail)）"
-            message = "读取文件失败：\(fileName)"
+            draftBinaryError = L10n.t("读不了文件：\(fileName)（\(detail)）", "Cannot read file: \(fileName) (\(detail))")
+            message = L10n.t("读取文件失败：\(fileName)", "Failed to read file: \(fileName)")
         }
     }
 
@@ -1703,7 +1760,7 @@ final class AppModel: ObservableObject {
             : nil
         return APIRequest(
             id: draftID,
-            name: draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名请求" : draftName,
+            name: draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.t("未命名请求", "Untitled Request") : draftName,
             method: draftMethod,
             url: draftURL,
             queryItems: queryItems,
@@ -1960,12 +2017,12 @@ final class AppModel: ObservableObject {
     func renameRequest(id: UUID, to newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            message = "请求名不能为空"
+            message = L10n.t("请求名不能为空", "Request name cannot be empty")
             return
         }
         guard let existing = request(withID: id), existing.name != trimmed else { return }
         flushDraftQuietly()
-        let ok = applyCollectionChange(named: "重命名") { collections in
+        let ok = applyCollectionChange(named: L10n.t("重命名", "Rename")) { collections in
             for index in collections.indices {
                 guard let current = collections[index].request(withID: id) else { continue }
                 var updated = current
@@ -1976,7 +2033,7 @@ final class AppModel: ObservableObject {
         }
         guard ok else { return }
         if draftID == id { draftName = trimmed }
-        message = "已重命名为「\(trimmed)」"
+        message = L10n.t("已重命名为「\(trimmed)」", "Renamed to “\(trimmed)”")
     }
 
     /// 重命名集合或分组（可撤销，动作名「重命名」）。空名字 / 名字没变不产生改动。
@@ -1986,7 +2043,7 @@ final class AppModel: ObservableObject {
         guard !trimmed.isEmpty else { return false }
         guard currentGroupName(for: id) != trimmed else { return false }
         flushDraftQuietly()
-        let ok = applyCollectionChange(named: "重命名") { collections in
+        let ok = applyCollectionChange(named: L10n.t("重命名", "Rename")) { collections in
             for index in collections.indices {
                 if collections[index].renameGroup(id: id, to: trimmed) {
                     return true
@@ -1995,7 +2052,7 @@ final class AppModel: ObservableObject {
             return false
         }
         guard ok else { return false }
-        message = "已重命名为「\(trimmed)」"
+        message = L10n.t("已重命名为「\(trimmed)」", "Renamed to “\(trimmed)”")
         return true
     }
 
@@ -2004,9 +2061,11 @@ final class AppModel: ObservableObject {
     func duplicateRequests(ids: Set<UUID>) -> Bool {
         let ordered = orderedRequestIDs(from: ids)
         guard !ordered.isEmpty else { return false }
-        let singleName = ordered.count == 1 ? (request(withID: ordered[0])?.name ?? "请求") : ""
+        let singleName = ordered.count == 1 ? (request(withID: ordered[0])?.name ?? L10n.t("请求", "Request")) : ""
         flushDraftQuietly()
-        let actionName = ordered.count > 1 ? "复制 \(ordered.count) 项" : "制作副本"
+        let actionName = ordered.count > 1
+            ? L10n.t("复制 \(ordered.count) 项", "Duplicate \(ordered.count) Items")
+            : L10n.t("制作副本", "Duplicate")
         var newIDs: [UUID] = []
         let ok = applyCollectionChange(named: actionName) { collections in
             var changed = false
@@ -2015,7 +2074,7 @@ final class AppModel: ObservableObject {
                       let original = collections[index].request(withID: id) else { continue }
                 var copy = original
                 copy.id = UUID()
-                copy.name = "\(original.name) 副本"
+                copy.name = L10n.t("\(original.name) 副本", "\(original.name) Copy")
                 guard collections[index].insertRequest(copy, after: id) else { continue }
                 newIDs.append(copy.id)
                 changed = true
@@ -2024,7 +2083,9 @@ final class AppModel: ObservableObject {
         }
         guard ok else { return false }
         applySelection(Set(newIDs), primary: newIDs.first)
-        message = ordered.count > 1 ? "已复制 \(newIDs.count) 个请求" : "已复制「\(singleName)」"
+        message = ordered.count > 1
+            ? L10n.t("已复制 \(newIDs.count) 个请求", "Duplicated \(newIDs.count) requests")
+            : L10n.t("已复制「\(singleName)」", "Duplicated “\(singleName)”")
         return true
     }
 
@@ -2046,8 +2107,10 @@ final class AppModel: ObservableObject {
         let oldPrimary = primaryRequestID
         let orderedBefore = sidebarSections.flatMap { $0.requests.map(\.id) }
         let firstDeletedIndex = orderedBefore.firstIndex(where: { targets.contains($0) }) ?? 0
-        let singleName = ordered.count == 1 ? (request(withID: ordered[0])?.name ?? "请求") : ""
-        let actionName = ordered.count > 1 ? "删除 \(ordered.count) 项" : "删除请求"
+        let singleName = ordered.count == 1 ? (request(withID: ordered[0])?.name ?? L10n.t("请求", "Request")) : ""
+        let actionName = ordered.count > 1
+            ? L10n.t("删除 \(ordered.count) 项", "Delete \(ordered.count) Items")
+            : L10n.t("删除请求", "Delete Request")
 
         let ok = applyCollectionChange(named: actionName) { collections in
             var changed = false
@@ -2085,7 +2148,9 @@ final class AppModel: ObservableObject {
         }
         let newSelection: Set<UUID> = remaining.isEmpty ? (neighbor.map { [$0] } ?? []) : remaining
         applySelection(newSelection, primary: newPrimary)
-        message = ordered.count > 1 ? "已删除 \(ordered.count) 个请求" : "已删除「\(singleName)」"
+        message = ordered.count > 1
+            ? L10n.t("已删除 \(ordered.count) 个请求", "Deleted \(ordered.count) requests")
+            : L10n.t("已删除「\(singleName)」", "Deleted “\(singleName)”")
         return true
     }
 
@@ -2113,7 +2178,7 @@ final class AppModel: ObservableObject {
 
         var createdID: UUID?
         var createdName: String?
-        let ok = applyCollectionChange(named: "新建分组") { collections in
+        let ok = applyCollectionChange(named: L10n.t("新建分组", "New Group")) { collections in
             guard let targetIdx = collections.firstIndex(where: { $0.id == targetCollectionID }) else { return false }
             // 其它集合里选中的请求先移进目标集合顶层末尾，再一起包进新分组
             for index in collections.indices where index != targetIdx {
@@ -2132,7 +2197,7 @@ final class AppModel: ObservableObject {
         collapsedCollectionIDs.remove(targetCollectionID)
         // 新建分组后把选区切到被包进去的请求上（右键未选中的行时也顺手选中）
         selectAfterAction(ordered, preferredPrimary: anchorID)
-        message = "已新建分组「\(createdName ?? "")」"
+        message = L10n.t("已新建分组「\(createdName ?? "")」", "Created group “\(createdName ?? "")”")
         return createdID
     }
 
@@ -2146,7 +2211,7 @@ final class AppModel: ObservableObject {
         if let groupID, sourceTarget.group(withID: groupID) == nil { return false }
         flushDraftQuietly()
 
-        let actionName = groupID == nil ? "移动请求" : "移动到分组"
+        let actionName = groupID == nil ? L10n.t("移动请求", "Move Request") : L10n.t("移动到分组", "Move to Group")
         let ok = applyCollectionChange(named: actionName) { collections in
             guard let targetIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
             var moved = false
@@ -2175,11 +2240,11 @@ final class AppModel: ObservableObject {
         if let groupID {
             collapsedCollectionIDs.remove(groupID)
             let groupName = collections.first(where: { $0.id == collectionID })?.group(withID: groupID)?.name
-            message = groupName.map { "已移动到分组「\($0)」" } ?? "已移动到分组"
+            message = groupName.map { L10n.t("已移动到分组「\($0)」", "Moved to group “\($0)”") } ?? L10n.t("已移动到分组", "Moved to group")
         } else {
             collapsedCollectionIDs.remove(collectionID)
             let collectionName = collections.first(where: { $0.id == collectionID })?.name ?? ""
-            message = "已移动到集合「\(collectionName)」"
+            message = L10n.t("已移动到集合「\(collectionName)」", "Moved to collection “\(collectionName)”")
         }
         selectAfterAction(ordered, preferredPrimary: primaryRequestID.flatMap { ordered.contains($0) ? $0 : nil })
         return true
@@ -2191,7 +2256,7 @@ final class AppModel: ObservableObject {
         guard !ids.isEmpty, store != nil else { return false }
         let ordered = orderedRequestIDs(from: ids)
         flushDraftQuietly()
-        let ok = applyCollectionChange(named: "移出分组") { collections in
+        let ok = applyCollectionChange(named: L10n.t("移出分组", "Remove from Group")) { collections in
             var changed = false
             for index in collections.indices {
                 if collections[index].ungroup(ids: ids) {
@@ -2201,7 +2266,7 @@ final class AppModel: ObservableObject {
             return changed
         }
         if ok {
-            message = "已移出分组"
+            message = L10n.t("已移出分组", "Removed from group")
             selectAfterAction(ordered, preferredPrimary: primaryRequestID.flatMap { ordered.contains($0) ? $0 : nil })
         }
         return ok
@@ -2213,7 +2278,7 @@ final class AppModel: ObservableObject {
         let ordered = orderedRequestIDs(from: ids).filter { $0 != targetID }
         guard !ordered.isEmpty, store != nil else { return false }
         flushDraftQuietly()
-        let ok = applyCollectionChange(named: "移动请求") { collections in
+        let ok = applyCollectionChange(named: L10n.t("移动请求", "Move Request")) { collections in
             guard let targetIdx = collections.firstIndex(where: { $0.request(withID: targetID) != nil }) else { return false }
             var movedAny = false
             for id in ordered {
@@ -2370,8 +2435,12 @@ final class AppModel: ObservableObject {
         canRedo = history.canRedo
         let undoName = history.undoActionName
         let redoName = history.redoActionName
-        undoMenuTitle = canUndo && !undoName.isEmpty ? "撤销\(undoName)" : "撤销"
-        redoMenuTitle = canRedo && !redoName.isEmpty ? "重做\(redoName)" : "重做"
+        undoMenuTitle = canUndo && !undoName.isEmpty
+            ? L10n.t("撤销\(undoName)", "Undo \(undoName)")
+            : L10n.t("撤销", "Undo")
+        redoMenuTitle = canRedo && !redoName.isEmpty
+            ? L10n.t("重做\(redoName)", "Redo \(redoName)")
+            : L10n.t("重做", "Redo")
     }
 
     // MARK: - 集合树改动的公共流程
@@ -2381,7 +2450,7 @@ final class AppModel: ObservableObject {
     @discardableResult
     func applyCollectionChange(named actionName: String, _ body: (inout [CollectionGroup]) -> Bool) -> Bool {
         guard let store else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return false
         }
         var updated = collections
@@ -2393,7 +2462,7 @@ final class AppModel: ObservableObject {
                 try store.save(collection: collection)
             }
         } catch {
-            message = "保存失败：\(describe(error))"
+            message = L10n.t("保存失败：\(describe(error))", "Failed to save: \(describe(error))")
             return false
         }
         let snapshot = WorkspaceSnapshot(
@@ -2431,7 +2500,7 @@ final class AppModel: ObservableObject {
         editingSidebarID = nil
         rebuildSidebar()
         if let writeError {
-            message = "撤销后保存失败：\(writeError)"
+            message = L10n.t("撤销后保存失败：\(writeError)", "Failed to save after undo: \(writeError)")
         }
 
         let validIDs = snapshot.selectedRequestIDs.filter { requestExists(id: $0) }
@@ -2477,7 +2546,7 @@ final class AppModel: ObservableObject {
         headers: [KeyValueItem],
         auth: APIAuthRef
     ) -> Bool {
-        let ok = applyCollectionChange(named: "修改集合设置") { collections in
+        let ok = applyCollectionChange(named: L10n.t("修改集合设置", "Change Collection Settings")) { collections in
             guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
             collections[index].variables = variables.isEmpty ? nil : variables
             collections[index].headers = headers.isEmpty ? nil : headers
@@ -2497,7 +2566,7 @@ final class AppModel: ObservableObject {
         headers: [KeyValueItem],
         auth: APIAuthRef
     ) -> Bool {
-        let ok = applyCollectionChange(named: "修改分组设置") { collections in
+        let ok = applyCollectionChange(named: L10n.t("修改分组设置", "Change Group Settings")) { collections in
             guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
             return collections[index].updateGroupSettings(
                 id: groupID,
@@ -2676,7 +2745,7 @@ final class AppModel: ObservableObject {
         do {
             try credentialVault.save(updated)
         } catch {
-            message = "保存令牌失败：\(describe(error))"
+            message = L10n.t("保存令牌失败：\(describe(error))", "Failed to save the token: \(describe(error))")
             return false
         }
         refreshCredentialState()
@@ -2689,21 +2758,24 @@ final class AppModel: ObservableObject {
     @discardableResult
     func authorizeOAuth2Credential(id: String) async -> Bool {
         guard let credential = credentialVault.credential(id: id) else {
-            message = "OAuth2 授权失败：找不到凭证"
+            message = L10n.t("OAuth2 授权失败：找不到凭证", "OAuth2 authorization failed: credential not found")
             return false
         }
         guard case .oauth2(var state) = credential.secret else {
-            message = "OAuth2 授权失败：这不是 OAuth2 凭证"
+            message = L10n.t("OAuth2 授权失败：这不是 OAuth2 凭证", "OAuth2 authorization failed: this is not an OAuth2 credential")
             return false
         }
         let configuration = state.configuration
         if let issue = configuration.validationError {
-            message = "OAuth2 授权失败：\(issue)"
+            message = L10n.t("OAuth2 授权失败：\(issue)", "OAuth2 authorization failed: \(issue)")
             return false
         }
         let redirect = configuration.redirectURI.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let callbackScheme = OAuth2Redirect.callbackScheme(for: redirect) else {
-            message = "OAuth2 授权失败：界面授权目前使用自定义 scheme 回调（例如 trequest://oauth/callback）；loopback HTTP 回调请用 OAuth2LoopbackServer"
+            message = L10n.t(
+                "OAuth2 授权失败：界面授权目前使用自定义 scheme 回调（例如 trequest://oauth/callback）；loopback HTTP 回调请用 OAuth2LoopbackServer",
+                "OAuth2 authorization failed: interactive authorization currently uses a custom-scheme callback (for example trequest://oauth/callback); use OAuth2LoopbackServer for a loopback HTTP callback"
+            )
             return false
         }
         let pkce = OAuth2PKCE.generate()
@@ -2716,7 +2788,7 @@ final class AppModel: ObservableObject {
                 state: stateToken
             )
         } catch {
-            message = "OAuth2 授权失败：\(describe(error))"
+            message = L10n.t("OAuth2 授权失败：\(describe(error))", "OAuth2 authorization failed: \(describe(error))")
             return false
         }
         let callbackURL: URL
@@ -2728,14 +2800,14 @@ final class AppModel: ObservableObject {
                 callbackURL = try await authorizer.authorize(authorizationURL: authorizationURL, callbackURLScheme: callbackScheme)
             }
         } catch {
-            message = "OAuth2 授权失败：\(describe(error))"
+            message = L10n.t("OAuth2 授权失败：\(describe(error))", "OAuth2 authorization failed: \(describe(error))")
             return false
         }
         let code: String
         do {
             code = try OAuth2Callback.parse(callbackURL: callbackURL, expectedState: stateToken)
         } catch {
-            message = "OAuth2 授权失败：\(describe(error))"
+            message = L10n.t("OAuth2 授权失败：\(describe(error))", "OAuth2 authorization failed: \(describe(error))")
             return false
         }
         let client = OAuth2Client(transport: credentialHTTPTransport, clock: credentialClock)
@@ -2751,11 +2823,11 @@ final class AppModel: ObservableObject {
             updated.secret = .oauth2(state)
             updated.updatedAt = credentialClock()
             guard persistTokenUpdate(updated) else { return false }
-            let suffix = token.expiresAt.map { "，有效期至 \(CredentialFormatting.timestamp($0))" } ?? ""
-            message = "OAuth2 授权成功，令牌已保存\(suffix)"
+            let suffix = token.expiresAt.map { L10n.t("，有效期至 \(CredentialFormatting.timestamp($0))", ", valid until \(CredentialFormatting.timestamp($0))") } ?? ""
+            message = L10n.t("OAuth2 授权成功，令牌已保存\(suffix)", "OAuth2 authorization succeeded — the token has been saved\(suffix)")
             return true
         } catch {
-            message = "OAuth2 换取令牌失败：\(describe(error))"
+            message = L10n.t("OAuth2 换取令牌失败：\(describe(error))", "OAuth2 token exchange failed: \(describe(error))")
             return false
         }
     }
@@ -2764,11 +2836,11 @@ final class AppModel: ObservableObject {
     @discardableResult
     func refreshOAuth2Credential(id: String) async -> Bool {
         guard let credential = credentialVault.credential(id: id) else {
-            message = "刷新令牌失败：找不到凭证"
+            message = L10n.t("刷新令牌失败：找不到凭证", "Failed to refresh the token: credential not found")
             return false
         }
         guard credential.kind == .oauth2 || credential.kind == .customHTTP else {
-            message = "只有 OAuth2 / 自定义 HTTP 凭证可以刷新令牌"
+            message = L10n.t("只有 OAuth2 / 自定义 HTTP 凭证可以刷新令牌", "Only OAuth2 and custom HTTP credentials can refresh tokens")
             return false
         }
         let service = makeCredentialTokenService()
@@ -2778,14 +2850,14 @@ final class AppModel: ObservableObject {
             let status = credentialTokenStatus(id: id)
             var suffix = ""
             if let expiresAt = status?.expiresAt ?? nil {
-                suffix = "，有效期至 \(CredentialFormatting.timestamp(expiresAt))"
+                suffix = L10n.t("，有效期至 \(CredentialFormatting.timestamp(expiresAt))", ", valid until \(CredentialFormatting.timestamp(expiresAt))")
             }
-            message = "已刷新凭证「\(name)」的令牌\(suffix)"
+            message = L10n.t("已刷新凭证「\(name)」的令牌\(suffix)", "Refreshed the token for credential “\(name)”\(suffix)")
             _ = updated
             return true
         }
-        let reason = await service.lastError(for: id) ?? "刷新失败"
-        message = "刷新令牌失败：\(reason)"
+        let reason = await service.lastError(for: id) ?? L10n.t("刷新失败", "Refresh failed")
+        message = L10n.t("刷新令牌失败：\(reason)", "Failed to refresh the token: \(reason)")
         return false
     }
 
@@ -2793,7 +2865,7 @@ final class AppModel: ObservableObject {
     @discardableResult
     func clearCredentialToken(id: String) -> Bool {
         guard let credential = credentialVault.credential(id: id) else {
-            message = "清除令牌失败：找不到凭证"
+            message = L10n.t("清除令牌失败：找不到凭证", "Failed to clear the token: credential not found")
             return false
         }
         var updated = credential
@@ -2805,13 +2877,13 @@ final class AppModel: ObservableObject {
             state.cachedToken = nil
             updated.secret = .customHTTP(state)
         default:
-            message = "这种凭证没有可清除的令牌"
+            message = L10n.t("这种凭证没有可清除的令牌", "This kind of credential has no token to clear")
             return false
         }
         updated.updatedAt = credentialClock()
         guard persistTokenUpdate(updated) else { return false }
         let name = credential.name.isEmpty ? id : credential.name
-        message = "已清除凭证「\(name)」的令牌"
+        message = L10n.t("已清除凭证「\(name)」的令牌", "Cleared the token for credential “\(name)”")
         return true
     }
 
@@ -2820,11 +2892,11 @@ final class AppModel: ObservableObject {
     @discardableResult
     func testFetchCustomHTTPCredential(id: String) async -> Bool {
         guard let credential = credentialVault.credential(id: id) else {
-            message = "测试获取失败：找不到凭证"
+            message = L10n.t("测试获取失败：找不到凭证", "Test fetch failed: credential not found")
             return false
         }
         guard case .customHTTP(var state) = credential.secret else {
-            message = "测试获取失败：这不是自定义 HTTP 凭证"
+            message = L10n.t("测试获取失败：这不是自定义 HTTP 凭证", "Test fetch failed: this is not a custom HTTP credential")
             return false
         }
         let fetcher = CustomHTTPCredentialFetcher(transport: credentialHTTPTransport, clock: credentialClock)
@@ -2836,13 +2908,13 @@ final class AppModel: ObservableObject {
             updated.updatedAt = credentialClock()
             guard persistTokenUpdate(updated) else { return false }
             if let expiresAt = token.expiresAt {
-                message = "成功（token 已存，过期时间 \(CredentialFormatting.timestamp(expiresAt))）"
+                message = L10n.t("成功（token 已存，过期时间 \(CredentialFormatting.timestamp(expiresAt))）", "Success (token stored, expires \(CredentialFormatting.timestamp(expiresAt)))")
             } else {
-                message = "成功（token 已存，无过期时间）"
+                message = L10n.t("成功（token 已存，无过期时间）", "Success (token stored, no expiry)")
             }
             return true
         } catch {
-            message = "测试获取失败：\(describe(error))"
+            message = L10n.t("测试获取失败：\(describe(error))", "Test fetch failed: \(describe(error))")
             return false
         }
     }
@@ -2866,7 +2938,7 @@ final class AppModel: ObservableObject {
         do {
             try credentialVault.save(credential)
         } catch {
-            message = "保存凭证失败：\(describe(error))"
+            message = L10n.t("保存凭证失败：\(describe(error))", "Failed to save credential: \(describe(error))")
             return false
         }
         var updatedRefs = credentialRefs
@@ -2881,13 +2953,13 @@ final class AppModel: ObservableObject {
                 try store.save(credentialRefs: updatedRefs)
             } catch {
                 refreshCredentialState()
-                message = "凭证已保存，但更新项目凭证引用失败：\(describe(error))"
+                message = L10n.t("凭证已保存，但更新项目凭证引用失败：\(describe(error))", "The credential was saved, but updating the project's credential references failed: \(describe(error))")
                 return false
             }
             credentialRefs = updatedRefs
         }
         refreshCredentialState()
-        message = "已保存凭证「\(credential.name)」"
+        message = L10n.t("已保存凭证「\(credential.name)」", "Saved credential “\(credential.name)”")
         return true
     }
 
@@ -2899,7 +2971,7 @@ final class AppModel: ObservableObject {
         do {
             try credentialVault.delete(id: id)
         } catch {
-            message = "删除凭证失败：\(describe(error))"
+            message = L10n.t("删除凭证失败：\(describe(error))", "Failed to delete credential: \(describe(error))")
             return false
         }
         var updatedRefs = credentialRefs
@@ -2909,13 +2981,13 @@ final class AppModel: ObservableObject {
                 try store.save(credentialRefs: updatedRefs)
             } catch {
                 refreshCredentialState()
-                message = "凭证已删除，但更新项目凭证引用失败：\(describe(error))"
+                message = L10n.t("凭证已删除，但更新项目凭证引用失败：\(describe(error))", "The credential was deleted, but updating the project's credential references failed: \(describe(error))")
                 return false
             }
             credentialRefs = updatedRefs
         }
         refreshCredentialState()
-        message = "已删除凭证「\(displayName)」"
+        message = L10n.t("已删除凭证「\(displayName)」", "Deleted credential “\(displayName)”")
         return true
     }
 
@@ -2948,7 +3020,7 @@ final class AppModel: ObservableObject {
                 contextVariables: contextVariables
             ))
         } catch {
-            message = "记住环境选择失败：\(describe(error))"
+            message = L10n.t("记住环境选择失败：\(describe(error))", "Failed to remember the environment selection: \(describe(error))")
         }
     }
 
@@ -2956,7 +3028,7 @@ final class AppModel: ObservableObject {
     @discardableResult
     func addEnvironment(named name: String = EnvironmentEditing.defaultName) -> UUID? {
         guard let store else {
-            message = "请先新建或打开一个项目"
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
             return nil
         }
         var updated = environments
@@ -2964,11 +3036,11 @@ final class AppModel: ObservableObject {
         do {
             try store.save(environment: environment)
         } catch {
-            message = "保存环境失败：\(describe(error))"
+            message = L10n.t("保存环境失败：\(describe(error))", "Failed to save environment: \(describe(error))")
             return nil
         }
         environments = EnvironmentEditing.sorted(updated)
-        message = "已新建环境「\(environment.name)」"
+        message = L10n.t("已新建环境「\(environment.name)」", "Created environment “\(environment.name)”")
         return environment.id
     }
 
@@ -2982,12 +3054,12 @@ final class AppModel: ObservableObject {
         do {
             try store.save(environment: renamed)
         } catch {
-            message = "保存环境失败：\(describe(error))"
+            message = L10n.t("保存环境失败：\(describe(error))", "Failed to save environment: \(describe(error))")
             return false
         }
         pendingEnvironmentSaveIDs.remove(id)
         environments = EnvironmentEditing.sorted(updated)
-        message = "已重命名为「\(renamed.name)」"
+        message = L10n.t("已重命名为「\(renamed.name)」", "Renamed to “\(renamed.name)”")
         return true
     }
 
@@ -3000,7 +3072,7 @@ final class AppModel: ObservableObject {
         do {
             try store.delete(environmentID: id)
         } catch {
-            message = "删除环境失败：\(describe(error))"
+            message = L10n.t("删除环境失败：\(describe(error))", "Failed to delete environment: \(describe(error))")
             return false
         }
         pendingEnvironmentSaveIDs.remove(id)
@@ -3008,7 +3080,7 @@ final class AppModel: ObservableObject {
         if selectedEnvironmentID == id {
             selectedEnvironmentID = nil
         }
-        message = "已删除环境「\(removed.name)」"
+        message = L10n.t("已删除环境「\(removed.name)」", "Deleted environment “\(removed.name)”")
         return true
     }
 
@@ -3044,7 +3116,7 @@ final class AppModel: ObservableObject {
             do {
                 try store.save(environment: environment)
             } catch {
-                message = "保存环境失败：\(describe(error))"
+                message = L10n.t("保存环境失败：\(describe(error))", "Failed to save environment: \(describe(error))")
             }
         }
     }
@@ -3060,20 +3132,20 @@ final class AppModel: ObservableObject {
     func importCurl(_ text: String) -> CurlImportOutcome {
         let parsed = CurlParser.parse(text)
         guard parsed.errors.isEmpty, let parsedRequest = parsed.request else {
-            return .failed(parsed.errors.isEmpty ? ["无法解析这条 cURL 命令"] : parsed.errors)
+            return .failed(parsed.errors.isEmpty ? [L10n.t("无法解析这条 cURL 命令", "Could not parse this cURL command")] : parsed.errors)
         }
         guard store != nil else {
-            return .failed(["请先新建或打开一个项目"])
+            return .failed([L10n.t("请先新建或打开一个项目", "Create or open a project first")])
         }
         flushDraftQuietly()
 
         let anchorID = primaryRequestID ?? selectedRequestIDs.first
         let request = parsedRequest
         var targetCollectionID: UUID?
-        let ok = applyCollectionChange(named: "导入 cURL") { collections in
+        let ok = applyCollectionChange(named: L10n.t("导入 cURL", "Import cURL")) { collections in
             let index: Int
             if collections.isEmpty {
-                collections.append(CollectionGroup(name: "默认集合"))
+                collections.append(CollectionGroup(name: L10n.t("默认集合", "Default Collection")))
                 index = 0
             } else if let anchorID, let found = collections.firstIndex(where: { $0.request(withID: anchorID) != nil }) {
                 index = found
@@ -3085,14 +3157,14 @@ final class AppModel: ObservableObject {
             return true
         }
         guard ok, let targetCollectionID else {
-            return .failed([message ?? "导入失败：没能把请求写进集合"])
+            return .failed([message ?? L10n.t("导入失败：没能把请求写进集合", "Import failed: the request could not be written to the collection")])
         }
         let collectionName = collections.first(where: { $0.id == targetCollectionID })?.name ?? ""
         collapsedCollectionIDs.remove(targetCollectionID)
         applySelection([request.id], primary: request.id)
-        var summary = "已导入「\(request.name)」到集合「\(collectionName)」"
+        var summary = L10n.t("已导入「\(request.name)」到集合「\(collectionName)」", "Imported “\(request.name)” into collection “\(collectionName)”")
         if !parsed.warnings.isEmpty {
-            summary += "（\(parsed.warnings.count) 条提示）"
+            summary += L10n.t("（\(parsed.warnings.count) 条提示）", " (\(parsed.warnings.count) note(s))")
         }
         message = summary
         return .imported(
@@ -3135,7 +3207,7 @@ final class AppModel: ObservableObject {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(generation.command, forType: .string)
-        var text = "已复制「\(name)」的 cURL 命令"
+        var text = L10n.t("已复制「\(name)」的 cURL 命令", "Copied the cURL command for “\(name)”")
         if let warning = generation.warnings.first {
             text += " · \(warning)"
         }

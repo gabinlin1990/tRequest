@@ -77,23 +77,25 @@ struct GraphQLResponsePresentation: Equatable {
     let isTruncated: Bool
 
     /// 响应体解析预览上限（字符）：与响应体展示上限一致（约 200 KB），不整块读。
-    static let truncationNote = "响应体超过 200,000 字符预览上限，只解析了前缀"
+    static var truncationNote: String {
+        L10n.t("响应体超过 200,000 字符预览上限，只解析了前缀", "The response body exceeds the 200,000-character preview limit, so only the prefix was parsed")
+    }
 
     init(response: GraphQLResponse, isTruncated: Bool = false) {
         self.isTruncated = isTruncated
         if let parseError = response.parseError {
             self.tone = .neutral
-            self.headline = "GraphQL 响应无法解析"
-            self.detail = isTruncated ? "\(parseError)；\(Self.truncationNote)" : parseError
+            self.headline = L10n.t("GraphQL 响应无法解析", "GraphQL response could not be parsed")
+            self.detail = isTruncated ? L10n.t("\(parseError)；\(Self.truncationNote)", "\(parseError); \(Self.truncationNote)") : parseError
             self.dataText = nil
             self.errors = []
             return
         }
         if response.hasErrors {
             self.tone = .failure
-            self.headline = "GraphQL errors（\(response.errors.count) 条）"
-            var detail = response.hasData ? "data 仍有部分结果" : "没有 data"
-            if isTruncated { detail += "；\(Self.truncationNote)" }
+            self.headline = L10n.t("GraphQL errors（\(response.errors.count) 条）", "GraphQL errors (\(response.errors.count))")
+            var detail = response.hasData ? L10n.t("data 仍有部分结果", "data still has partial results") : L10n.t("没有 data", "no data")
+            if isTruncated { detail += L10n.t("；\(Self.truncationNote)", "; \(Self.truncationNote)") }
             self.detail = detail
             self.errors = response.errors.enumerated().map { index, error in
                 GraphQLErrorDisplay(id: index, message: error.message, meta: Self.meta(for: error))
@@ -101,13 +103,13 @@ struct GraphQLResponsePresentation: Equatable {
             self.dataText = response.dataJSON.map(Self.prettyOrRaw)
         } else if response.hasData {
             self.tone = .success
-            self.headline = "GraphQL data 正常"
+            self.headline = L10n.t("GraphQL data 正常", "GraphQL data OK")
             self.detail = isTruncated ? Self.truncationNote : nil
             self.dataText = response.dataJSON.map(Self.prettyOrRaw)
             self.errors = []
         } else {
             self.tone = .neutral
-            self.headline = "响应里没有 data / errors"
+            self.headline = L10n.t("响应里没有 data / errors", "The response has no data / errors")
             self.detail = isTruncated ? Self.truncationNote : nil
             self.dataText = nil
             self.errors = []
@@ -123,7 +125,8 @@ struct GraphQLResponsePresentation: Equatable {
         var parts: [String] = []
         let locations = error.locations.filter { $0.line > 0 || $0.column > 0 }
         if !locations.isEmpty {
-            parts.append(locations.map { "第 \($0.line) 行第 \($0.column) 列" }.joined(separator: "，"))
+            let separator = L10n.t("，", ", ")
+            parts.append(locations.map { L10n.t("第 \($0.line) 行第 \($0.column) 列", "line \($0.line), column \($0.column)") }.joined(separator: separator))
         }
         if !error.path.isEmpty {
             parts.append(pathString(error.path))

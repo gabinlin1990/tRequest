@@ -85,7 +85,10 @@ struct ResponseImageView: View {
     static func infoText(pixelSize: CGSize?, byteCount: Int, mime: String) -> String {
         var parts: [String] = []
         if let pixelSize {
-            parts.append("\(Int(pixelSize.width.rounded()))×\(Int(pixelSize.height.rounded())) 像素")
+            parts.append(L10n.t(
+                "\(Int(pixelSize.width.rounded()))×\(Int(pixelSize.height.rounded())) 像素",
+                "\(Int(pixelSize.width.rounded()))×\(Int(pixelSize.height.rounded())) px"
+            ))
         }
         parts.append(byteText(byteCount))
         parts.append(mime)
@@ -99,7 +102,7 @@ struct ResponseImageView: View {
     }
 
     private var mime: String {
-        display.imageMIMEType ?? "图片"
+        display.imageMIMEType ?? L10n.t("图片", "Image")
     }
 
     var body: some View {
@@ -192,19 +195,19 @@ struct ResponseImageView: View {
 
     private var placeholderTitle: String {
         if isOverPreviewLimit {
-            return "图片较大（\(Self.byteText(responseBody.byteCount))），已跳过预览"
+            return L10n.t("图片较大（\(Self.byteText(responseBody.byteCount))），已跳过预览", "The image is large (\(Self.byteText(responseBody.byteCount))) — preview skipped")
         }
-        return "无法解码这张图片（\(mime)，\(Self.byteText(responseBody.byteCount))）"
+        return L10n.t("无法解码这张图片（\(mime)，\(Self.byteText(responseBody.byteCount))）", "Could not decode this image (\(mime), \(Self.byteText(responseBody.byteCount)))")
     }
 
     private var placeholderHint: String {
         if isOverPreviewLimit {
-            return "可点「另存为…」保存后在预览里打开"
+            return L10n.t("可点「另存为…」保存后在预览里打开", "Use Save As… to save it and open it in Preview")
         }
         if display.imageFormat == nil {
-            return "该图片格式暂不支持预览，可点「另存为…」保存原始文件"
+            return L10n.t("该图片格式暂不支持预览，可点「另存为…」保存原始文件", "This image format can't be previewed yet; use Save As… to save the original file")
         }
-        return "可点「另存为…」保存原始文件"
+        return L10n.t("可点「另存为…」保存原始文件", "Use Save As… to save the original file")
     }
 }
 

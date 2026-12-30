@@ -9,6 +9,7 @@ import TRequestCore
 final class NetworkSettingsAppModelTests: XCTestCase {
 
     override func setUp() {
+        L10n.setLanguageOverride(.simplifiedChinese)
         super.setUp()
         HistoryStubURLProtocol.reset()
     }

@@ -42,56 +42,56 @@ struct TRequestApp: App {
     @CommandsBuilder
     private var commands: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button("关于 tRequest") {
+            Button(L10n.t("关于 tRequest", "About tRequest")) {
                 AboutPanel.show()
             }
         }
 
         // 应用菜单 → 关于下面：检查更新（AppUpdater 的检查 / 进度 / 说明面板都由它接管）
         CommandGroup(after: .appInfo) {
-            Button("检查更新…") {
+            Button(L10n.t("检查更新…", "Check for Updates…")) {
                 AppUpdaterSupport.shared.checkForUpdates()
             }
         }
 
         CommandGroup(replacing: .newItem) {
-            Button("新建项目…") {
+            Button(L10n.t("新建项目…", "New Project…")) {
                 model.createProject()
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
 
-            Button("打开项目…") {
+            Button(L10n.t("打开项目…", "Open Project…")) {
                 model.openProject()
             }
             .keyboardShortcut("o", modifiers: .command)
 
             Divider()
 
-            Button("新建请求") {
+            Button(L10n.t("新建请求", "New Request")) {
                 model.newRequest()
             }
             .keyboardShortcut("n", modifiers: .command)
             .disabled(model.projectURL == nil)
 
-            Button("导入 cURL…") {
+            Button(L10n.t("导入 cURL…", "Import cURL…")) {
                 CurlImportWindow.show(model: model)
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil)
 
-            Button("导入 OpenAPI…") {
+            Button(L10n.t("导入 OpenAPI…", "Import OpenAPI…")) {
                 model.chooseOpenAPIImportFile()
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil)
 
-            Button("导入 Postman…") {
+            Button(L10n.t("导入 Postman…", "Import Postman…")) {
                 model.choosePostmanImportFile()
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil)
 
-            Button("导出 OpenAPI…") {
+            Button(L10n.t("导出 OpenAPI…", "Export OpenAPI…")) {
                 model.beginOpenAPIExport()
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
@@ -105,13 +105,17 @@ struct TRequestApp: App {
             .keyboardShortcut("g", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil)
 
-            Button(model.selectedCount > 1 ? "制作 \(model.selectedCount) 项副本" : "制作副本") {
+            Button(model.selectedCount > 1
+                ? L10n.t("制作 \(model.selectedCount) 项副本", "Duplicate \(model.selectedCount) Items")
+                : L10n.t("制作副本", "Duplicate")) {
                 model.duplicateRequests(ids: model.selectedRequestIDs)
             }
             .keyboardShortcut("d", modifiers: .command)
             .disabled(model.selectedRequestIDs.isEmpty)
 
-            Button(model.selectedCount > 1 ? "删除 \(model.selectedCount) 项" : "删除请求") {
+            Button(model.selectedCount > 1
+                ? L10n.t("删除 \(model.selectedCount) 项", "Delete \(model.selectedCount) Items")
+                : L10n.t("删除请求", "Delete Request")) {
                 model.deleteRequests(ids: model.selectedRequestIDs)
             }
             .keyboardShortcut(.delete, modifiers: .command)
@@ -133,7 +137,7 @@ struct TRequestApp: App {
         }
 
         CommandGroup(replacing: .saveItem) {
-            Button("保存请求") {
+            Button(L10n.t("保存请求", "Save Request")) {
                 model.saveDraft()
             }
             .keyboardShortcut("s", modifiers: .command)
@@ -143,13 +147,17 @@ struct TRequestApp: App {
         CommandGroup(after: .pasteboard) {
             Divider()
 
-            Button(model.draftRequestMode == .sse ? "连接 SSE" : "发送请求") {
+            Button(model.draftRequestMode == .sse
+                ? L10n.t("连接 SSE", "Connect SSE")
+                : L10n.t("发送请求", "Send Request")) {
                 model.send()
             }
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(model.projectURL == nil || model.isSending)
 
-            Button(model.draftRequestMode == .sse ? "停止 SSE" : "取消请求") {
+            Button(model.draftRequestMode == .sse
+                ? L10n.t("停止 SSE", "Stop SSE")
+                : L10n.t("取消请求", "Cancel Request")) {
                 model.cancel()
             }
             .keyboardShortcut(".", modifiers: .command)
@@ -157,13 +165,13 @@ struct TRequestApp: App {
 
             Divider()
 
-            Button("复制为 cURL") {
+            Button(L10n.t("复制为 cURL", "Copy as cURL")) {
                 model.copyDraftAsCurl()
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil || !model.draftIsPersisted)
 
-            Menu("复制为代码") {
+            Menu(L10n.t("复制为代码", "Copy as Code")) {
                 ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
                     Button(language.displayName) {
                         model.copyDraftAsCode(language: language)
@@ -174,8 +182,8 @@ struct TRequestApp: App {
         }
 
         // 环境菜单：动态列出当前项目的环境（打勾 = 当前环境）+ 管理入口。
-        CommandMenu("环境") {
-            Toggle("无环境", isOn: Binding(
+        CommandMenu(LocalizedStringKey(L10n.t("环境", "Environment"))) {
+            Toggle(L10n.t("无环境", "No Environment"), isOn: Binding(
                 get: { model.selectedEnvironmentID == nil },
                 set: { isOn in
                     if isOn { model.selectEnvironment(nil) }
@@ -197,12 +205,14 @@ struct TRequestApp: App {
 
             Divider()
 
-            Button("管理环境…") {
+            Button(L10n.t("管理环境…", "Manage Environments…")) {
                 EnvironmentManagerWindow.show(model: model)
             }
             .disabled(model.projectURL == nil)
 
-            Button(model.contextVariables.isEmpty ? "清空变量上下文" : "清空变量上下文（\(model.contextVariables.count)）") {
+            Button(model.contextVariables.isEmpty
+                ? L10n.t("清空变量上下文", "Clear Variable Context")
+                : L10n.t("清空变量上下文（\(model.contextVariables.count)）", "Clear Variable Context (\(model.contextVariables.count))")) {
                 model.clearContextVariables()
             }
             .disabled(model.contextVariables.isEmpty)
@@ -210,15 +220,15 @@ struct TRequestApp: App {
             Divider()
 
             // 凭证仓库是用户级的（跨项目共享），不依赖打开项目。
-            Button("凭证管理…") {
+            Button(L10n.t("凭证管理…", "Credentials…")) {
                 CredentialManagerWindow.show(model: model)
             }
             .keyboardShortcut("k", modifiers: [.command, .shift])
         }
 
         // 运行 → 批量运行窗口（Collection Runner：选集合 / 请求子集 → 并发集成测试 → 表格报告 + 导出）
-        CommandMenu("运行") {
-            Button("运行集合…") {
+        CommandMenu(LocalizedStringKey(L10n.t("运行", "Run"))) {
+            Button(L10n.t("运行集合…", "Run Collection…")) {
                 RunnerWindow.show(model: model)
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -228,7 +238,7 @@ struct TRequestApp: App {
         // 显示 → 显示历史…（独立窗口：列表 / 搜索 / 详情 / 重新发送 / 载入到编辑器 / 清空）
         CommandGroup(after: .toolbar) {
             Divider()
-            Button("显示历史…") {
+            Button(L10n.t("显示历史…", "Show History…")) {
                 HistoryWindow.show(model: model)
             }
             .keyboardShortcut("h", modifiers: [.command, .shift])
@@ -236,7 +246,7 @@ struct TRequestApp: App {
         }
 
         CommandGroup(replacing: .help) {
-            Button("键盘快捷键…") {
+            Button(L10n.t("键盘快捷键…", "Keyboard Shortcuts…")) {
                 HelpWindow.show()
             }
         }
@@ -263,7 +273,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum AboutPanel {
     static func show() {
         let credits = NSAttributedString(
-            string: "本地优先的 macOS API 测试客户端\n请求在本机执行，凭证只记引用不落明文。",
+            string: L10n.t(
+                "本地优先的 macOS API 测试客户端\n请求在本机执行，凭证只记引用不落明文。",
+                "A local-first macOS API client.\nRequests run on your Mac; credentials are stored as references only, never in plain text."
+            ),
             attributes: [.font: NSFont.systemFont(ofSize: 11)]
         )
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])

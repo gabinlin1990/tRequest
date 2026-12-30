@@ -94,6 +94,11 @@ final class OAuth2CredentialAppModelTests: XCTestCase {
 
     // MARK: - 保存 / 状态
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testSaveOAuth2CredentialWritesVaultAndRefsWithoutSecrets() throws {
         let (model, root, vaultDir) = makeModel()
         let token = OAuth2Token(accessToken: "at-secret-明文-111", refreshToken: "rt-secret-明文-222", expiresAt: fixedNow.addingTimeInterval(3600))

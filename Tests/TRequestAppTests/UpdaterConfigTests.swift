@@ -17,6 +17,11 @@ final class UpdaterConfigTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testConfigurationValues() {
         let configuration = AppUpdaterSupport.makeConfiguration()
         XCTAssertEqual(configuration.appName, "tRequest")

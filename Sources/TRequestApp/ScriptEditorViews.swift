@@ -7,6 +7,14 @@ enum ScriptPhaseTab: String, CaseIterable, Identifiable {
     case post = "后置脚本"
 
     var id: String { rawValue }
+
+    /// 分段选择器上的标题（rawValue 是稳定标识，不随语言变）。
+    var title: String {
+        switch self {
+        case .pre: return L10n.t("前置脚本", "Pre-request Script")
+        case .post: return L10n.t("后置脚本", "Post-request Script")
+        }
+    }
 }
 
 /// 请求编辑区的「脚本」tab：前置 / 后置脚本各一个等宽编辑器（`CodeEditor`：行号、⌘F、撤销），
@@ -19,7 +27,7 @@ struct ScriptEditorTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Picker("脚本阶段", selection: $phase) {
+                Picker(L10n.t("脚本阶段", "Script Phase"), selection: $phase) {
                     ForEach(ScriptPhaseTab.allCases) { item in
                         Text(phaseTitle(item)).tag(item)
                     }
@@ -64,33 +72,48 @@ struct ScriptEditorTab: View {
     private func phaseTitle(_ item: ScriptPhaseTab) -> String {
         let text = item == .pre ? model.draftPreRequestScript : model.draftPostResponseScript
         let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasContent ? "\(item.rawValue) •" : item.rawValue
+        return hasContent ? "\(item.title) •" : item.title
     }
 
     private var apiHint: String {
         switch phase {
         case .pre:
-            return "发送前运行：可用 request（method / url / headers / query / body）、env、context、credential(id)、console.log；脚本出错会中止发送。"
+            return L10n.t("发送前运行：可用 request（method / url / headers / query / body）、env、context、credential(id)、console.log；脚本出错会中止发送。", "Runs before sending: request (method / url / headers / query / body), env, context, credential(id) and console.log are available; a script error aborts the send.")
         case .post:
-            return "收到响应后运行：可用 response（status / headers / body 前 64 KB）、context.set（传给下一个请求）、assert.*、console.log。"
+            return L10n.t("收到响应后运行：可用 response（status / headers / body 前 64 KB）、context.set（传给下一个请求）、assert.*、console.log。", "Runs after the response arrives: response (status / headers / first 64 KB of body), context.set (passed to the next request), assert.* and console.log are available.")
         }
     }
 
     private var placeholder: String {
         switch phase {
         case .pre:
-            return """
-            // 例：发送前给请求加一个请求头，并把变量写进环境（仅本次请求生效）
-            request.setHeader("X-Trace", "req-" + Math.random().toString(36).slice(2));
-            console.log(request.method, request.url);
-            """
+            return L10n.t(
+                """
+                // 例：发送前给请求加一个请求头，并把变量写进环境（仅本次请求生效）
+                request.setHeader("X-Trace", "req-" + Math.random().toString(36).slice(2));
+                console.log(request.method, request.url);
+                """,
+                """
+                // Example: add a header before sending and write a value into the environment (this request only)
+                request.setHeader("X-Trace", "req-" + Math.random().toString(36).slice(2));
+                console.log(request.method, request.url);
+                """
+            )
         case .post:
-            return """
-            // 例：收到响应后从 JSON 里取 token 存入上下文，并断言状态码
-            var data = JSON.parse(response.body);
-            context.set("token", data.token);
-            assert.status(200);
-            """
+            return L10n.t(
+                """
+                // 例：收到响应后从 JSON 里取 token 存入上下文，并断言状态码
+                var data = JSON.parse(response.body);
+                context.set("token", data.token);
+                assert.status(200);
+                """,
+                """
+                // Example: take a token from the JSON response into context, and assert the status code
+                var data = JSON.parse(response.body);
+                context.set("token", data.token);
+                assert.status(200);
+                """
+            )
         }
     }
 
@@ -101,14 +124,14 @@ struct ScriptEditorTab: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help("脚本 context.set 写入的运行时上下文变量（跨请求保留，存在项目 .trequest/state.json，不进 Git）；同名时覆盖环境变量。")
+                .help(L10n.t("脚本 context.set 写入的运行时上下文变量（跨请求保留，存在项目 .trequest/state.json，不进 Git）；同名时覆盖环境变量。", "Runtime context variables written by a script's context.set (kept across requests in the project's .trequest/state.json, outside Git); they override environment variables of the same name."))
             Spacer(minLength: 0)
-            Button("清除上下文变量") {
+            Button(L10n.t("清除上下文变量", "Clear Context Variables")) {
                 model.clearContextVariables()
             }
             .controlSize(.small)
             .disabled(model.contextVariables.isEmpty)
-            .help("清空所有共享的运行时上下文变量（环境菜单里也有「清空变量上下文」）")
+            .help(L10n.t("清空所有共享的运行时上下文变量（环境菜单里也有「清空变量上下文」）", "Clear all shared runtime context variables (the Environment menu has “Clear Variable Context” too)"))
         }
         .padding(.horizontal, 16)
     }
@@ -140,12 +163,12 @@ struct AssertionEditorTab: View {
                 Button {
                     model.draftAssertions.append(ScriptEditorSupport.newRule())
                 } label: {
-                    Label("添加断言", systemImage: "plus")
+                    Label(L10n.t("添加断言", "Add Assertion"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
-                .help("添加一条声明式断言；发送后按顺序执行")
+                .help(L10n.t("添加一条声明式断言；发送后按顺序执行", "Add a declarative assertion; assertions run in order after sending"))
                 Spacer()
-                Text("发送后按顺序执行 · 共 \(model.draftAssertions.count) 条")
+                Text(L10n.t("发送后按顺序执行 · 共 \(model.draftAssertions.count) 条", "Run in order after sending · \(model.draftAssertions.count) total"))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -159,13 +182,13 @@ struct AssertionEditorTab: View {
             Image(systemName: "checkmark.seal")
                 .font(.system(size: 26))
                 .foregroundStyle(.tertiary)
-            Text("还没有断言：点 + 添加，或在「脚本」里用 assert.*")
+            Text(L10n.t("还没有断言：点 + 添加，或在「脚本」里用 assert.*", "No assertions yet: click + to add one, or use assert.* in a script"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Button {
                 model.draftAssertions.append(ScriptEditorSupport.newRule())
             } label: {
-                Label("添加断言", systemImage: "plus")
+                Label(L10n.t("添加断言", "Add Assertion"), systemImage: "plus")
             }
             .controlSize(.small)
         }
@@ -180,19 +203,19 @@ struct AssertionRuleRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Toggle("启用", isOn: $rule.enabled)
+            Toggle(L10n.t("启用", "Enabled"), isOn: $rule.enabled)
                 .labelsHidden()
                 .toggleStyle(.checkbox)
-                .help("停用的断言发送后跳过、不出结果")
+                .help(L10n.t("停用的断言发送后跳过、不出结果", "Disabled assertions are skipped after sending and produce no result"))
 
-            Picker("断言类型", selection: typeBinding) {
+            Picker(L10n.t("断言类型", "Assertion Type"), selection: typeBinding) {
                 ForEach(ScriptEditorSupport.assertionKindOptions(including: rule.type), id: \.self) { kind in
                     Text(kind.displayName).tag(kind)
                 }
             }
             .labelsHidden()
             .frame(width: 150)
-            .help("断言类型")
+            .help(L10n.t("断言类型", "Assertion type"))
 
             parameters
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -202,7 +225,7 @@ struct AssertionRuleRow: View {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.tertiary)
-            .help("删除这条断言")
+            .help(L10n.t("删除这条断言", "Delete this assertion"))
             .frame(width: 20)
         }
         .padding(.horizontal, 16)
@@ -226,22 +249,22 @@ struct AssertionRuleRow: View {
         switch rule.type {
         case .statusEquals:
             HStack(spacing: 6) {
-                Text("状态码")
+                Text(L10n.t("状态码", "Status code"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 numberField("200", text: intBinding(\.status))
             }
         case .statusIsOk:
-            Text("2xx 都算通过")
+            Text(L10n.t("2xx 都算通过", "Any 2xx passes"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .statusInRange:
             HStack(spacing: 6) {
-                Text("最小")
+                Text(L10n.t("最小", "Min"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 numberField("200", text: intBinding(\.minStatus))
-                Text("最大")
+                Text(L10n.t("最大", "Max"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 numberField("299", text: intBinding(\.maxStatus))
@@ -250,7 +273,7 @@ struct AssertionRuleRow: View {
             TextField("$.data.id", text: optionalStringBinding(\.path))
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
-                .help("JSONPath，例如 $.data.id 或 $.items[*].id")
+                .help(L10n.t("JSONPath，例如 $.data.id 或 $.items[*].id", "JSONPath, for example $.data.id or $.items[*].id"))
         case .jsonPathEquals:
             HStack(spacing: 6) {
                 TextField("$.code", text: optionalStringBinding(\.path))
@@ -260,31 +283,31 @@ struct AssertionRuleRow: View {
                 Text("=")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("期望值（数字 / JSON / 字符串）", text: optionalStringBinding(\.expected))
+                TextField(L10n.t("期望值（数字 / JSON / 字符串）", "Expected value (number / JSON / string)"), text: optionalStringBinding(\.expected))
                     .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
-                    .help("写 200、true、\"ok\" 或带引号的字符串；按 JSON 解析，解析不了按字符串比")
+                    .help(L10n.t("写 200、true、\"ok\" 或带引号的字符串；按 JSON 解析，解析不了按字符串比", "Write 200, true, \"ok\" or any JSON value; it is parsed as JSON and compared as a string if that fails"))
             }
         case .headerExists:
-            TextField("响应头名，例如 Content-Type", text: optionalStringBinding(\.header))
+            TextField(L10n.t("响应头名，例如 Content-Type", "Response header name, for example Content-Type"), text: optionalStringBinding(\.header))
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
         case .headerEquals:
             HStack(spacing: 6) {
-                TextField("响应头名", text: optionalStringBinding(\.header))
+                TextField(L10n.t("响应头名", "Response header name"), text: optionalStringBinding(\.header))
                     .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
                     .frame(maxWidth: 170)
                 Text("=")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("期望值", text: optionalStringBinding(\.expected))
+                TextField(L10n.t("期望值", "Expected value"), text: optionalStringBinding(\.expected))
                     .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
             }
         case .responseTime:
             HStack(spacing: 6) {
-                Text("阈值")
+                Text(L10n.t("阈值", "Threshold"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 numberField("1000", text: doubleBinding(\.maxMs))
@@ -293,15 +316,15 @@ struct AssertionRuleRow: View {
                     .foregroundStyle(.secondary)
             }
         case .bodyContains:
-            TextField("响应体里要包含的文本", text: optionalStringBinding(\.text))
+            TextField(L10n.t("响应体里要包含的文本", "Text the response body must contain"), text: optionalStringBinding(\.text))
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
         case .fail:
-            TextField("失败说明（可选）", text: optionalStringBinding(\.text))
+            TextField(L10n.t("失败说明（可选）", "Failure message (optional)"), text: optionalStringBinding(\.text))
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
         case .unknown(let raw):
-            Text("不支持的断言类型「\(raw)」，执行时会记为失败")
+            Text(L10n.t("不支持的断言类型「\(raw)」，执行时会记为失败", "Unsupported assertion type “\(raw)” — it will be recorded as a failure"))
                 .font(.caption)
                 .foregroundStyle(.orange)
         }

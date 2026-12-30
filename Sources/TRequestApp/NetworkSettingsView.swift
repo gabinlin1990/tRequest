@@ -109,14 +109,17 @@ final class NetworkSettingsModel: ObservableObject {
     func validate(_ settings: NetworkSettings) -> String? {
         if case .manual(let manual) = settings.proxy {
             if manual.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return "请填写代理主机"
+                return L10n.t("请填写代理主机", "Enter a proxy host.")
             }
             if !(1...65535).contains(manual.port) {
-                return "代理端口需为 1–65535 的整数"
+                return L10n.t("代理端口需为 1–65535 的整数", "The proxy port must be a whole number from 1 to 65535.")
             }
         }
         if settings.hasInvalidFingerprints {
-            return "证书指纹应为 64 位 SHA-256 十六进制（每行一个）"
+            return L10n.t(
+                "证书指纹应为 64 位 SHA-256 十六进制（每行一个）",
+                "Certificate fingerprints must be 64-character SHA-256 hex strings, one per line."
+            )
         }
         return nil
     }
@@ -133,7 +136,10 @@ final class NetworkSettingsModel: ObservableObject {
         validationMessage = nil
         store.save(settings)
         if announce {
-            statusMessage = "已保存到本机设置（密码存系统钥匙串，不写进项目文件）"
+            statusMessage = L10n.t(
+                "已保存到本机设置（密码存系统钥匙串，不写进项目文件）",
+                "Saved to local settings (passwords go to the system Keychain, never into project files)."
+            )
         }
         return true
     }
@@ -148,24 +154,24 @@ final class NetworkSettingsModel: ObservableObject {
     /// 选客户端证书文件（`.p12` / `.pfx`）。用户选完只更新表单路径（点「保存网络设置」才写盘）。
     func chooseCertificate() {
         let panel = NSOpenPanel()
-        panel.title = "选择客户端证书"
-        panel.message = "选择 PKCS#12 客户端证书（.p12 / .pfx）"
+        panel.title = L10n.t("选择客户端证书", "Select Client Certificate")
+        panel.message = L10n.t("选择 PKCS#12 客户端证书（.p12 / .pfx）", "Choose a PKCS#12 client certificate (.p12 / .pfx).")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "选择"
+        panel.prompt = L10n.t("选择", "Select")
         if let p12Type = UTType(filenameExtension: "p12") {
             panel.allowedContentTypes = [p12Type]
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         certificatePath = url.path
-        statusMessage = "已选择证书文件（点「保存网络设置」生效）"
+        statusMessage = L10n.t("已选择证书文件（点「保存网络设置」生效）", "Certificate file selected (click “Save Network Settings” to apply).")
     }
 
     func clearCertificate() {
         certificatePath = ""
         certificatePassword = ""
-        statusMessage = "已清除客户端证书（点「保存网络设置」生效）"
+        statusMessage = L10n.t("已清除客户端证书（点「保存网络设置」生效）", "Client certificate cleared (click “Save Network Settings” to apply).")
     }
 }
 
@@ -174,50 +180,50 @@ struct NetworkSettingsSection: View {
     @ObservedObject var model: NetworkSettingsModel
 
     var body: some View {
-        Section("网络") {
-            Picker("代理", selection: $model.proxyMode) {
-                Text("跟随系统").tag(NetworkProxyMode.system)
-                Text("直连（不使用代理）").tag(NetworkProxyMode.direct)
-                Text("手动").tag(NetworkProxyMode.manual)
+        Section(L10n.t("网络", "Network")) {
+            Picker(L10n.t("代理", "Proxy"), selection: $model.proxyMode) {
+                Text(L10n.t("跟随系统", "Follow System")).tag(NetworkProxyMode.system)
+                Text(L10n.t("直连（不使用代理）", "Direct (no proxy)")).tag(NetworkProxyMode.direct)
+                Text(L10n.t("手动", "Manual")).tag(NetworkProxyMode.manual)
             }
             if model.proxyMode == .manual {
-                Picker("代理类型", selection: $model.proxyKind) {
+                Picker(L10n.t("代理类型", "Proxy Type"), selection: $model.proxyKind) {
                     Text("HTTP / HTTPS").tag(NetworkProxyKind.http)
                     Text("SOCKS").tag(NetworkProxyKind.socks)
                 }
-                LabeledContent("主机") {
-                    TextField("代理主机", text: $model.proxyHost)
+                LabeledContent(L10n.t("主机", "Host")) {
+                    TextField(L10n.t("代理主机", "Proxy host"), text: $model.proxyHost)
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                 }
-                LabeledContent("端口") {
-                    TextField("端口", text: $model.proxyPortText)
+                LabeledContent(L10n.t("端口", "Port")) {
+                    TextField(L10n.t("端口", "Port"), text: $model.proxyPortText)
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 72)
                         .multilineTextAlignment(.trailing)
                 }
-                LabeledContent("用户名") {
-                    TextField("代理用户名（可选）", text: $model.proxyUsername)
+                LabeledContent(L10n.t("用户名", "Username")) {
+                    TextField(L10n.t("代理用户名（可选）", "Proxy username (optional)"), text: $model.proxyUsername)
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                 }
-                LabeledContent("密码") {
-                    SecureField("代理密码（可选）", text: $model.proxyPassword)
+                LabeledContent(L10n.t("密码", "Password")) {
+                    SecureField(L10n.t("代理密码（可选）", "Proxy password (optional)"), text: $model.proxyPassword)
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                 }
-                Text("代理密码只存在系统钥匙串里，不写进项目文件。")
+                Text(L10n.t("代理密码只存在系统钥匙串里，不写进项目文件。", "The proxy password is kept only in the system Keychain, never in project files."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             HStack {
-                Text("客户端证书")
+                Text(L10n.t("客户端证书", "Client Certificate"))
                 Spacer()
-                Button("选择 .p12…") { model.chooseCertificate() }
+                Button(L10n.t("选择 .p12…", "Choose .p12…")) { model.chooseCertificate() }
                 if !model.certificatePath.isEmpty {
-                    Button("清除") { model.clearCertificate() }
+                    Button(L10n.t("清除", "Clear")) { model.clearCertificate() }
                 }
             }
             if !model.certificatePath.isEmpty {
@@ -226,29 +232,29 @@ struct NetworkSettingsSection: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)
-                LabeledContent("证书密码") {
-                    SecureField("客户端证书密码", text: $model.certificatePassword)
+                LabeledContent(L10n.t("证书密码", "Certificate Password")) {
+                    SecureField(L10n.t("客户端证书密码", "Client certificate password"), text: $model.certificatePassword)
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                 }
-                Text("证书密码只存在系统钥匙串里；证书文件只在收到服务端要求客户端证书时才读取。")
+                Text(L10n.t("证书密码只存在系统钥匙串里；证书文件只在收到服务端要求客户端证书时才读取。", "The certificate password is kept only in the system Keychain; the certificate file is read only when a server asks for a client certificate."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Toggle("允许不安全 TLS（接受任意服务端证书）", isOn: $model.allowInsecureTLS)
+            Toggle(L10n.t("允许不安全 TLS（接受任意服务端证书）", "Allow Insecure TLS (accept any server certificate)"), isOn: $model.allowInsecureTLS)
             if model.allowInsecureTLS {
-                Label("仅用于调试自签证书：会跳过证书校验，明显降低安全性；能填指纹白名单时优先用白名单。", systemImage: "exclamationmark.triangle.fill")
+                Label(L10n.t("仅用于调试自签证书：会跳过证书校验，明显降低安全性；能填指纹白名单时优先用白名单。", "For debugging self-signed certificates only: certificate validation is skipped, which is a significant security risk. Prefer the fingerprint allowlist when you can."), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
             }
-            LabeledContent("证书指纹白名单") {
-                TextField("可选：每行一个 SHA-256 指纹", text: $model.pinnedFingerprintsText, axis: .vertical)
+            LabeledContent(L10n.t("证书指纹白名单", "Certificate Fingerprint Allowlist")) {
+                TextField(L10n.t("可选：每行一个 SHA-256 指纹", "Optional: one SHA-256 fingerprint per line"), text: $model.pinnedFingerprintsText, axis: .vertical)
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(2...4)
             }
-            Text("白名单非空时只信任指纹命中的服务端证书（优先于「允许不安全 TLS」）。")
+            Text(L10n.t("白名单非空时只信任指纹命中的服务端证书（优先于「允许不安全 TLS」）。", "When the allowlist isn't empty, only server certificates whose fingerprint matches are trusted (this takes precedence over Allow Insecure TLS)."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -264,7 +270,7 @@ struct NetworkSettingsSection: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("保存网络设置") { model.save() }
+                Button(L10n.t("保存网络设置", "Save Network Settings")) { model.save() }
             }
         }
         .onDisappear {

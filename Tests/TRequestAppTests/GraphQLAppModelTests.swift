@@ -10,6 +10,7 @@ import TRequestCore
 final class GraphQLAppModelTests: XCTestCase {
 
     override func setUp() {
+        L10n.setLanguageOverride(.simplifiedChinese)
         super.setUp()
         HistoryStubURLProtocol.reset()
     }

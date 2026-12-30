@@ -20,7 +20,7 @@ enum EnvironmentManagerWindow {
         }
         let hosting = NSHostingController(rootView: EnvironmentManagerView().environmentObject(model))
         let candidate = NSWindow(contentViewController: hosting)
-        candidate.title = "环境"
+        candidate.title = L10n.t("环境", "Environment")
         candidate.identifier = NSUserInterfaceItemIdentifier(windowIdentifier)
         candidate.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         candidate.setContentSize(NSSize(width: 720, height: 430))
@@ -49,9 +49,9 @@ struct EnvironmentManagerView: View {
         Group {
             if model.projectURL == nil {
                 ContentUnavailableView {
-                    Label("没有打开项目", systemImage: "folder")
+                    Label(L10n.t("没有打开项目", "No Project Open"), systemImage: "folder")
                 } description: {
-                    Text("先在主窗口新建或打开一个项目，再管理环境。")
+                    Text(L10n.t("先在主窗口新建或打开一个项目，再管理环境。", "Create or open a project in the main window first, then manage environments."))
                 }
             } else {
                 HSplitView {
@@ -67,26 +67,26 @@ struct EnvironmentManagerView: View {
         .onChange(of: model.environments) { _, _ in syncSelection() }
         .onChange(of: model.projectURL) { _, _ in syncSelection() }
         .onDisappear { model.flushEnvironmentSaves() }
-        .alert("重命名环境", isPresented: renameAlertShown) {
-            TextField("环境名称", text: $renameText)
-            Button("取消", role: .cancel) { renamingID = nil }
-            Button("重命名") {
+        .alert(L10n.t("重命名环境", "Rename Environment"), isPresented: renameAlertShown) {
+            TextField(L10n.t("环境名称", "Environment Name"), text: $renameText)
+            Button(L10n.t("取消", "Cancel"), role: .cancel) { renamingID = nil }
+            Button(L10n.t("重命名", "Rename")) {
                 if let id = renamingID {
                     model.renameEnvironment(id: id, to: renameText)
                 }
                 renamingID = nil
             }
         } message: {
-            Text("名字重复时会自动加编号（例如「Dev 2」）；空的名称会被忽略。")
+            Text(L10n.t("名字重复时会自动加编号（例如「Dev 2」）；空的名称会被忽略。", "Duplicate names get a number appended automatically (for example “Dev 2”); an empty name is ignored."))
         }
-        .alert("删除环境？", isPresented: deleteAlertShown, presenting: pendingDelete) { environment in
-            Button("取消", role: .cancel) { pendingDelete = nil }
-            Button("删除", role: .destructive) {
+        .alert(L10n.t("删除环境？", "Delete Environment?"), isPresented: deleteAlertShown, presenting: pendingDelete) { environment in
+            Button(L10n.t("取消", "Cancel"), role: .cancel) { pendingDelete = nil }
+            Button(L10n.t("删除", "Delete"), role: .destructive) {
                 model.deleteEnvironment(id: environment.id)
                 pendingDelete = nil
             }
         } message: { environment in
-            Text("将删除环境「\(environment.name)」以及它的变量文件 environments/\(environment.id.uuidString).json，不能撤销。")
+            Text(L10n.t("将删除环境「\(environment.name)」以及它的变量文件 environments/\(environment.id.uuidString).json，不能撤销。", "Deletes the environment “\(environment.name)” and its variables file environments/\(environment.id.uuidString).json. This can't be undone."))
         }
     }
 
@@ -95,7 +95,7 @@ struct EnvironmentManagerView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             if model.environments.isEmpty {
-                Text("还没有环境")
+                Text(L10n.t("还没有环境", "No Environments Yet"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -111,15 +111,15 @@ struct EnvironmentManagerView: View {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.caption)
                                     .foregroundStyle(.tint)
-                                    .help("当前环境")
+                                    .help(L10n.t("当前环境", "Current environment"))
                             }
                         }
                         .tag(environment.id)
                         .contextMenu {
-                            Button("重命名…") { beginRename(environment) }
-                            Button("设为当前环境") { model.selectEnvironment(environment.id) }
+                            Button(L10n.t("重命名…", "Rename…")) { beginRename(environment) }
+                            Button(L10n.t("设为当前环境", "Set as Current Environment")) { model.selectEnvironment(environment.id) }
                             Divider()
-                            Button("删除…", role: .destructive) { pendingDelete = environment }
+                            Button(L10n.t("删除…", "Delete…"), role: .destructive) { pendingDelete = environment }
                         }
                     }
                 }
@@ -132,20 +132,20 @@ struct EnvironmentManagerView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
-                .help("新建环境")
+                .help(L10n.t("新建环境", "New Environment"))
                 Button {
                     beginRenameSelected()
                 } label: {
                     Image(systemName: "pencil")
                 }
-                .help("重命名环境")
+                .help(L10n.t("重命名环境", "Rename Environment"))
                 .disabled(selectedEnvironment == nil)
                 Button {
                     pendingDelete = selectedEnvironment
                 } label: {
                     Image(systemName: "trash")
                 }
-                .help("删除环境")
+                .help(L10n.t("删除环境", "Delete Environment"))
                 .disabled(selectedEnvironment == nil)
                 Spacer()
             }
@@ -167,11 +167,11 @@ struct EnvironmentManagerView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if environment.id == model.selectedEnvironmentID {
-                        Label("当前环境", systemImage: "checkmark.circle.fill")
+                        Label(L10n.t("当前环境", "Current Environment"), systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        Button("设为当前环境") {
+                        Button(L10n.t("设为当前环境", "Set as Current Environment")) {
                             model.selectEnvironment(environment.id)
                         }
                         .controlSize(.small)
@@ -184,13 +184,13 @@ struct EnvironmentManagerView: View {
 
                 KeyValueEditor(
                     items: variablesBinding(id: id),
-                    keyTitle: "变量",
-                    keyPlaceholder: "变量名",
-                    valuePlaceholder: "值",
+                    keyTitle: L10n.t("变量", "Variables"),
+                    keyPlaceholder: L10n.t("变量名", "Variable name"),
+                    valuePlaceholder: L10n.t("值", "Value"),
                     supportsSecret: true
                 )
 
-                Text("请求（URL / 参数 / 请求头 / 请求体）里写 {{变量名}} 引用这里启用的变量。值为空也算已定义（替换成空串）；取消勾选就等于没定义。勾选「私密」的变量值只存本机 .trequest/secrets.json（不进 Git），界面用密码框遮罩；保存后 environments 文件里该条目 value 为空。{{cred:id}} 由凭证仓库解析（环境 → 凭证管理…）。")
+                Text(L10n.t("请求（URL / 参数 / 请求头 / 请求体）里写 {{变量名}} 引用这里启用的变量。值为空也算已定义（替换成空串）；取消勾选就等于没定义。勾选「私密」的变量值只存本机 .trequest/secrets.json（不进 Git），界面用密码框遮罩；保存后 environments 文件里该条目 value 为空。{{cred:id}} 由凭证仓库解析（环境 → 凭证管理…）。", "Reference the enabled variables here as {{name}} in requests (URL / params / headers / body). An empty value still counts as defined (it replaces to an empty string); unchecking a row counts as undefined. Values marked Secret are stored only in the local .trequest/secrets.json (not in Git) and are masked in the UI; after saving, that entry's value is empty in the environments file. {{cred:id}} is resolved by the credential vault (Environment ▸ Credentials…)."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -199,9 +199,9 @@ struct EnvironmentManagerView: View {
             }
         } else {
             ContentUnavailableView {
-                Label("没有选中环境", systemImage: "slider.horizontal.3")
+                Label(L10n.t("没有选中环境", "No Environment Selected"), systemImage: "slider.horizontal.3")
             } description: {
-                Text("点左下角 + 新建一个环境，或者从左边选一个。")
+                Text(L10n.t("点左下角 + 新建一个环境，或者从左边选一个。", "Click + at the bottom left to create an environment, or pick one on the left."))
             }
         }
     }

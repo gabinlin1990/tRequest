@@ -36,11 +36,11 @@ enum WSConnectionPhase: Equatable {
 
     var title: String {
         switch self {
-        case .connecting: return "连接中…"
-        case .open: return "在线"
-        case .closed: return "已断开"
-        case .failed: return "失败"
-        case .stopped: return "已停止"
+        case .connecting: return L10n.t("连接中…", "Connecting…")
+        case .open: return L10n.t("在线", "Live")
+        case .closed: return L10n.t("已断开", "Disconnected")
+        case .failed: return L10n.t("失败", "Failed")
+        case .stopped: return L10n.t("已停止", "Stopped")
         }
     }
 
@@ -63,8 +63,8 @@ enum WSDirection: String, Equatable {
 
     var displayName: String {
         switch self {
-        case .sent: return "发送"
-        case .received: return "接收"
+        case .sent: return L10n.t("发送", "Sent")
+        case .received: return L10n.t("接收", "Received")
         }
     }
 }
@@ -76,8 +76,8 @@ enum WSKind: Equatable {
 
     var displayName: String {
         switch self {
-        case .text: return "文本"
-        case .binary: return "二进制"
+        case .text: return L10n.t("文本", "Text")
+        case .binary: return L10n.t("二进制", "Binary")
         }
     }
 }
@@ -235,7 +235,7 @@ enum WSDisplaySupport {
     static func textPreview(_ text: String, limit: Int = WSModelLimits.previewCharacterLimit) -> String {
         let collapsed = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         if collapsed.isEmpty {
-            return text.isEmpty ? "（空文本）" : "（空白文本）"
+            return text.isEmpty ? L10n.t("（空文本）", "(empty text)") : L10n.t("（空白文本）", "(whitespace only)")
         }
         guard limit > 0 else { return "" }
         if collapsed.count <= limit { return collapsed }
@@ -277,8 +277,8 @@ enum WSDisplaySupport {
             return (String(full.prefix(limit)), true, total)
         case .binary:
             let hex = hexString(item.preview)
-            let note = "（二进制消息：共 \(formatByteCount(item.byteCount))（\(item.byteCount) 字节），仅保留前 \(item.preview.count) 字节预览）"
-            return (hex.isEmpty ? "（空二进制消息）\n\n\(note)" : "\(hex)\n\n\(note)", false, item.byteCount)
+            let note = L10n.t("（二进制消息：共 \(formatByteCount(item.byteCount))（\(item.byteCount) 字节），仅保留前 \(item.preview.count) 字节预览）", "(Binary message: \(formatByteCount(item.byteCount)) (\(item.byteCount) bytes) in total, with only the first \(item.preview.count) bytes kept as a preview)")
+            return (hex.isEmpty ? L10n.t("（空二进制消息）", "(empty binary message)") + "\n\n\(note)" : "\(hex)\n\n\(note)", false, item.byteCount)
         }
     }
 
@@ -313,54 +313,58 @@ enum WSDisplaySupport {
         return "\(code) \(name)"
     }
 
-    private static let closeCodeNames: [Int: String] = [
-        1000: "正常关闭",
-        1001: "离开",
-        1002: "协议错误",
-        1003: "不支持的数据类型",
-        1005: "未提供关闭码",
-        1006: "异常断开",
-        1007: "数据格式错误",
-        1008: "策略违规",
-        1009: "消息过大",
-        1010: "扩展协商失败",
-        1011: "内部错误",
-        1012: "服务重启",
-        1013: "稍后再试",
-        1015: "TLS 握手失败"
-    ]
+    private static var closeCodeNames: [Int: String] {
+        [
+            1000: L10n.t("正常关闭", "Normal Closure"),
+            1001: L10n.t("离开", "Going Away"),
+            1002: L10n.t("协议错误", "Protocol Error"),
+            1003: L10n.t("不支持的数据类型", "Unsupported Data"),
+            1005: L10n.t("未提供关闭码", "No Status Received"),
+            1006: L10n.t("异常断开", "Abnormal Closure"),
+            1007: L10n.t("数据格式错误", "Invalid Frame Payload"),
+            1008: L10n.t("策略违规", "Policy Violation"),
+            1009: L10n.t("消息过大", "Message Too Big"),
+            1010: L10n.t("扩展协商失败", "Mandatory Extension"),
+            1011: L10n.t("内部错误", "Internal Error"),
+            1012: L10n.t("服务重启", "Service Restart"),
+            1013: L10n.t("稍后再试", "Try Again Later"),
+            1015: L10n.t("TLS 握手失败", "TLS Handshake Failure")
+        ]
+    }
 
     /// 顶栏状态说明：已断开带关闭码 / 原因，失败带错误文案。
     static func statusDetail(for state: WebSocketStreamState) -> String {
         switch state.phase {
         case .connecting:
-            return "正在连接…"
+            return L10n.t("正在连接…", "Connecting…")
         case .open:
-            if let proto = state.protocolName, !proto.isEmpty { return "在线 · 子协议 \(proto)" }
-            return "在线"
+            if let proto = state.protocolName, !proto.isEmpty {
+                return L10n.t("在线 · 子协议 \(proto)", "Live · subprotocol \(proto)")
+            }
+            return L10n.t("在线", "Live")
         case .closed:
             var parts: [String] = []
             if let code = state.closeCode { parts.append(closeCodeText(code)) }
-            if let reason = state.closeReason, !reason.isEmpty { parts.append("原因：\(reason)") }
-            return parts.isEmpty ? "已断开" : "已断开 · " + parts.joined(separator: " · ")
+            if let reason = state.closeReason, !reason.isEmpty { parts.append(L10n.t("原因：\(reason)", "reason: \(reason)")) }
+            return parts.isEmpty ? L10n.t("已断开", "Disconnected") : L10n.t("已断开 · ", "Disconnected · ") + parts.joined(separator: " · ")
         case .failed:
-            return state.errorMessage ?? "连接失败"
+            return state.errorMessage ?? L10n.t("连接失败", "Connection failed")
         case .stopped:
-            return "已停止"
+            return L10n.t("已停止", "Stopped")
         }
     }
 
     /// 收发 / 丢弃计数文案：`发送 2 · 接收 3`（有丢弃时补 `· 丢弃 1`）。
     static func countsText(sent: Int, received: Int, dropped: Int) -> String {
-        var text = "发送 \(sent) · 接收 \(received)"
-        if dropped > 0 { text += " · 丢弃 \(dropped)" }
+        var text = L10n.t("发送 \(sent) · 接收 \(received)", "Sent \(sent) · Received \(received)")
+        if dropped > 0 { text += L10n.t(" · 丢弃 \(dropped)", " · Dropped \(dropped)") }
         return text
     }
 
     /// Ping 延迟文案：`12 ms` / `Ping…` / `失败` / `—`。
     static func pingText(lastPingMs: Double?, isPinging: Bool, failed: Bool) -> String {
         if isPinging { return "Ping…" }
-        if failed { return "失败" }
+        if failed { return L10n.t("失败", "Failed") }
         if let lastPingMs { return String(format: "%.0f ms", max(0, lastPingMs)) }
         return "—"
     }

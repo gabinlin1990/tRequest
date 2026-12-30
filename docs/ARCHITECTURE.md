@@ -15,7 +15,7 @@
   - 配置与发版脚本一致性由 `Tests/TRequestAppTests/UpdaterConfigTests.swift` 校验（公钥、签名域标签、GitHub 仓库名、`isAutoCheckDue` 间隔）。
 - **许可证**：Apache License 2.0（根目录 `LICENSE`，与 tShot 一致）。核心功能开源免费；增值功能（批量并发 / Runner 数据驱动 / 报告导出 / 凭证审计 / 高级 OAuth 辅助 / 批量凭证管理）的商业化边界见 PRD 第四节。现阶段不写 license 校验 / paywall，发版前再切。
 - **应用配置**：`Config/Info.plist` 固定包名 `tRequest`、bundle id `io.github.gabinlin1990.trequest`（不变）。App Sandbox 开启（`tRequest.entitlements`，发布构建生效），entitlements 只给：`com.apple.security.network.client`（发任意 HTTP(S) 请求 / 更新检查）、`com.apple.security.files.user-selected.read-write`（用户选择文件/导出）、`com.apple.security.files.bookmarks.app-scope`（记住用户授权过的项目文件夹）、Keychain（凭证 vault 主密钥）。网络服务端、下载目录、麦克风/摄像头等不需要的权限不开。本地开发构建 `scripts/build-app.sh` 是 ad-hoc、不开沙盒（方便用 `TREQUEST_PROJECT_PATH` 指任意目录调试）。
-- **界面语言**：现阶段界面只做简体中文（文案集中放在一个 Catalog 里，方便以后抽取），**不做 9 语翻译**；界面稳定后再抽 L10n 机制，再扩英文 / 多语。`CFBundleDevelopmentRegion` 为 `zh_CN`。
+- **界面语言**：App 层界面文案已抽成 **zh-Hans + en 双语**（`Sources/TRequestApp/L10n.swift`：调用点即表的 `L10n.t("中文", "English")` + `AppModel.appLanguage` 设置；详见 §15 与 `docs/I18N.md`，术语表 / 新增文案规则都在那边）；设置窗「语言」可切「跟随系统 / 简体中文 / English」。先不做 9 语 catalog（以后照 tShot 的 `L10nCatalog` 加）。`CFBundleDevelopmentRegion` 为 `zh_CN`。
 - 工程目录：
 
 ```
@@ -419,3 +419,17 @@ my-project/
 9. 退出码：`report.cancelled || stats.failed > 0 || stats.cancelled > 0` → 1（跳过不算失败）；否则 0。临时目录在结束时删除。
 
 **限制 / 未做**：`--verbose` 之外不提供机器可读进度流；不支持 Cookie Jar 选项（命令行固定无状态）；发版包是 App Sandbox 构建，命令行读写用户目录受沙盒限制（CLI 随 `.build/debug/TRequestApp` / `build-app.sh` 的非沙盒本地构建使用）。
+
+## 15. 界面文案本地化（i18n：zh-Hans + en，0.3 已落地）
+
+> 完整规则、英文术语表、覆盖范围与未抽部分在 **`docs/I18N.md`**；这里只记机制要点。
+
+- **文件**：`Sources/TRequestApp/L10n.swift`（`AppLanguage` + `L10n`）。`AppLanguage`：`.system` / `.simplifiedChinese`（`"zh-Hans"`）/ `.english`（`"en"`），存 `UserDefaults` 键 `appLanguage`（默认 `.system`，缺省 / 未知值回退）。
+- **生效语言**：测试 override（`setLanguageOverride(_:)` / `setEffectiveLanguageOverride(_:)`）> 显式设置 > `.system` 看 `Locale.preferredLanguages.first`（以 `zh` 开头 → 简体中文，其余 → 英文）；结果进程内缓存，设置 / override 变化时失效。
+- **文案表**：调用点即表，不建 key 文件 / `.strings` 资源：`L10n.t("中文", "English")`；插值 `L10n.t("已清空 \(n) 条", "Cleared \(n)")`；`String(format:)` 用 `L10n.tf(zh, en, args...)` 或 `String(format: L10n.t(...), ...)`。`CommandMenu` 等只吃 `LocalizedStringKey` 的 API 用 `LocalizedStringKey(L10n.t(..))`。
+- **切换刷新**：`L10n.language` setter 写 UserDefaults + 发 `tRequest.languageDidChange` 通知（值真的变了才发）；`AppModel` 有 `@Published var appLanguage` 并在 `init` 里监听该通知 → `syncLanguageState()`（同步 `appLanguage` / 未打开项目占位标题 `projectName` / 撤销重做菜单标题）。观察 AppModel 的 SwiftUI 视图（主窗、设置窗、`.environmentObject(model)` 注入的辅助窗、sheet）自动重算；`HelpView`（无 model、`items` 是 `let`）重开生效；已生成存下的 `message` / 状态消息不重写。
+- **设置窗**：`SettingsView.languageSection`（AppWindows.swift）「语言」区 Picker → `model.setAppLanguage(_:)`。
+- **纯逻辑 Support 也走 L10n**：`GitErrorText`、`GitTimeFormat`、`GitDiffSupport`、`ImportExportSupport`、`ImportExportError`、`RunnerSupport`、`SSEPanelSupport`、`WebSocketSupport`、`ScriptEditorSupport`、`HistoryFormatting`（英文下日期格式 locale 用 `en_US_POSIX`）。用计算属性而不是 `static let`，避免语言在首次访问时被定死。
+- **约定**：新增 / 修改面向用户的文案必须 `L10n.t(zh, en)` 双参齐全（不得裸写中文）；中文参数保持原文；`request` / `collection` / `environment` / `credential` / `history` / `runner` 等术语按 `docs/I18N.md` §4 统一。
+- **测试**：`Tests/TRequestAppTests/L10nTests.swift`（解析 / override / 缓存 / 通知 / 格式化 / 设置读写 / AppModel 联动）；会断言界面文案的 App 测试在 `setUp` 里 `L10n.setLanguageOverride(.simplifiedChinese)` 固定中文（不依赖宿主语言）。
+- **未抽**：`TRequestCore` 的错误 / 警告 / 校验文案（App 层 `describe(error)` 落回 Core 的中文 `localizedDescription`）、`AppUpdaterUI` 的更新区文案——后续单独做。

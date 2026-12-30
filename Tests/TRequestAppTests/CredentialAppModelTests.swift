@@ -72,6 +72,11 @@ final class CredentialAppModelTests: XCTestCase {
 
     // MARK: - 保存 / 读回
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testSaveCredentialWritesVaultAndProjectRefsWithoutSecrets() throws {
         let (model, root, vaultDir) = makeModel()
         XCTAssertTrue(model.saveCredential(bearer()))

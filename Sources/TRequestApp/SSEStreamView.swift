@@ -47,7 +47,7 @@ struct SSEStreamView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text("SSE 事件流")
+            Text(L10n.t("SSE 事件流", "SSE Event Stream"))
                 .font(.system(size: 13, weight: .semibold))
             phaseBadge
             if let statusCode = state.statusCode {
@@ -58,19 +58,19 @@ struct SSEStreamView: View {
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Color.green.opacity(0.15)))
             }
-            metric("事件", SSEDisplaySupport.eventCountText(
+            metric(L10n.t("事件", "Events"), SSEDisplaySupport.eventCountText(
                 total: state.totalEventCount,
                 retained: state.events.count,
                 dropped: state.droppedEventCount
             ))
             if state.skippedEventCount > 0 {
-                metric("跳过超限", "\(state.skippedEventCount)")
-                    .help("单事件 data 超过 1 MB 或单行超过 256 KB 的事件块会被跳过（防 DoS）")
+                metric(L10n.t("跳过超限", "Skipped"), "\(state.skippedEventCount)")
+                    .help(L10n.t("单事件 data 超过 1 MB 或单行超过 256 KB 的事件块会被跳过（防 DoS）", "Event blocks with more than 1 MB of data or a line longer than 256 KB are skipped (DoS protection)"))
             }
             if let durationMs = state.durationMs {
-                metric("耗时", SSEDisplaySupport.durationText(durationMs))
+                metric(L10n.t("耗时", "Time"), SSEDisplaySupport.durationText(durationMs))
             } else {
-                metric("耗时", "—")
+                metric(L10n.t("耗时", "Time"), "—")
             }
             if let finalURL = state.finalURL {
                 Text(finalURL)
@@ -86,19 +86,19 @@ struct SSEStreamView: View {
                 Button {
                     model.stopSSE()
                 } label: {
-                    Label("停止", systemImage: "stop.fill")
+                    Label(L10n.t("停止", "Stop"), systemImage: "stop.fill")
                 }
                 .controlSize(.small)
-                .help("断开 SSE 连接 (⌘.)")
+                .help(L10n.t("断开 SSE 连接 (⌘.)", "Disconnect the SSE stream (⌘.)"))
             }
             Button {
                 model.clearSSEEvents()
             } label: {
-                Label("清空", systemImage: "trash")
+                Label(L10n.t("清空", "Clear"), systemImage: "trash")
             }
             .controlSize(.small)
             .disabled(state.events.isEmpty && state.totalEventCount == 0)
-            .help("清掉已显示的事件（不断开连接）")
+            .help(L10n.t("清掉已显示的事件（不断开连接）", "Clear the events shown so far (the connection stays open)"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -119,7 +119,7 @@ struct SSEStreamView: View {
             Label(state.phase.title, systemImage: "dot.radiowaves.left.and.right")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Color.green)
-                .help("已收到响应头，事件流进行中")
+                .help(L10n.t("已收到响应头，事件流进行中", "Response headers received; the stream is live"))
         case .closed:
             Label(state.phase.title, systemImage: "checkmark.circle")
                 .font(.caption.weight(.medium))
@@ -170,23 +170,23 @@ struct SSEStreamView: View {
             case .connecting:
                 ProgressView()
                     .controlSize(.small)
-                Text("正在连接 SSE…")
+                Text(L10n.t("正在连接 SSE…", "Connecting to SSE…"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             case .open:
-                Text("已连接，等待事件…")
+                Text(L10n.t("已连接，等待事件…", "Connected, waiting for events…"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             case .closed:
-                Text("流已结束，没有收到事件")
+                Text(L10n.t("流已结束，没有收到事件", "The stream ended without sending any events"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             case .failed:
-                Text("连接失败，没有收到事件")
+                Text(L10n.t("连接失败，没有收到事件", "The connection failed without sending any events"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             case .stopped:
-                Text("已停止，没有收到事件")
+                Text(L10n.t("已停止，没有收到事件", "Stopped without receiving any events"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -280,31 +280,31 @@ struct SSEStreamView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    Text("\(event.data.count) 字符")
+                    Text(L10n.t("\(event.data.count) 字符", "\(event.data.count) characters"))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                     Button {
                         copyText(event.data)
                     } label: {
-                        Label("复制 data", systemImage: "doc.on.doc")
+                        Label(L10n.t("复制 data", "Copy Data"), systemImage: "doc.on.doc")
                     }
                     .controlSize(.small)
                     .disabled(event.data.isEmpty)
-                    .help("复制这条事件的完整 data")
+                    .help(L10n.t("复制这条事件的完整 data", "Copy the full data of this event"))
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
 
                 if detail.isTruncated {
                     Label(
-                        "data 较大（共 \(detail.totalCharacters) 字符），仅显示前 \(SSEModelLimits.detailCharacterLimit) 字符；完整内容已按上限截断",
+                        L10n.t("data 较大（共 \(detail.totalCharacters) 字符），仅显示前 \(SSEModelLimits.detailCharacterLimit) 字符；完整内容已按上限截断", "Data is large (\(detail.totalCharacters) characters); only the first \(SSEModelLimits.detailCharacterLimit) characters are shown and the rest is truncated"),
                         systemImage: "info.circle"
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
                 }
-                Text(detail.text.isEmpty ? "（空 data）" : detail.text)
+                Text(detail.text.isEmpty ? L10n.t("（空 data）", "(empty data)") : detail.text)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(detail.text.isEmpty ? .secondary : .primary)
                     .textSelection(.enabled)
@@ -313,7 +313,7 @@ struct SSEStreamView: View {
             }
             .background(Color(nsColor: .textBackgroundColor))
         } else {
-            Text("点左边的事件查看完整 data。")
+            Text(L10n.t("点左边的事件查看完整 data。", "Select an event on the left to see its full data."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -338,11 +338,11 @@ struct SSEStreamView: View {
     private var footerNote: String {
         switch state.phase {
         case .closed:
-            return "SSE 流已结束（服务器关闭了连接）。完整事件流不落盘、不进历史；最多保留最近 \(SSEModelLimits.maxRetainedEvents) 条。"
+            return L10n.t("SSE 流已结束（服务器关闭了连接）。完整事件流不落盘、不进历史；最多保留最近 \(SSEModelLimits.maxRetainedEvents) 条。", "The SSE stream ended (the server closed the connection). The full stream is not saved to disk or history; at most the latest \(SSEModelLimits.maxRetainedEvents) events are kept.")
         case .stopped:
-            return "已停止 SSE 流。完整事件流不落盘、不进历史；最多保留最近 \(SSEModelLimits.maxRetainedEvents) 条。"
+            return L10n.t("已停止 SSE 流。完整事件流不落盘、不进历史；最多保留最近 \(SSEModelLimits.maxRetainedEvents) 条。", "The SSE stream was stopped. The full stream is not saved to disk or history; at most the latest \(SSEModelLimits.maxRetainedEvents) events are kept.")
         case .failed:
-            return "SSE 流出错中断。完整事件流不落盘、不进历史；最多保留最近 \(SSEModelLimits.maxRetainedEvents) 条。"
+            return L10n.t("SSE 流出错中断。完整事件流不落盘、不进历史；最多保留最近 \(SSEModelLimits.maxRetainedEvents) 条。", "The SSE stream stopped with an error. The full stream is not saved to disk or history; at most the latest \(SSEModelLimits.maxRetainedEvents) events are kept.")
         case .connecting, .open:
             return ""
         }

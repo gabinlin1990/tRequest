@@ -31,7 +31,7 @@ enum ScopeSettingsWindow {
         let window = makeWindow(
             model: model,
             target: .collection(collectionID),
-            title: "集合设置",
+            title: L10n.t("集合设置", "Collection Settings"),
             identifier: collectionWindowIdentifier
         )
         collectionHost = AuxiliaryWindowHost(window: window, onClose: { collectionHost = nil })
@@ -46,7 +46,7 @@ enum ScopeSettingsWindow {
         let window = makeWindow(
             model: model,
             target: .group(collectionID: collectionID, groupID: groupID),
-            title: "分组设置",
+            title: L10n.t("分组设置", "Group Settings"),
             identifier: groupWindowIdentifier
         )
         groupHost = AuxiliaryWindowHost(window: window, onClose: { groupHost = nil })
@@ -121,7 +121,7 @@ struct ScopeSettingsView: View {
             Hairline()
             if let loadError {
                 ContentUnavailableView {
-                    Label("找不到", systemImage: "exclamationmark.triangle")
+                    Label(L10n.t("找不到", "Not Found"), systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(loadError)
                 }
@@ -142,13 +142,15 @@ struct ScopeSettingsView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(scopeName.isEmpty ? (isCollectionTarget ? "集合设置" : "分组设置") : scopeName)
+            Text(scopeName.isEmpty
+                 ? (isCollectionTarget ? L10n.t("集合设置", "Collection Settings") : L10n.t("分组设置", "Group Settings"))
+                 : scopeName)
                 .font(.title3.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
             Text(isCollectionTarget
-                 ? "集合级默认值：集合内所有请求默认继承这些变量、请求头和认证；请求自己的设置优先。"
-                 : "分组级默认值：分组内请求默认继承；内层分组的同名设置覆盖外层，集合级低于分组级。")
+                 ? L10n.t("集合级默认值：集合内所有请求默认继承这些变量、请求头和认证；请求自己的设置优先。", "Collection defaults: every request in the collection inherits these variables, headers, and authentication unless it sets its own.")
+                 : L10n.t("分组级默认值：分组内请求默认继承；内层分组的同名设置覆盖外层，集合级低于分组级。", "Group defaults: requests in the group inherit these; an inner group overrides the same setting further out, and collection-level settings rank lowest."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -163,7 +165,7 @@ struct ScopeSettingsView: View {
     }
 
     private var sectionPicker: some View {
-        Picker("设置分区", selection: $section) {
+        Picker(L10n.t("设置分区", "Settings Section"), selection: $section) {
             ForEach(SettingsSection.allCases) { item in
                 Text(title(for: item)).tag(item)
             }
@@ -179,12 +181,16 @@ struct ScopeSettingsView: View {
         switch item {
         case .variables:
             let count = variables.filter(\.isUsable).count
-            return count > 0 ? "变量 \(count)" : "变量"
+            return count > 0 ? L10n.t("变量 \(count)", "Variables \(count)") : L10n.t("变量", "Variables")
         case .headers:
             let count = headers.filter(\.isUsable).count
-            return count > 0 ? "默认请求头 \(count)" : "默认请求头"
+            return count > 0
+                ? L10n.t("默认请求头 \(count)", "Default Headers \(count)")
+                : L10n.t("默认请求头", "Default Headers")
         case .auth:
-            return auth.isNone ? "默认认证" : "默认认证 · 已设置"
+            return auth.isNone
+                ? L10n.t("默认认证", "Default Authentication")
+                : L10n.t("默认认证 · 已设置", "Default Authentication · Set")
         }
     }
 
@@ -197,12 +203,12 @@ struct ScopeSettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 KeyValueEditor(
                     items: $variables,
-                    keyTitle: "变量",
-                    keyPlaceholder: "变量名",
-                    valuePlaceholder: "值",
+                    keyTitle: L10n.t("变量", "Variables"),
+                    keyPlaceholder: L10n.t("变量名", "Variable name"),
+                    valuePlaceholder: L10n.t("值", "Value"),
                     supportsSecret: true
                 )
-                Text("优先级低于请求级变量 / 上下文，高于环境变量；分组由内向外覆盖，集合级高于分组级。勾选「私密」的值只存本机 .trequest/secrets.json（不进 Git），保存后项目文件里该条目 value 为空。")
+                Text(L10n.t("优先级低于请求级变量 / 上下文，高于环境变量；分组由内向外覆盖，集合级高于分组级。勾选「私密」的值只存本机 .trequest/secrets.json（不进 Git），保存后项目文件里该条目 value 为空。", "Ranked below request-level and context variables and above environment variables; inner groups override outer ones, and the collection ranks lowest. Values marked Secret are stored only in the local .trequest/secrets.json (not in Git); after saving, that entry's value is empty in the project file."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -213,11 +219,11 @@ struct ScopeSettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 KeyValueEditor(
                     items: $headers,
-                    keyTitle: "请求头",
-                    keyPlaceholder: "Header 名",
-                    valuePlaceholder: "值"
+                    keyTitle: L10n.t("请求头", "Headers"),
+                    keyPlaceholder: L10n.t("Header 名", "Header name"),
+                    valuePlaceholder: L10n.t("值", "Value")
                 )
-                Text("请求默认继承这些请求头；同名时请求自己的请求头覆盖这里，内层分组覆盖外层，集合级最低。取消勾选的行不参与继承（不能用来取消同名继承头）。")
+                Text(L10n.t("请求默认继承这些请求头；同名时请求自己的请求头覆盖这里，内层分组覆盖外层，集合级最低。取消勾选的行不参与继承（不能用来取消同名继承头）。", "Requests inherit these headers by default; a header of the same name on the request wins, inner groups override outer ones, and the collection ranks lowest. Unchecked rows aren't inherited (they can't be used to cancel an inherited header of the same name)."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -231,20 +237,20 @@ struct ScopeSettingsView: View {
 
     private var authSection: some View {
         Form {
-            Section("默认认证") {
-                Picker("使用凭证", selection: authBinding) {
-                    Text("不使用认证").tag("")
+            Section(L10n.t("默认认证", "Default Authentication")) {
+                Picker(L10n.t("使用凭证", "Credential"), selection: authBinding) {
+                    Text(L10n.t("不使用认证", "No Authentication")).tag("")
                     ForEach(model.authCredentialOptions(including: auth.credentialID)) { option in
                         Text(option.title).tag(option.id)
                     }
                 }
                 if let id = auth.credentialID, !id.isEmpty {
                     if let summary = model.credentialSummary(id: id) {
-                        LabeledContent("名称", value: summary.name.isEmpty ? "—" : summary.name)
-                        LabeledContent("类型", value: summary.kind.displayName)
+                        LabeledContent(L10n.t("名称", "Name"), value: summary.name.isEmpty ? "—" : summary.name)
+                        LabeledContent(L10n.t("类型", "Type"), value: summary.kind.displayName)
                     } else {
                         Label(
-                            "凭证已删除，或本机凭证仓库里没有这个凭证（ID：\(id)）。请重新选择，或到「凭证管理…」里新建一条。",
+                            L10n.t("凭证已删除，或本机凭证仓库里没有这个凭证（ID：\(id)）。请重新选择，或到「凭证管理…」里新建一条。", "This credential was deleted, or it isn't in the local credential vault (ID: \(id)). Pick another one, or create one under Credentials…"),
                             systemImage: "exclamationmark.triangle.fill"
                         )
                         .font(.caption)
@@ -253,7 +259,7 @@ struct ScopeSettingsView: View {
                 }
             }
             Section {
-                Text("请求自己的认证为「不使用认证」时继承这里的认证（分组内层优先，其次集合）；请求自己选了凭证就以请求为准。继承来的认证照常由本机凭证仓库注入，显式同名请求头优先。")
+                Text(L10n.t("请求自己的认证为「不使用认证」时继承这里的认证（分组内层优先，其次集合）；请求自己选了凭证就以请求为准。继承来的认证照常由本机凭证仓库注入，显式同名请求头优先。", "A request set to No Authentication inherits the authentication here (the innermost group wins, then the collection); if the request picks its own credential, the request wins. Inherited credentials are still injected by the local credential vault, and an explicit header of the same name takes precedence."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -278,14 +284,14 @@ struct ScopeSettingsView: View {
                     .foregroundStyle(.orange)
                     .lineLimit(2)
             } else {
-                Text("保存后可 ⌘Z 撤销；私密值只存本机 .trequest/secrets.json。")
+                Text(L10n.t("保存后可 ⌘Z 撤销；私密值只存本机 .trequest/secrets.json。", "Saving can be undone with ⌘Z; secret values are stored only in the local .trequest/secrets.json."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Button("取消") { onClose() }
+            Button(L10n.t("取消", "Cancel")) { onClose() }
                 .keyboardShortcut(.cancelAction)
-            Button("保存") { save() }
+            Button(L10n.t("保存", "Save")) { save() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(loadError != nil)
         }
@@ -301,7 +307,7 @@ struct ScopeSettingsView: View {
         switch target {
         case .collection(let id):
             guard let collection = model.collections.first(where: { $0.id == id }) else {
-                loadError = "集合不存在（可能已被删除）。"
+                loadError = L10n.t("集合不存在（可能已被删除）。", "This collection doesn't exist (it may have been deleted).")
                 return
             }
             scopeName = collection.name
@@ -311,7 +317,7 @@ struct ScopeSettingsView: View {
         case .group(let collectionID, let groupID):
             guard let collection = model.collections.first(where: { $0.id == collectionID }),
                   let group = collection.group(withID: groupID) else {
-                loadError = "分组不存在（可能已被删除）。"
+                loadError = L10n.t("分组不存在（可能已被删除）。", "This group doesn't exist (it may have been deleted).")
                 return
             }
             scopeName = group.name
@@ -351,7 +357,7 @@ struct ScopeSettingsView: View {
         if ok {
             onClose()
         } else {
-            saveError = model.message ?? "保存失败"
+            saveError = model.message ?? L10n.t("保存失败", "Save failed")
         }
     }
 }

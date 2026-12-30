@@ -13,6 +13,7 @@ final class CookieAppModelTests: XCTestCase {
     private let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
 
     override func setUp() {
+        L10n.setLanguageOverride(.simplifiedChinese)
         super.setUp()
         HistoryStubURLProtocol.reset()
     }

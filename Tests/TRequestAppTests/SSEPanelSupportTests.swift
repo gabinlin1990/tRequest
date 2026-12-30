@@ -16,6 +16,11 @@ final class SSEPanelSupportTests: XCTestCase {
         )
     }
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testListPreviewCollapsesWhitespace() {
         let value = event("line1\nline2\t  line3")
         XCTAssertEqual(SSEDisplaySupport.listPreview(of: value), "line1 line2 line3")

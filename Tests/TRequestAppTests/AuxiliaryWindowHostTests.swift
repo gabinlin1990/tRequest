@@ -8,6 +8,11 @@ import TRequestCore
 @MainActor
 final class AuxiliaryWindowHostTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testWindowWillCloseClearsHostReferenceOnce() {
         var host: AuxiliaryWindowHost?
         var closeCount = 0

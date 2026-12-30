@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（WebSocket App 接线 `feat/websocket-ui` 合入后）· 单测：`scripts/test.sh` 1717 项全绿（Core 1347 + App 370）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（i18n `feat/i18n` 合入后）· 单测：`scripts/test.sh` 1738 项全绿（Core 1347 + App 391）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -54,7 +54,7 @@
 | **gRPC**：先评估零依赖下自研 HTTP/2 帧的成本；一元调用 + 状态码 + metadata；必要时先做 HTTP/2 协商验证 | ⬜ | P2 | PRD §1.1 · 架构§4 |
 | **Git 面板**：status / diff / add / commit / pull / push / 切分支；冲突只列文件，不自动合并 | ✅ | P1 | PRD §3 · 架构§6 |
 | **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 —— 已落地（`TRequestCore/CLI/` + `TRequestApp/CLIEntry.swift` 入口拦截，见 CHANGELOG）；仍缺「命令行带 Cookie Jar（opt-in）」与真实打包二进制实机跑一遍 | ✅ / ⬜ | P1 | 用户 · PRD §6 |
-| **i18n**：zh-Hans + en 文案抽取、key 一致性测试、语言设置（跟随系统 / 手动） | ⬜ | P1 | 用户 · HIG |
+| **i18n**：App 层界面文案 zh-Hans + en 双语（`L10n.swift`：`L10n.t("中文", "English")` 调用点即表；`appLanguage` 设置 + 设置窗「语言」Picker：跟随系统 / 简体中文 / English；全 App 约 1250 处 `L10n.t`；`L10nTests` 21 项）；规则 / 英文术语表 / 未抽部分（Core 错误文案、AppUpdaterUI）见 `docs/I18N.md`、§ARCHITECTURE §15 | ✅ | P1 | 用户 · HIG |
 | **Cookie Jar + 响应 Cookie 查看**：Core `feat/cookie-jar` + App 接线 `feat/cookie-ui` 已落地（项目级 `.trequest/cookies.json`、自动管理 Cookie 开关（默认开）、设置里清空（带确认）、响应头 tab 顶部「Set-Cookie（N 条）」小节、HTTP / SSE / Runner / 历史重放都带 jar；见 §1）。仍缺「管理 Cookie…」窗口（逐条查看 / 删除） | ✅ / ⬜ | P2 | 竞品调研 |
 | 保存响应示例（响应快照 / example 存取） | ⬜ | P2 | 竞品调研 · PRD §7 |
 | CI：GitHub Actions（`.github/workflows/ci.yml`：`test` job = `scripts/test.sh` + `scripts/lint.sh` + 非阻塞 `scripts/coverage.sh`；`app-build` job = `scripts/build-app.sh` + artifact；`docs/CI.md`） | ✅ / ⬜（仍缺无窗口 bench job、GitHub 上首次真跑验证） | P1 | 用户 · 工程化 |
@@ -77,7 +77,7 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 45,700 行（`Sources/` 140 个 Swift 文件），1717 个 XCTest（Core 1347 + App 370）。
+代码约 46,200 行（`Sources/` 141 个 Swift 文件），1738 个 XCTest（Core 1347 + App 391）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|

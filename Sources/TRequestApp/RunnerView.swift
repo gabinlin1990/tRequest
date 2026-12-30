@@ -20,7 +20,7 @@ enum RunnerWindow {
         }
         let hosting = NSHostingController(rootView: RunnerView().environmentObject(model))
         let candidate = NSWindow(contentViewController: hosting)
-        candidate.title = "批量运行"
+        candidate.title = L10n.t("批量运行", "Runner")
         candidate.identifier = NSUserInterfaceItemIdentifier(windowIdentifier)
         candidate.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         candidate.setContentSize(NSSize(width: 1080, height: 700))
@@ -44,9 +44,9 @@ struct RunnerView: View {
         Group {
             if model.projectURL == nil {
                 ContentUnavailableView {
-                    Label("没有打开项目", systemImage: "folder")
+                    Label(L10n.t("没有打开项目", "No Project Open"), systemImage: "folder")
                 } description: {
-                    Text("先在主窗口新建或打开一个项目，再回来批量运行。")
+                    Text(L10n.t("先在主窗口新建或打开一个项目，再回来批量运行。", "Create or open a project in the main window, then come back here to run it."))
                 }
             } else {
                 VStack(spacing: 0) {
@@ -71,12 +71,12 @@ struct RunnerView: View {
     private var configurationBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Picker("集合", selection: Binding(
+                Picker(L10n.t("集合", "Collection"), selection: Binding(
                     get: { model.runnerSelectedCollectionID },
                     set: { model.selectRunnerCollection($0) }
                 )) {
                     if model.collections.isEmpty {
-                        Text("没有集合").tag(Optional<UUID>.none)
+                        Text(L10n.t("没有集合", "No Collections")).tag(Optional<UUID>.none)
                     }
                     ForEach(model.collections) { collection in
                         Text(collection.name).tag(Optional(collection.id))
@@ -85,8 +85,8 @@ struct RunnerView: View {
                 .frame(maxWidth: 220)
                 .disabled(model.isRunnerRunning)
 
-                Picker("环境", selection: $model.runnerEnvironmentID) {
-                    Text("无环境").tag(Optional<UUID>.none)
+                Picker(L10n.t("环境", "Environment"), selection: $model.runnerEnvironmentID) {
+                    Text(L10n.t("无环境", "No Environment")).tag(Optional<UUID>.none)
                     ForEach(model.environments) { environment in
                         Text(environment.name).tag(Optional(environment.id))
                     }
@@ -95,13 +95,13 @@ struct RunnerView: View {
                 .disabled(model.isRunnerRunning)
 
                 Stepper(value: $model.runnerConcurrency, in: 1...RunnerConfiguration.maximumConcurrency) {
-                    Text("并发 \(RunnerSupport.clampConcurrency(model.runnerConcurrency))")
+                    Text(L10n.t("并发 \(RunnerSupport.clampConcurrency(model.runnerConcurrency))", "Concurrency \(RunnerSupport.clampConcurrency(model.runnerConcurrency))"))
                         .monospacedDigit()
                 }
                 .fixedSize()
                 .disabled(model.isRunnerRunning)
 
-                Toggle("首错即停", isOn: $model.runnerStopOnFirstFailure)
+                Toggle(L10n.t("首错即停", "Stop on First Failure"), isOn: $model.runnerStopOnFirstFailure)
                     .fixedSize()
                     .disabled(model.isRunnerRunning)
 
@@ -114,20 +114,20 @@ struct RunnerView: View {
                         model.startRunner()
                     }
                 } label: {
-                    Label(model.isRunnerRunning ? "停止" : "运行", systemImage: model.isRunnerRunning ? "stop.fill" : "play.fill")
+                    Label(model.isRunnerRunning ? L10n.t("停止", "Stop") : L10n.t("运行", "Run"), systemImage: model.isRunnerRunning ? "stop.fill" : "play.fill")
                         .frame(minWidth: 60)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.isRunnerRunning ? model.runnerCancelRequested : !model.canStartRunner)
-                .help(model.isRunnerRunning ? "停止运行（已完成的项保留，未开始的记为取消）" : "按当前勾选 / 环境 / 并发 / 数据源运行")
+                .help(model.isRunnerRunning ? L10n.t("停止运行（已完成的项保留，未开始的记为取消）", "Stop the run (finished items are kept; items that never started are marked cancelled)") : L10n.t("按当前勾选 / 环境 / 并发 / 数据源运行", "Run with the current selection / environment / concurrency / data source"))
             }
 
             HStack(spacing: 8) {
                 Menu {
-                    Button("不使用数据源") { model.clearRunnerDataSource() }
+                    Button(L10n.t("不使用数据源", "No Data Source")) { model.clearRunnerDataSource() }
                     Divider()
-                    Button("选择 CSV…") { model.chooseRunnerCSVDataSource() }
-                    Button("选择 JSON…") { model.chooseRunnerJSONDataSource() }
+                    Button(L10n.t("选择 CSV…", "Choose CSV…")) { model.chooseRunnerCSVDataSource() }
+                    Button(L10n.t("选择 JSON…", "Choose JSON…")) { model.chooseRunnerJSONDataSource() }
                 } label: {
                     Label(dataSourceMenuTitle, systemImage: "tablecells")
                 }
@@ -141,7 +141,8 @@ struct RunnerView: View {
                         .lineLimit(2)
                         .textSelection(.enabled)
                 } else if let source = model.runnerDataSource {
-                    Text("\(model.runnerDataSourceFileName ?? "数据源") · \(source.rowCount) 行 × \(source.columns.count) 列")
+                    let dataSourceName = model.runnerDataSourceFileName ?? L10n.t("数据源", "Data Source")
+                    Text(L10n.t("\(dataSourceName) · \(source.rowCount) 行 × \(source.columns.count) 列", "\(dataSourceName) · \(source.rowCount) rows × \(source.columns.count) columns"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -152,7 +153,7 @@ struct RunnerView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 } else {
-                    Text("无数据源：每条请求跑 1 次；选了 CSV / JSON 则每行数据跑一轮（列名即 {{变量}}，≤4 MB）")
+                    Text(L10n.t("无数据源：每条请求跑 1 次；选了 CSV / JSON 则每行数据跑一轮（列名即 {{变量}}，≤4 MB）", "No data source: each request runs once; with CSV / JSON every data row runs a round (column names become {{variables}}, ≤4 MB)"))
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
@@ -160,7 +161,7 @@ struct RunnerView: View {
                 }
 
                 if model.runnerDataSource != nil || model.runnerDataSourceError != nil {
-                    Button("清除") { model.clearRunnerDataSource() }
+                    Button(L10n.t("清除", "Clear")) { model.clearRunnerDataSource() }
                         .buttonStyle(.borderless)
                         .font(.caption)
                         .disabled(model.isRunnerRunning)
@@ -174,9 +175,9 @@ struct RunnerView: View {
     }
 
     private var dataSourceMenuTitle: String {
-        if model.runnerDataSourceError != nil { return "数据源：\(model.runnerDataSourceFileName ?? "载入失败")" }
-        if model.runnerDataSource != nil { return "数据源：\(model.runnerDataSourceFileName ?? "已载入")" }
-        return "数据源：无"
+        if model.runnerDataSourceError != nil { return L10n.t("数据源：\(model.runnerDataSourceFileName ?? "载入失败")", "Data Source: \(model.runnerDataSourceFileName ?? L10n.t("载入失败", "Failed to Load"))") }
+        if model.runnerDataSource != nil { return L10n.t("数据源：\(model.runnerDataSourceFileName ?? "已载入")", "Data Source: \(model.runnerDataSourceFileName ?? L10n.t("已载入", "Loaded"))") }
+        return L10n.t("数据源：无", "Data Source: None")
     }
 
     // MARK: - 左侧：请求勾选清单
@@ -184,12 +185,12 @@ struct RunnerView: View {
     private var requestPane: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Text("请求（\(model.runnerSelectedRequestCount)/\(model.runnerCandidateRequests.count)）")
+                Text(L10n.t("请求（\(model.runnerSelectedRequestCount)/\(model.runnerCandidateRequests.count)）", "Requests (\(model.runnerSelectedRequestCount)/\(model.runnerCandidateRequests.count))"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
-                Button("全选") { model.selectAllRunnerRequests() }
-                Button("全不选") { model.deselectAllRunnerRequests() }
+                Button(L10n.t("全选", "Select All")) { model.selectAllRunnerRequests() }
+                Button(L10n.t("全不选", "Deselect All")) { model.deselectAllRunnerRequests() }
             }
             .buttonStyle(.borderless)
             .font(.caption)
@@ -197,7 +198,7 @@ struct RunnerView: View {
             .padding(.vertical, 6)
             Hairline()
             if model.runnerCandidateRequests.isEmpty {
-                Text("这个集合里还没有请求")
+                Text(L10n.t("这个集合里还没有请求", "This collection has no requests yet"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -226,7 +227,7 @@ struct RunnerView: View {
                                         .padding(.horizontal, 4)
                                         .padding(.vertical, 1)
                                         .background(Capsule().fill(Color(nsColor: .quaternaryLabelColor).opacity(0.3)))
-                                        .help("SSE 请求批量运行时跳过（不发请求）")
+                                        .help(L10n.t("SSE 请求批量运行时跳过（不发请求）", "SSE requests are skipped in a run (nothing is sent)"))
                                 }
                                 if candidate.isWebSocket {
                                     Text("WS")
@@ -235,7 +236,7 @@ struct RunnerView: View {
                                         .padding(.horizontal, 4)
                                         .padding(.vertical, 1)
                                         .background(Capsule().fill(Color(nsColor: .quaternaryLabelColor).opacity(0.3)))
-                                        .help("WebSocket 请求批量运行时跳过（不发请求）")
+                                        .help(L10n.t("WebSocket 请求批量运行时跳过（不发请求）", "WebSocket requests are skipped in a run (nothing is sent)"))
                                 }
                             }
                         }
@@ -275,20 +276,20 @@ struct RunnerView: View {
             Text("\(progress.done) / \(progress.total)")
                 .font(.title3.monospacedDigit())
             if !progress.currentName.isEmpty {
-                Text("最近完成：\(progress.currentName)")
+                Text(L10n.t("最近完成：\(progress.currentName)", "Last finished: \(progress.currentName)"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(progress.currentName)
             }
-            Text(model.runnerCancelRequested ? "正在停止…（在途请求中止后收尾）" : "正在运行 · 定位是集成测试，不是压测")
+            Text(model.runnerCancelRequested ? L10n.t("正在停止…（在途请求中止后收尾）", "Stopping… (wrapping up after in-flight requests abort)") : L10n.t("正在运行 · 定位是集成测试，不是压测", "Running · meant for integration tests, not load testing"))
                 .font(.caption)
                 .foregroundStyle(.tertiary)
             Button {
                 model.cancelRunner()
             } label: {
-                Label("取消运行", systemImage: "stop.fill")
+                Label(L10n.t("取消运行", "Cancel Run"), systemImage: "stop.fill")
             }
             .disabled(model.runnerCancelRequested)
             Spacer(minLength: 0)
@@ -303,7 +304,7 @@ struct RunnerView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 30))
                 .foregroundStyle(.orange)
-            Text("没跑起来")
+            Text(L10n.t("没跑起来", "Couldn't Start"))
                 .font(.headline)
             Text(message)
                 .font(.callout)
@@ -311,7 +312,7 @@ struct RunnerView: View {
                 .multilineTextAlignment(.center)
                 .textSelection(.enabled)
             if model.runnerSelectedRequestCount == 0 {
-                Text("在左侧清单里至少勾选 1 个请求，然后点「运行」。")
+                Text(L10n.t("在左侧清单里至少勾选 1 个请求，然后点「运行」。", "Select at least 1 request in the list on the left, then click Run."))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -323,25 +324,25 @@ struct RunnerView: View {
 
     private var emptyView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("批量运行（Collection Runner）", systemImage: "play.square.stack")
+            Label(L10n.t("批量运行（Collection Runner）", "Collection Runner"), systemImage: "play.square.stack")
                 .font(.title3.weight(.semibold))
-            Text("在左侧勾选要运行的请求，选好环境 / 并发 / 数据源后点「运行」。")
+            Text(L10n.t("在左侧勾选要运行的请求，选好环境 / 并发 / 数据源后点「运行」。", "Check the requests to run on the left, set the environment / concurrency / data source, then click Run."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
-                bullet("每项独立变量快照：环境变量 + 当前上下文 + 数据源行（列名就是 {{变量}}）；脚本写的 context 不传给别的项，也不写回项目。")
-                bullet("前置 / 后置脚本与声明式断言照常执行；结果只留摘要（状态码 / 耗时 / 字节数 / 断言 / 错误），不保存响应体。")
-                bullet("SSE 请求不批量发送，记为跳过；失败阈值配色：状态码 ≥ 400 或耗时超过阈值标黄 / 红。")
-                bullet("报告只在本次会话内存里，不写项目文件；底部可导出 JUnit XML / JSON。")
+                bullet(L10n.t("每项独立变量快照：环境变量 + 当前上下文 + 数据源行（列名就是 {{变量}}）；脚本写的 context 不传给别的项，也不写回项目。", "Each item gets its own variable snapshot: environment variables + current context + data row (column names are the {{variables}}). Context written by scripts isn't shared with other items and isn't saved to the project."))
+                bullet(L10n.t("前置 / 后置脚本与声明式断言照常执行；结果只留摘要（状态码 / 耗时 / 字节数 / 断言 / 错误），不保存响应体。", "Pre-request / post-response scripts and declarative assertions run as usual; results keep only a summary (status code / duration / bytes / assertions / errors), never the response body."))
+                bullet(L10n.t("SSE 请求不批量发送，记为跳过；失败阈值配色：状态码 ≥ 400 或耗时超过阈值标黄 / 红。", "SSE requests aren't sent in a run and are marked Skipped; threshold colours mark a status code ≥ 400 or a duration over the limit yellow / red."))
+                bullet(L10n.t("报告只在本次会话内存里，不写项目文件；底部可导出 JUnit XML / JSON。", "The report lives in this session's memory only and isn't written to the project; export JUnit XML / JSON from the bottom bar."))
             }
             if model.runnerSelectedRequestCount == 0 {
-                Label("至少勾选 1 个请求才能运行", systemImage: "exclamationmark.circle.fill")
+                Label(L10n.t("至少勾选 1 个请求才能运行", "Select at least 1 request to run"), systemImage: "exclamationmark.circle.fill")
                     .font(.callout)
                     .foregroundStyle(.orange)
                     .padding(.top, 4)
             }
             if let error = model.runnerDataSourceError {
-                Label("数据源载入失败：\(error)", systemImage: "exclamationmark.triangle.fill")
+                Label(L10n.t("数据源载入失败：\(error)", "Couldn't load the data source: \(error)"), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
                     .textSelection(.enabled)
@@ -374,7 +375,7 @@ struct RunnerView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "stop.circle.fill")
                         .foregroundStyle(.orange)
-                    Text("运行已取消：已完成的项保留，在途 / 没开始的项记为取消")
+                    Text(L10n.t("运行已取消：已完成的项保留，在途 / 没开始的项记为取消", "Run cancelled: finished items are kept, items in flight or not yet started are marked Cancelled"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
@@ -385,14 +386,14 @@ struct RunnerView: View {
                 Hairline()
             }
             if rows.isEmpty {
-                Text("没有可运行的项（数据源没有数据行，或勾选列表为空）")
+                Text(L10n.t("没有可运行的项（数据源没有数据行，或勾选列表为空）", "Nothing to run (the data source has no data rows, or no requests are selected)"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(20)
             } else {
                 Table(rows, selection: $model.runnerSelectedItemID) {
-                    TableColumn("请求名") { row in
+                    TableColumn(L10n.t("请求名", "Request")) { row in
                         HStack(spacing: 6) {
                             Circle()
                                 .fill(RunnerSupport.color(forItem: row.item, thresholds: thresholds))
@@ -404,41 +405,41 @@ struct RunnerView: View {
                         }
                     }
                     .width(min: 160, ideal: 240)
-                    TableColumn("行") { row in
+                    TableColumn(L10n.t("行", "Row")) { row in
                         Text("\(row.item.iterationIndex + 1)")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                     .width(min: 30, ideal: 36, max: 48)
-                    TableColumn("方法") { row in
+                    TableColumn(L10n.t("方法", "Method")) { row in
                         Text(row.item.method.displayName)
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(row.item.method.uiTint)
                     }
                     .width(min: 44, ideal: 54, max: 64)
-                    TableColumn("状态码") { row in
+                    TableColumn(L10n.t("状态码", "Status Code")) { row in
                         statusCell(row.item, thresholds: thresholds)
                     }
                     .width(min: 56, ideal: 66, max: 80)
-                    TableColumn("耗时") { row in
+                    TableColumn(L10n.t("耗时", "Duration")) { row in
                         Text(RunnerSupport.formatDuration(row.item.durationMs))
                             .monospacedDigit()
                             .foregroundStyle(durationColor(row.item, thresholds: thresholds))
                     }
                     .width(min: 62, ideal: 76, max: 92)
-                    TableColumn("大小") { row in
+                    TableColumn(L10n.t("大小", "Size")) { row in
                         Text(RunnerSupport.formatByteCount(row.item.responseByteCount))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                     .width(min: 56, ideal: 68, max: 84)
-                    TableColumn("断言") { row in
+                    TableColumn(L10n.t("断言", "Assertions")) { row in
                         Text(RunnerSupport.assertionSummary(row.item))
                             .monospacedDigit()
                             .foregroundStyle(assertionColor(row.item))
                     }
                     .width(min: 44, ideal: 54, max: 70)
-                    TableColumn("错误摘要") { row in
+                    TableColumn(L10n.t("错误摘要", "Error Summary")) { row in
                         Text(RunnerSupport.errorSummary(row.item))
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -499,24 +500,24 @@ struct RunnerView: View {
         let thresholds = report.configuration.thresholds
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 14) {
-                statItem("总数", "\(stats.total)")
-                statItem("通过", "\(stats.passed)", color: stats.passed > 0 ? .green : .secondary)
-                statItem("失败", "\(stats.failed)", color: stats.failed > 0 ? .red : .secondary)
-                statItem("跳过", "\(stats.skipped)", color: stats.skipped > 0 ? .orange : .secondary)
-                statItem("取消", "\(stats.cancelled)", color: stats.cancelled > 0 ? .orange : .secondary)
+                statItem(L10n.t("总数", "Total"), "\(stats.total)")
+                statItem(L10n.t("通过", "Passed"), "\(stats.passed)", color: stats.passed > 0 ? .green : .secondary)
+                statItem(L10n.t("失败", "Failed"), "\(stats.failed)", color: stats.failed > 0 ? .red : .secondary)
+                statItem(L10n.t("跳过", "Skipped"), "\(stats.skipped)", color: stats.skipped > 0 ? .orange : .secondary)
+                statItem(L10n.t("取消", "Cancelled"), "\(stats.cancelled)", color: stats.cancelled > 0 ? .orange : .secondary)
                 Divider().frame(height: 22)
-                statItem("成功率", stats.executed == 0 ? "—" : RunnerSupport.formatPercent(stats.successRate))
-                statItem("平均", RunnerSupport.formatDuration(stats.averageDurationMs))
+                statItem(L10n.t("成功率", "Success Rate"), stats.executed == 0 ? "—" : RunnerSupport.formatPercent(stats.successRate))
+                statItem(L10n.t("平均", "Average"), RunnerSupport.formatDuration(stats.averageDurationMs))
                 statItem("p70", RunnerSupport.formatDuration(stats.p70DurationMs))
                 statItem("p95", RunnerSupport.formatDuration(stats.p95DurationMs))
                 Spacer(minLength: 0)
-                Text("总耗时 \(RunnerSupport.formatDuration(report.durationMs))")
+                Text(L10n.t("总耗时 \(RunnerSupport.formatDuration(report.durationMs))", "Total duration \(RunnerSupport.formatDuration(report.durationMs))"))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
             if !stats.statusDistribution.isEmpty {
                 HStack(spacing: 6) {
-                    Text("状态码")
+                    Text(L10n.t("状态码", "Status Codes"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     ForEach(RunnerSupport.sortedStatusDistribution(stats), id: \.code) { entry in
@@ -595,11 +596,11 @@ struct RunnerView: View {
                 }
 
                 if item.assertions.isEmpty {
-                    Text("没有断言结果（没有启用中的断言时按状态码 \(200)–\(399) 判定成功）")
+                    Text(L10n.t("没有断言结果（没有启用中的断言时按状态码 \(200)–\(399) 判定成功）", "No assertion results (with no enabled assertions, a status code of 200–399 counts as a pass)"))
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 } else {
-                    Text("断言（\(item.passedAssertionCount)/\(item.assertions.count) 通过）")
+                    Text(L10n.t("断言（\(item.passedAssertionCount)/\(item.assertions.count) 通过）", "Assertions (\(item.passedAssertionCount)/\(item.assertions.count) passed)"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 6) {
@@ -611,7 +612,7 @@ struct RunnerView: View {
 
                 if !item.contextMutations.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("上下文变更（每项独立，不写回项目）")
+                        Text(L10n.t("上下文变更（每项独立，不写回项目）", "Context Changes (per item, not saved to the project)"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         ForEach(Array(item.contextMutations.enumerated()), id: \.offset) { _, mutation in
@@ -623,7 +624,7 @@ struct RunnerView: View {
                     }
                 }
 
-                Text("报告只保留摘要与断言结果，不保存响应体 / 脚本日志。")
+                Text(L10n.t("报告只保留摘要与断言结果，不保存响应体 / 脚本日志。", "The report keeps only summaries and assertion results — no response bodies or script logs."))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -642,7 +643,7 @@ struct RunnerView: View {
                     Text(outcome.name)
                         .font(.callout.weight(.medium))
                         .lineLimit(1)
-                    Text(outcome.passed ? "通过" : "失败")
+                    Text(outcome.passed ? L10n.t("通过", "Passed") : L10n.t("失败", "Failed"))
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(outcome.passed ? Color.green : Color.red)
                         .padding(.horizontal, 4)
@@ -655,13 +656,13 @@ struct RunnerView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                 if let expected = outcome.expected, !expected.isEmpty {
-                    Text("期望：\(expected)")
+                    Text(L10n.t("期望：\(expected)", "Expected: \(expected)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
                 if let actual = outcome.actual, !actual.isEmpty {
-                    Text("实际：\(actual)")
+                    Text(L10n.t("实际：\(actual)", "Actual: \(actual)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -682,21 +683,21 @@ struct RunnerView: View {
                     .truncationMode(.middle)
                     .help(message)
             } else {
-                Text("报告只在本次会话内存里，不写项目文件；导出 JUnit XML / JSON（UTF-8，不含响应体）。")
+                Text(L10n.t("报告只在本次会话内存里，不写项目文件；导出 JUnit XML / JSON（UTF-8，不含响应体）。", "The report lives in this session's memory only and isn't written to the project; export it as JUnit XML / JSON (UTF-8, no response bodies)."))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button("清空结果") {
+            Button(L10n.t("清空结果", "Clear Results")) {
                 model.clearRunnerReport()
             }
             .disabled(model.runnerReport == nil || model.isRunnerRunning)
-            Button("导出 JUnit XML…") {
+            Button(L10n.t("导出 JUnit XML…", "Export JUnit XML…")) {
                 model.exportRunnerReportJUnit()
             }
             .disabled(model.runnerReport == nil || model.isRunnerRunning)
-            Button("导出 JSON…") {
+            Button(L10n.t("导出 JSON…", "Export JSON…")) {
                 model.exportRunnerReportJSON()
             }
             .disabled(model.runnerReport == nil || model.isRunnerRunning)
@@ -717,7 +718,7 @@ private enum RunnerColumns {
     static func summary(_ columns: [String]) -> String {
         guard !columns.isEmpty else { return "" }
         let shown = columns.prefix(6).map { "{{\($0)}}" }.joined(separator: " · ")
-        return columns.count > 6 ? shown + " …（共 \(columns.count) 列）" : shown
+        return columns.count > 6 ? shown + L10n.t(" …（共 \(columns.count) 列）", " …(\(columns.count) columns)") : shown
     }
 }
 

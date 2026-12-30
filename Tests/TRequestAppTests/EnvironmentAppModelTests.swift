@@ -30,6 +30,11 @@ final class EnvironmentAppModelTests: XCTestCase {
 
     // MARK: - 选中环境的持久化
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testSelectedEnvironmentStartsEmptyAndPersistsAcrossReopen() throws {
         let root = makeTemporaryDirectory()
         let first = AppModel()

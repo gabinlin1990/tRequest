@@ -27,7 +27,7 @@ enum ResponseCookieSupport {
 
     /// 小节标题：「Set-Cookie（N 条）」。
     static func title(count: Int) -> String {
-        "Set-Cookie（\(count) 条）"
+        L10n.t("Set-Cookie（\(count) 条）", "Set-Cookie (\(count))")
     }
 
     /// 把响应头里的全部 `Set-Cookie` 原始值解析成展示行。
@@ -76,15 +76,17 @@ enum ResponseCookieSupport {
     /// 属性摘要（按固定顺序：Path → Domain → 过期 → Secure → HttpOnly → SameSite）。
     static func attributes(for cookie: Cookie, now: Date) -> [String] {
         var items: [String] = ["Path=\(cookie.path)"]
-        items.append(cookie.hostOnly ? "Domain=\(cookie.domain)（仅主机）" : "Domain=\(cookie.domain)")
+        items.append(cookie.hostOnly
+            ? L10n.t("Domain=\(cookie.domain)（仅主机）", "Domain=\(cookie.domain) (host-only)")
+            : "Domain=\(cookie.domain)")
         if let expiresAt = cookie.expiresAt {
             if expiresAt <= now {
-                items.append("已过期（\(formatDate(expiresAt))）")
+                items.append(L10n.t("已过期（\(formatDate(expiresAt))）", "Expired (\(formatDate(expiresAt)))"))
             } else {
-                items.append("过期 \(formatDate(expiresAt))")
+                items.append(L10n.t("过期 \(formatDate(expiresAt))", "Expires \(formatDate(expiresAt))"))
             }
         } else {
-            items.append("会话 Cookie")
+            items.append(L10n.t("会话 Cookie", "Session Cookie"))
         }
         if cookie.secure { items.append("Secure") }
         if cookie.httpOnly { items.append("HttpOnly") }

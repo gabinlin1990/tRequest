@@ -48,9 +48,9 @@ struct GitPanelView: View {
         Group {
             if model.projectURL == nil {
                 ContentUnavailableView {
-                    Label("没有打开项目", systemImage: "folder")
+                    Label(L10n.t("没有打开项目", "No Project Open"), systemImage: "folder")
                 } description: {
-                    Text("先在主窗口新建或打开一个项目；项目目录就是一个 Git 仓库。")
+                    Text(L10n.t("先在主窗口新建或打开一个项目；项目目录就是一个 Git 仓库。", "Create or open a project in the main window first — the project folder is the Git repository."))
                 }
             } else if !model.gitEnabled && model.gitState == nil {
                 notRepositoryView
@@ -76,7 +76,7 @@ struct GitPanelView: View {
         VStack(spacing: 10) {
             ProgressView()
                 .controlSize(.small)
-            Text("正在读取 Git 状态…")
+            Text(L10n.t("正在读取 Git 状态…", "Reading Git status…"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -85,22 +85,22 @@ struct GitPanelView: View {
 
     private var notRepositoryView: some View {
         ContentUnavailableView {
-            Label("当前项目不是 Git 仓库", systemImage: "arrow.triangle.branch")
+            Label(L10n.t("当前项目不是 Git 仓库", "This Project Is Not a Git Repository"), systemImage: "arrow.triangle.branch")
         } description: {
-            Text("Git 面板只操作「项目目录自己就是 Git 仓库根」的项目。可以在项目目录里执行 git init，或用「新建项目…」创建自带 Git 仓库的项目。")
+            Text(L10n.t("Git 面板只操作「项目目录自己就是 Git 仓库根」的项目。可以在项目目录里执行 git init，或用「新建项目…」创建自带 Git 仓库的项目。", "The Git panel only works when the project folder itself is the Git repository root. Run git init inside the project folder, or use New Project… to create one with Git set up."))
         } actions: {
-            Button("重新检查") { model.refreshGitStatus() }
+            Button(L10n.t("重新检查", "Check Again")) { model.refreshGitStatus() }
         }
     }
 
     private func failedView(_ text: String) -> some View {
         ContentUnavailableView {
-            Label("无法读取 Git 状态", systemImage: "exclamationmark.triangle")
+            Label(L10n.t("无法读取 Git 状态", "Unable to Read Git Status"), systemImage: "exclamationmark.triangle")
         } description: {
             Text(text)
                 .textSelection(.enabled)
         } actions: {
-            Button("重试") { model.refreshGitStatus() }
+            Button(L10n.t("重试", "Retry")) { model.refreshGitStatus() }
         }
     }
 
@@ -149,7 +149,7 @@ struct GitPanelView: View {
                 Text(aheadBehind)
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .help("相对上游的领先（↑）/ 落后（↓）提交数")
+                    .help(L10n.t("相对上游的领先（↑）/ 落后（↓）提交数", "Commits ahead (↑) / behind (↓) upstream"))
             }
             if let upstream = status.upstream {
                 Text("→ \(upstream)")
@@ -165,30 +165,30 @@ struct GitPanelView: View {
             Button {
                 model.refreshGitStatus()
             } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
+                Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
             }
-            .help("重新读取 Git 状态")
+            .help(L10n.t("重新读取 Git 状态", "Reload Git status"))
             .disabled(model.gitBusy)
 
             Menu {
-                Button("仅快进（默认）") {
+                Button(L10n.t("仅快进（默认）", "Fast-forward only (default)")) {
                     Task { await model.gitPull(strategy: .ffOnly) }
                 }
-                Button("合并并拉取…") {
+                Button(L10n.t("合并并拉取…", "Merge and Pull…")) {
                     Task { await model.gitPull(strategy: .merge) }
                 }
             } label: {
-                Label("拉取", systemImage: "arrow.down.circle")
+                Label(L10n.t("拉取", "Pull"), systemImage: "arrow.down.circle")
             }
-            .help(status.upstream == nil ? "当前分支没有上游分支，无法拉取" : "从上游拉取（默认仅快进；不能快进时可改用合并拉取）")
+            .help(status.upstream == nil ? L10n.t("当前分支没有上游分支，无法拉取", "This branch has no upstream, so it can't be pulled") : L10n.t("从上游拉取（默认仅快进；不能快进时可改用合并拉取）", "Pull from upstream (fast-forward only by default; use Merge and Pull when that isn't possible)"))
             .disabled(model.gitBusy || status.upstream == nil)
 
             Button {
                 Task { await model.gitFetch() }
             } label: {
-                Label("获取", systemImage: "arrow.triangle.2.circlepath")
+                Label(L10n.t("获取", "Fetch"), systemImage: "arrow.triangle.2.circlepath")
             }
-            .help("git fetch：抓取远端更新，不改工作区")
+            .help(L10n.t("git fetch：抓取远端更新，不改工作区", "git fetch: fetch remote updates without touching the working tree"))
             .disabled(model.gitBusy)
 
             Button {
@@ -196,7 +196,7 @@ struct GitPanelView: View {
             } label: {
                 Label(pushTitle(status), systemImage: "arrow.up.circle")
             }
-            .help(status.upstream == nil ? "首次推送：git push --set-upstream（顺带建立上游）" : "git push 到上游（不提供 --force）")
+            .help(status.upstream == nil ? L10n.t("首次推送：git push --set-upstream（顺带建立上游）", "First push: git push --set-upstream (also sets the upstream)") : L10n.t("git push 到上游（不提供 --force）", "git push to the upstream (no --force)"))
             .disabled(model.gitBusy || status.detachedHEAD)
         }
         .padding(.horizontal, 12)
@@ -204,12 +204,12 @@ struct GitPanelView: View {
     }
 
     private func branchTitle(_ status: GitStatus) -> String {
-        if status.detachedHEAD { return "（detached HEAD）" }
-        return status.branch ?? "（未知分支）"
+        if status.detachedHEAD { return L10n.t("（detached HEAD）", "(detached HEAD)") }
+        return status.branch ?? L10n.t("（未知分支）", "(unknown branch)")
     }
 
     private func pushTitle(_ status: GitStatus) -> String {
-        status.upstream == nil ? "推送并设上游" : "推送"
+        status.upstream == nil ? L10n.t("推送并设上游", "Push and Set Upstream") : L10n.t("推送", "Push")
     }
 
     // MARK: - 提示条
@@ -219,15 +219,15 @@ struct GitPanelView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("存在合并冲突（\(files.count) 个文件）：\(GitErrorText.fileList(files))")
+                Text(L10n.t("存在合并冲突（\(files.count) 个文件）：\(GitErrorText.fileList(files))", "Merge conflicts in \(files.count) file(s): \(GitErrorText.fileList(files))"))
                     .font(.callout.weight(.medium))
-                Text("已保留冲突标记、未自动解决——请手动编辑文件解决后用终端 / git 收尾，或点「中止合并」恢复到合并前。")
+                Text(L10n.t("已保留冲突标记、未自动解决——请手动编辑文件解决后用终端 / git 收尾，或点「中止合并」恢复到合并前。", "Conflict markers are left in place and nothing was resolved automatically — edit the files and finish in a terminal / git, or click Abort Merge to go back to the pre-merge state."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Button("中止合并") {
+            Button(L10n.t("中止合并", "Abort Merge")) {
                 Task { await model.gitAbortMerge() }
             }
             .disabled(model.gitBusy)
@@ -242,15 +242,15 @@ struct GitPanelView: View {
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: "arrow.triangle.merge")
                 .foregroundStyle(.orange)
-            Text("无法快进拉取：本地与远端已分叉。可以改用「合并并拉取」——出现冲突只提示，不会自动合并。")
+            Text(L10n.t("无法快进拉取：本地与远端已分叉。可以改用「合并并拉取」——出现冲突只提示，不会自动合并。", "Can't fast-forward: the local and remote branches have diverged. Use Merge and Pull instead — conflicts are reported, never merged for you."))
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            Button("合并并拉取") {
+            Button(L10n.t("合并并拉取", "Merge and Pull")) {
                 Task { await model.gitPull(strategy: .merge) }
             }
             .disabled(model.gitBusy)
-            Button("忽略") {
+            Button(L10n.t("忽略", "Dismiss")) {
                 model.dismissGitPullMergeHint()
             }
             .buttonStyle(.link)
@@ -276,7 +276,7 @@ struct GitPanelView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
-            .help("关闭提示")
+            .help(L10n.t("关闭提示", "Dismiss message"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -304,18 +304,18 @@ struct GitPanelView: View {
         let rows = GitChangeList.rows(from: status)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Text("变更（\(rows.count)）")
+                Text(L10n.t("变更（\(rows.count)）", "Changes (\(rows.count))"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if !status.hasConflicts {
-                    Button("全部暂存") {
+                    Button(L10n.t("全部暂存", "Stage All")) {
                         Task { await model.gitStageAll() }
                     }
                     .buttonStyle(.link)
                     .font(.caption)
                     .disabled(model.gitBusy || !GitChangeList.hasStageableChanges(status))
-                    .help("git add -A（.trequest/ 等被 .gitignore 忽略的不会进来）")
+                    .help(L10n.t("git add -A（.trequest/ 等被 .gitignore 忽略的不会进来）", "git add -A (anything ignored by .gitignore, such as .trequest/, stays out)"))
                 }
             }
             .padding(.horizontal, 10)
@@ -323,7 +323,7 @@ struct GitPanelView: View {
             .padding(.bottom, 2)
 
             if rows.isEmpty {
-                Text("工作区干净，没有改动。")
+                Text(L10n.t("工作区干净，没有改动。", "Working tree clean — no changes."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10)
@@ -332,7 +332,7 @@ struct GitPanelView: View {
                 ForEach(GitChangeSection.allCases, id: \.self) { section in
                     let sectionRows = rows.filter { $0.section == section }
                     if !sectionRows.isEmpty {
-                        Text("\(section.title)（\(sectionRows.count)）")
+                        Text(L10n.t("\(section.title)（\(sectionRows.count)）", "\(section.title) (\(sectionRows.count))"))
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 10)
@@ -361,14 +361,14 @@ struct GitPanelView: View {
                 .truncationMode(.middle)
             Spacer(minLength: 4)
             if row.section.canStage {
-                Button("暂存") {
+                Button(L10n.t("暂存", "Stage")) {
                     Task { await model.gitStage(paths: [row.path]) }
                 }
                 .buttonStyle(.link)
                 .font(.caption)
                 .disabled(model.gitBusy)
             } else if row.section.canUnstage {
-                Button("取消暂存") {
+                Button(L10n.t("取消暂存", "Unstage")) {
                     Task { await model.gitUnstage(paths: [row.path]) }
                 }
                 .buttonStyle(.link)
@@ -386,13 +386,13 @@ struct GitPanelView: View {
         .onTapGesture { model.gitSelectedChange = row }
         .contextMenu {
             if row.section.canStage {
-                Button("暂存") { Task { await model.gitStage(paths: [row.path]) } }
+                Button(L10n.t("暂存", "Stage")) { Task { await model.gitStage(paths: [row.path]) } }
             }
             if row.section.canUnstage {
-                Button("取消暂存") { Task { await model.gitUnstage(paths: [row.path]) } }
+                Button(L10n.t("取消暂存", "Unstage")) { Task { await model.gitUnstage(paths: [row.path]) } }
             }
             if row.section == .conflicted {
-                Text("冲突文件需手动编辑解决")
+                Text(L10n.t("冲突文件需手动编辑解决", "Conflicted files must be resolved by hand"))
             }
         }
         .help(row.path)
@@ -411,7 +411,7 @@ struct GitPanelView: View {
         let stagedCount = status.staged.count
         let trimmedEmpty = model.gitCommitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 6) {
-            Text("提交")
+            Text(L10n.t("提交", "Commit"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             TextEditor(text: $model.gitCommitMessage)
@@ -423,7 +423,7 @@ struct GitPanelView: View {
                 )
                 .overlay(alignment: .topLeading) {
                     if model.gitCommitMessage.isEmpty {
-                        Text("提交信息（第一行是标题）")
+                        Text(L10n.t("提交信息（第一行是标题）", "Commit message (first line is the title)"))
                             .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
                             .padding(.top, 4)
@@ -432,17 +432,17 @@ struct GitPanelView: View {
                     }
                 }
                 .disabled(model.gitBusy)
-                .accessibilityLabel("提交信息")
+                .accessibilityLabel(L10n.t("提交信息", "Commit message"))
             HStack(spacing: 8) {
-                Text(stagedCount > 0 ? "已暂存 \(stagedCount) 个文件" : "还没有暂存的改动")
+                Text(stagedCount > 0 ? L10n.t("已暂存 \(stagedCount) 个文件", "\(stagedCount) file(s) staged") : L10n.t("还没有暂存的改动", "Nothing staged yet"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("提交已暂存") {
+                Button(L10n.t("提交已暂存", "Commit Staged")) {
                     Task { await model.gitCommit() }
                 }
                 .disabled(model.gitBusy || trimmedEmpty || stagedCount == 0)
-                .help(trimmedEmpty ? "先填提交信息" : (stagedCount == 0 ? "先暂存要提交的文件" : "提交暂存区的改动（git commit -m）"))
+                .help(trimmedEmpty ? L10n.t("先填提交信息", "Enter a commit message first") : (stagedCount == 0 ? L10n.t("先暂存要提交的文件", "Stage the files you want to commit first") : L10n.t("提交暂存区的改动（git commit -m）", "Commit the staged changes (git commit -m)")))
             }
         }
         .padding(10)
@@ -454,11 +454,11 @@ struct GitPanelView: View {
         let selected = branches.first { $0.name == selectedBranchName }
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text("分支")
+                Text(L10n.t("分支", "Branches"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("新建分支…") {
+                Button(L10n.t("新建分支…", "New Branch…")) {
                     newBranchName = ""
                     showNewBranchSheet = true
                 }
@@ -470,13 +470,13 @@ struct GitPanelView: View {
                 branchRow(branch, isSelected: branch.name == selectedBranchName)
             }
             HStack(spacing: 8) {
-                Text(selected == nil ? "选一个分支再点切换（远端分支会创建同名本地跟踪分支）" : "已选：\(selected?.name ?? "")")
+                Text(selected == nil ? L10n.t("选一个分支再点切换（远端分支会创建同名本地跟踪分支）", "Pick a branch, then click Switch (a remote branch gets a local tracking branch with the same name)") : L10n.t("已选：\(selected?.name ?? "")", "Selected: \(selected?.name ?? "")"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                Button("切换") {
+                Button(L10n.t("切换", "Switch")) {
                     guard let selected else { return }
                     Task { await model.gitSwitch(to: selected) }
                 }
@@ -498,7 +498,7 @@ struct GitPanelView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             if branch.isRemote {
-                Text("远端")
+                Text(L10n.t("远端", "remote"))
                     .font(.caption2)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
@@ -516,17 +516,17 @@ struct GitPanelView: View {
         .contentShape(Rectangle())
         .onTapGesture { selectedBranchName = branch.name }
         .help(branch.isRemote
-            ? "远端跟踪分支 \(branch.name)：切换会在本地创建同名跟踪分支并切过去（git switch \(GitBranchSupport.checkoutName(for: branch))）"
+            ? L10n.t("远端跟踪分支 \(branch.name)：切换会在本地创建同名跟踪分支并切过去（git switch \(GitBranchSupport.checkoutName(for: branch))）", "Remote tracking branch \(branch.name): switching creates a local tracking branch with the same name and checks it out (git switch \(GitBranchSupport.checkoutName(for: branch)))")
             : branch.name)
     }
 
     private func commitHistorySection(_ commits: [GitCommit]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("最近提交")
+            Text(L10n.t("最近提交", "Recent Commits"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             if commits.isEmpty {
-                Text("还没有提交。")
+                Text(L10n.t("还没有提交。", "No commits yet."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -577,7 +577,7 @@ struct GitPanelView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                Text(row.staged ? "暂存区 ↔ HEAD" : "工作区 ↔ 暂存区")
+                Text(row.staged ? L10n.t("暂存区 ↔ HEAD", "Staged ↔ HEAD") : L10n.t("工作区 ↔ 暂存区", "Working Tree ↔ Staged"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -595,21 +595,21 @@ struct GitPanelView: View {
     private var diffBody: some View {
         switch model.gitDiff {
         case .none:
-            diffPlaceholder("从左侧选一个改动文件查看 diff。")
+            diffPlaceholder(L10n.t("从左侧选一个改动文件查看 diff。", "Select a changed file on the left to see its diff."))
         case .hint(let text):
             diffPlaceholder(text)
         case .loading:
             VStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
-                Text("正在读取 diff…")
+                Text(L10n.t("正在读取 diff…", "Reading diff…"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(_, _, let message):
             VStack(alignment: .leading, spacing: 6) {
-                Label("读取 diff 失败", systemImage: "exclamationmark.triangle")
+                Label(L10n.t("读取 diff 失败", "Couldn't Read Diff"), systemImage: "exclamationmark.triangle")
                     .font(.callout)
                 Text(message)
                     .font(.caption)
@@ -620,7 +620,7 @@ struct GitPanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         case .loaded(_, _, let text):
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                diffPlaceholder("没有差异（可能只是文件模式等元数据变化）。")
+                diffPlaceholder(L10n.t("没有差异（可能只是文件模式等元数据变化）。", "No differences (maybe only metadata changed, such as file mode)."))
             } else {
                 ScrollView([.horizontal, .vertical]) {
                     Text(GitDiffText.attributed(text))
@@ -647,19 +647,19 @@ struct GitPanelView: View {
 
     private var newBranchSheet: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("新建分支")
+            Text(L10n.t("新建分支", "New Branch"))
                 .font(.headline)
-            Text("从当前 HEAD 新建并立即切换（git switch --create）。分支名会先经过校验（不能以 - 开头、不能含空格等）。")
+            Text(L10n.t("从当前 HEAD 新建并立即切换（git switch --create）。分支名会先经过校验（不能以 - 开头、不能含空格等）。", "Create a branch from the current HEAD and switch to it right away (git switch --create). The name is validated first — it can't start with - or contain spaces."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField("分支名", text: $newBranchName)
+            TextField(L10n.t("分支名", "Branch name"), text: $newBranchName)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { createBranch() }
             HStack {
                 Spacer()
-                Button("取消") { showNewBranchSheet = false }
-                Button("新建并切换") { createBranch() }
+                Button(L10n.t("取消", "Cancel")) { showNewBranchSheet = false }
+                Button(L10n.t("新建并切换", "Create and Switch")) { createBranch() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(newBranchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -736,7 +736,7 @@ struct SidebarGitBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("打开 Git 面板 (⇧⌘G)")
+        .help(L10n.t("打开 Git 面板 (⇧⌘G)", "Open the Git panel (⇧⌘G)"))
     }
 
     private var branchText: String {
@@ -747,8 +747,8 @@ struct SidebarGitBar: View {
 
     private var changeSummary: String? {
         guard let status = model.gitState?.loadedStatus else { return nil }
-        if status.hasConflicts { return "冲突 \(status.conflicted.count)" }
+        if status.hasConflicts { return L10n.t("冲突 \(status.conflicted.count)", "\(status.conflicted.count) conflicts") }
         let count = GitChangeList.rows(from: status).count
-        return count > 0 ? "\(count) 处改动" : "干净"
+        return count > 0 ? L10n.t("\(count) 处改动", "\(count) changes") : L10n.t("干净", "Clean")
     }
 }

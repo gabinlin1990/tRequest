@@ -237,6 +237,11 @@ final class GitAppModelTests: XCTestCase {
 
     // MARK: - 无项目 / 探测
 
+    override func setUp() {
+        super.setUp()
+        L10n.setLanguageOverride(.simplifiedChinese)
+    }
+
     func testNoProjectDoesNotTouchGit() async {
         let service = FakeGitService()
         let model = AppModel()

@@ -76,12 +76,12 @@ enum ScriptEditorSupport {
     /// 上下文变量的简短摘要（只显示数量 + 键名，不显示值——里面可能有 token）。
     static func contextSummary(_ context: [String: String]) -> String {
         guard !context.isEmpty else {
-            return "上下文变量：空（后置脚本 context.set 的值会跨请求保留）"
+            return L10n.t("上下文变量：空（后置脚本 context.set 的值会跨请求保留）", "Context variables: none (values set by context.set in a post-request script persist across requests)")
         }
         let keys = context.keys.sorted()
-        let shown = keys.prefix(4).joined(separator: "、")
+        let shown = keys.prefix(4).joined(separator: L10n.t("、", ", "))
         let more = keys.count > 4 ? "…" : ""
-        return "上下文变量：\(keys.count) 个（\(shown)\(more)）"
+        return L10n.t("上下文变量：\(keys.count) 个（\(shown)\(more)）", "Context variables: \(keys.count) (\(shown)\(more))")
     }
 
     /// 把脚本日志拼成一段可显示的文本：限制条数与总字符数，避免界面一次性渲染过长大字符串。
@@ -103,7 +103,7 @@ enum ScriptEditorSupport {
             output += addition
         }
         if omitted {
-            output += "\n…（日志过长，仅显示前面一部分）"
+            output += "\n" + L10n.t("…（日志过长，仅显示前面一部分）", "… (log is too long, showing only the beginning)")
         }
         return output
     }
