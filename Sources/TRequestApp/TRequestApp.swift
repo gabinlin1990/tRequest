@@ -13,46 +13,94 @@ struct TRequestApp: App {
                 .frame(minWidth: 900, minHeight: 560)
         }
         .defaultSize(width: 1100, height: 720)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("新建项目…") {
-                    model.createProject()
-                }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
+        .windowToolbarStyle(.unified)
+        .commands { commands }
 
-                Button("打开项目…") {
-                    model.openProject()
-                }
-                .keyboardShortcut("o", modifiers: .command)
+        Settings {
+            SettingsView()
+        }
+    }
 
-                Divider()
-
-                Button("新建请求") {
-                    model.newRequest()
-                }
-                .keyboardShortcut("n", modifiers: .command)
-                .disabled(model.projectURL == nil)
-
-                Button("保存请求") {
-                    model.saveDraft()
-                }
-                .keyboardShortcut("s", modifiers: .command)
-                .disabled(model.projectURL == nil)
+    @MainActor
+    @CommandsBuilder
+    private var commands: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("关于 tRequest") {
+                AboutPanel.show()
             }
+        }
 
-            CommandGroup(after: .pasteboard) {
-                Divider()
-                Button("发送请求") {
-                    model.send()
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(model.projectURL == nil || model.isSending)
+        CommandGroup(replacing: .newItem) {
+            Button("新建项目…") {
+                model.createProject()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
 
-                Button("取消请求") {
-                    model.cancel()
+            Button("打开项目…") {
+                model.openProject()
+            }
+            .keyboardShortcut("o", modifiers: .command)
+
+            Divider()
+
+            Button("新建请求") {
+                model.newRequest()
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(model.projectURL == nil)
+
+            Button("复制请求") {
+                if let id = model.selectedRequestID { model.duplicateRequest(id: id) }
+            }
+            .keyboardShortcut("d", modifiers: .command)
+            .disabled(model.selectedRequestID == nil)
+
+            Button("删除请求") {
+                if let id = model.selectedRequestID { model.deleteRequest(id: id) }
+            }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(model.selectedRequestID == nil)
+        }
+
+        CommandGroup(replacing: .saveItem) {
+            Button("保存请求") {
+                model.saveDraft()
+            }
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(model.projectURL == nil)
+        }
+
+        CommandGroup(after: .pasteboard) {
+            Divider()
+
+            Button("发送请求") {
+                model.send()
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(model.projectURL == nil || model.isSending)
+
+            Button("取消请求") {
+                model.cancel()
+            }
+            .keyboardShortcut(".", modifiers: .command)
+            .disabled(!model.isSending)
+        }
+
+        CommandMenu("环境") {
+            Button("无环境") {
+                model.selectedEnvironmentID = nil
+            }
+            Divider()
+            ForEach(model.environments) { environment in
+                Button(environment.name) {
+                    model.selectedEnvironmentID = environment.id
                 }
-                .keyboardShortcut(".", modifiers: .command)
-                .disabled(!model.isSending)
+            }
+        }
+
+        CommandGroup(replacing: .help) {
+            Button("键盘快捷键…") {
+                HelpWindow.show()
             }
         }
     }
@@ -67,5 +115,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+}
+
+/// 标准「关于 tRequest」面板（系统自带样式，版本号读 Info.plist）。
+@MainActor
+enum AboutPanel {
+    static func show() {
+        let credits = NSAttributedString(
+            string: "本地优先的 macOS API 测试客户端\n请求在本机执行，凭证只记引用不落明文。",
+            attributes: [.font: NSFont.systemFont(ofSize: 11)]
+        )
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 }
