@@ -1,0 +1,50 @@
+# AGENTS.md
+
+给 AI 编码助手的项目须知。先读这页再动手。
+
+## 项目
+
+tRequest：macOS 原生 API 测试客户端，本地优先。Swift 6 工具链（Swift 5 语言模式）、SwiftPM、SwiftUI 壳、macOS 14+。单人维护。需求见 `docs/PRD.md`，架构见 `docs/ARCHITECTURE.md`。
+
+硬约束（不要违反）：
+
+- **全部本地执行**：请求、凭证、脚本、断言都在本机；除用户显式发起的请求、用户配置的凭证端点、Sparkle 更新外不发任何网络请求；不收集遥测。
+- **零第三方运行时依赖**：网络 `URLSession`、脚本 `JavaScriptCore`、加密 `CryptoKit`、Git `/usr/bin/git`。只有 Sparkle 例外（仅在发布阶段接入）。
+- **凭证明文不进项目目录、不进 Git**：项目里只有凭证引用 ID 与获取规则，真值在用户级加密 vault（Keychain 主密钥）。
+- **自动生成的 `.gitignore` 必须排除** `.trequest/`（响应缓存、历史、临时数据、证书）。
+- **脚本沙箱**：只暴露白名单桥接对象，不给文件系统 / 进程 / 网络原语。
+- 边界：不做 RPA、不做压测、不做云同步、不做跨平台、不自动合并 Git 冲突。
+
+## 常用命令
+
+```bash
+swift build
+swift test
+bash scripts/test.sh            # 必跑：类型检查 + 编译 + 单测
+bash scripts/build-app.sh       # 组装 build/tRequest.app
+```
+
+## 目录职责
+
+```
+Sources/TRequestCore/    纯逻辑库（无 AppKit/SwiftUI 依赖）：模型、项目存储、HTTP、变量、
+                         凭证、脚本沙箱、批量执行、OpenAPI、Git、报告
+Sources/TRequestApp/     SwiftUI 壳 / 窗口 / 菜单
+Tests/TRequestCoreTests/ XCTest
+scripts/                 test.sh / build-app.sh
+Config/Info.plist
+docs/                    PRD.md / ARCHITECTURE.md / …
+```
+
+新代码放哪：能单测的纯逻辑一律放 `TRequestCore`；界面状态与窗口放 `TRequestApp`。
+
+## 约定
+
+- 配置/项目文件全部 JSON + `Codable`，带 `schemaVersion`；读取时缺字段、未知字段、未知版本一律容忍回退，不崩。
+- 注释和文档中文为主。
+- 项目默认文件模板在 `TRequestCore/Store/ProjectTemplates.swift`，改 `.gitignore` 规则只改那一处。
+- 任何新增能力都问一句：这会不会让明文凭证或大响应体进 Git？
+
+## 提交前
+
+`bash scripts/test.sh` 必须绿。
