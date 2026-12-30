@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import TRequestCore
 
 /// 1 像素分隔线（比 Divider 细，做表格/栏之间的 hairline 用）。
@@ -170,6 +171,76 @@ struct LineNumberedText: View {
                     .padding(.trailing, 16)
             }
             .padding(.vertical, 8)
+        }
+    }
+}
+
+/// 侧栏行内改名用的 NSTextField 包装（mac 惯例：进入即拿焦点并全选，Return / 失焦提交，Esc 取消）。
+struct InlineTextField: NSViewRepresentable {
+    @Binding var text: String
+    var fontSize: CGFloat = 13
+    var fontWeight: NSFont.Weight = .regular
+    var onCommit: (String) -> Void
+    var onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: text)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.isEditable = true
+        field.isSelectable = true
+        field.lineBreakMode = .byTruncatingTail
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.controlSize = .small
+        field.font = .systemFont(ofSize: fontSize, weight: fontWeight)
+        field.delegate = context.coordinator
+        context.coordinator.field = field
+        // 等 SwiftUI 把字段挂进窗口后立刻拿焦点并全选，直接打字就能改掉原名字
+        DispatchQueue.main.async { [weak field] in
+            guard let field, let window = field.window else { return }
+            window.makeFirstResponder(field)
+            field.currentEditor()?.selectAll(nil)
+        }
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text {
+            field.stringValue = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: InlineTextField
+        weak var field: NSTextField?
+        private var isFinishing = false
+
+        init(_ parent: InlineTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard !isFinishing else { return }
+            isFinishing = true
+            // Esc 结束编辑时 NSTextMovement 是 cancel；Return / Tab / 点到别处都算提交
+            let movement = (obj.userInfo?["NSTextMovement"] as? Int) ?? 0
+            let value = (obj.object as? NSTextField)?.stringValue ?? parent.text
+            if movement == NSTextMovement.cancel.rawValue {
+                parent.onCancel()
+            } else {
+                parent.onCommit(value)
+            }
         }
     }
 }

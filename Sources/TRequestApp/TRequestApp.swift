@@ -59,17 +59,31 @@ struct TRequestApp: App {
             .keyboardShortcut("n", modifiers: .command)
             .disabled(model.projectURL == nil)
 
-            Button("复制请求") {
-                if let id = model.selectedRequestID { model.duplicateRequest(id: id) }
+            Button(model.selectedCount > 1 ? "制作 \(model.selectedCount) 项副本" : "制作副本") {
+                model.duplicateRequests(ids: model.selectedRequestIDs)
             }
             .keyboardShortcut("d", modifiers: .command)
-            .disabled(model.selectedRequestID == nil)
+            .disabled(model.selectedRequestIDs.isEmpty)
 
-            Button("删除请求") {
-                if let id = model.selectedRequestID { model.deleteRequest(id: id) }
+            Button(model.selectedCount > 1 ? "删除 \(model.selectedCount) 项" : "删除请求") {
+                model.deleteRequests(ids: model.selectedRequestIDs)
             }
             .keyboardShortcut(.delete, modifiers: .command)
-            .disabled(model.selectedRequestID == nil)
+            .disabled(model.selectedRequestIDs.isEmpty)
+        }
+
+        // 编辑 → 撤销 / 重做：接到 AppModel 的集合级撤销栈（文本编辑时让文本框自己撤销）。
+        // 有意不置灰：焦点在文本框里时文本框的撤销栈可用，而集合栈可能是空的。
+        CommandGroup(replacing: .undoRedo) {
+            Button(model.undoMenuTitle) {
+                model.performUndo()
+            }
+            .keyboardShortcut("z", modifiers: .command)
+
+            Button(model.redoMenuTitle) {
+                model.performRedo()
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
         }
 
         CommandGroup(replacing: .saveItem) {
