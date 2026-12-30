@@ -368,6 +368,12 @@ struct ResponsePanelView: View {
                 let mode = effectiveMode(display)
                 let state = model.responseTextView
                 VStack(alignment: .leading, spacing: 0) {
+                    // GraphQL 响应：结果条（data 正常 / errors 列表 / 解析失败）在响应体上方；
+                    // 结果由 `ensureGraphQLResponseParsed()` 按需解析一次（下面的 task 触发），视图只读缓存。
+                    if model.responseIsGraphQL, let graphQL = model.graphQLResponsePresentation {
+                        GraphQLResultBar(presentation: graphQL)
+                        Hairline()
+                    }
                     bodyToolbar(display, mode: mode, text: state?.text ?? "")
                     Hairline()
                     bodyContent(response, display: display, mode: mode, state: state)
@@ -392,6 +398,8 @@ struct ResponsePanelView: View {
                 // 显示模式变化（切 Pretty / Raw / Text）或换响应时按需读文本；
                 // Pretty 才解析 JSON，Raw / Text 只读文件前缀。
                 .task(id: ResponseTextLoadKey(fileURL: response.body.fileURL, mode: mode)) {
+                    // GraphQL 响应：进入响应体 tab（或换响应）时按需解析一次结果条（缓存，不在 body 里重算）。
+                    if model.responseIsGraphQL { model.ensureGraphQLResponseParsed() }
                     guard !display.isBinary, !display.isImage else { return }
                     model.loadResponseText(pretty: mode == .pretty)
                 }
