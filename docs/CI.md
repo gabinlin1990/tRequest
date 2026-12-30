@@ -33,7 +33,7 @@
 
 ### GitHub 上首次真跑（2026-12-31，`chore/ci-verify`）
 
-**结论：已真跑绿。** `chore/ci-verify` 的 run [52839661759](https://github.com/gabinlin1990/tRequest/actions/runs/52839661759)（`a998cb1`，`workflow_dispatch`）两个 job 全绿；`test` job 10m16s、`app-build` job 4m58s。下面是踩过的坑与为 CI 做的兼容改动。
+**结论：已真跑绿。** 两个绿 run：① `chore/ci-verify` 的 `workflow_dispatch` run [52839661759](https://github.com/gabinlin1990/tRequest/actions/runs/52839661759)（`a998cb1`）：`test` 10m16s、`app-build` 4m58s；② **合入 `main` 后 push 自动触发的 run [52852425243](https://github.com/gabinlin1990/tRequest/actions/runs/52852425243)（`a1a7196`）**：`test` 12m27s、`app-build` 2m41s，`test.sh` 1799 项 0 失败、`lint.sh` 0 失败 0 告警、覆盖率报告与两个 artifact 均上传——这才是「push 到 main 自动跑」的最终验证。下面是踩过的坑与为 CI 做的兼容改动。
 
 | # | run | 触发 / commit | 结果 | 耗时 | 说明 |
 |---|---|---|---|---|---|
@@ -47,6 +47,7 @@
 | 7 | 52838274620 | 修 `onChange` 链后（`005e792`） | ✗ failure | 7m | `app-build` ✅（4m58s）；`test` job 的 `test.sh` 编译过了、跑出 1797 项 4 个断言失败（见下） |
 | 8 | 52839661759 | 钉死两处断言后（`a998cb1`） | **✓ success** | 10m16s（test）/ 4m58s（app-build） | 全绿，见下 |
 | 9 | 52842507712 | 合入 main 后的 push（`ed02a2e`） | ⊘ cancelled（job 超时） | 45m | `app-build` ✅（4m26s）；`test` job 卡在 `NetworkTLSTests`：`Test Suite 'NetworkTLSTests' started`（21:27:47）之后 40 分钟没动静，直到 job 45 分钟 timeout 被取消。根因是既有的 `Process.waitUntilExit()` 偶发不返回（本机 sample 卡住的 xctest：`TLSServer.stop() → terminate → waitUntilExit()`；CI 上卡在 `makeFixture.run()` 的 `waitUntilExit()`）。见下第 4 条修复 |
+| 10 | 52852425243 | 修 `NetworkTLSTests` + 超时收紧后再合 main 的 push（`a1a7196`） | **✓ success** | 12m27s（test）/ 2m41s（app-build） | **main 上自动触发的 run 绿**：`test.sh` 1799 项 0 失败（`swift build` 2m15s + `swift test` 2m48s，含 NetworkTLSTests 12 项）、`lint.sh` 2s、`coverage.sh` 5m19s（行 57.77% / 区域 67.45% / 函数 60.16%）；artifact `coverage-report` 259 KB、`tRequest-app` 5.06 MB |
 
 第 4 条的 run 是 `08:37` 左右排队、随后被新 push 取消；第 1–5 条**一次代码都没跑**，纯粹是 arm64 镜像拿不到机器（Annotations 里有 `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`）。`gh api repos/gabinlin1990/tRequest/actions/permissions` → `{"enabled":true,"allowed_actions":"all"}`，Actions 权限本身没问题。
 
