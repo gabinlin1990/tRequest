@@ -7,6 +7,9 @@
 - `Package.swift` 的 `TRequestApp` target 用 `-sectcreate __TEXT __info_plist`（`unsafeFlags`，路径取 `Context.packageDirectory` 的绝对路径）把 `Config/Info.plist` 嵌进可执行文件：Xcode 里选 scheme `TRequestApp` 按 ⌘R 跑出来的就是正常 app 窗口（菜单栏叫 tRequest、bundle id 生效），不必先打包 `.app`。`Config/Info.plist` 是唯一一份，`scripts/build-app.sh` 打包时也复制它。因为用了 `unsafeFlags`，`TRequestApp` 这个 target 不能被别的包当依赖引用（本项目不需要）。
 - 语言模式：Swift 6 工具链、`swiftLanguageModes: [.v5]`（先不啃严格并发），最低 **macOS 14**。
 - 零第三方运行时依赖（和 tShot 一致的做法）。JS 用系统 `JavaScriptCore`，加密用 `CryptoKit`，网络 `URLSession`，Git 走 `/usr/bin/git`。唯一例外是发版阶段引入 Sparkle（`binaryTarget`，只在 App 目标里）。
+- **许可证**：Apache License 2.0（根目录 `LICENSE`，与 tShot 一致）。核心功能开源免费；增值功能（批量并发 / Runner 数据驱动 / 报告导出 / 凭证审计 / 高级 OAuth 辅助 / 批量凭证管理）的商业化边界见 PRD 第四节。现阶段不写 license 校验 / paywall，发版前再切。
+- **应用配置**：`Config/Info.plist` 固定包名 `tRequest`、bundle id `io.github.gabinlin1990.trequest`（不变）。App Sandbox 开启，entitlements 只给：`com.apple.security.network.client`（发任意 HTTP(S) 请求）、`com.apple.security.files.user-selected.read-write`（用户选择文件/导出）、Keychain（凭证 vault 主密钥）。网络服务端、下载目录等不需要的权限不开。
+- **界面语言**：现阶段界面只做简体中文（文案集中放在一个 Catalog 里，方便以后抽取），**不做 9 语翻译**；界面稳定后再抽 L10n 机制，再扩英文 / 多语。`CFBundleDevelopmentRegion` 为 `zh_CN`。
 - 工程目录：
 
 ```
@@ -81,6 +84,8 @@ my-project/
 - `URLSession` + 自定义 `URLSessionDelegate`（证书校验、客户端证书、重定向策略），`URLSessionConfiguration` 承担超时与代理；上传/下载用 `URLSessionDownloadTask` / `uploadTask` 支持流式与进度；取消即 `task.cancel()`。
 - 请求体编码器各自独立可测：raw(JSON/XML/text)、`application/x-www-form-urlencoded`、`multipart/form-data`（文件流式读）、binary。
 - 响应体超过阈值不落内存大块，落 `.trequest/cache/`，界面拿引用。
+- **SSE** 归这一层顺带做：`URLSession` 的 `AsyncBytes` 逐行解析 `text/event-stream`，界面增量展示事件、可取消。
+- **其他协议**（各自独立模块，不污染 REST 的 `HTTPClient`）：GraphQL 复用 HTTP 层，只是请求体/响应体结构化（`GraphQL/`）；WebSocket 走 `URLSessionWebSocketTask`（`WebSocket/`，后期）；gRPC 走 HTTP/2（后期，需评估零第三方依赖下自研 HTTP/2 帧的成本，必要时发版前单独评审是否引入依赖）。
 
 ## 5. 批量运行 & 报告
 
@@ -95,13 +100,15 @@ my-project/
 ## 7. 里程碑
 
 - **M0 骨架**（已落地）：SwiftPM 工程 + 核心模型 + `ProjectStore` + `.gitignore` 模板 + GET/POST 发送 + 最小 SwiftUI 窗口，能跑能测。落地时的两点偏差：`.trequest/certs` 目录留到 M2 客户端证书一起建；M0 未注入鉴权头（`APIAuthRef` 只做存取）。
-- **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。
+- **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。
 - **M2 凭证仓库**：Keychain + 加密 vault、Basic/API Key/Bearer、凭证引用解析、鉴权头注入。
+- **M2.5 GraphQL**：GraphQL 请求编辑（query/mutation + variables + operationName，复用 HTTP 层）、响应 `data` / `errors` 分区展示、schema 内省与补全（可后置）。订阅（subscription）依赖 WebSocket，随后期里程碑。
 - **M3 脚本 + 断言**：JSC 沙箱、前置/后置、断言套件、上下文链式传递。
-- **M4 OpenAPI**：3.0/3.1 导入（tags 分组、容错警告）、导出子集。
-- **M5 批量运行 + 报告**：并发执行器、统计、表格报告（阈值配色）。
-- **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、开发者 ID 公证 + Sparkle、许可门槛。
+- **M4 OpenAPI + 迁移导入**：3.0/3.1 导入（tags 分组、容错警告）、导出子集；Postman / Insomnia 导入（迁移入口，免费）。
+- **M5 批量运行 + 报告**：并发执行器、统计、表格报告（阈值配色）；Runner 数据驱动（CSV/JSON 数据集）+ JUnit 报告导出（增值功能，商业边界见 PRD 第四节）。
+- **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、开发者 ID 公证 + Sparkle；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
+- **M7 后期里程碑（M6 之后）**：WebSocket（连接管理、收发帧、消息时间线）、gRPC（proto 定义 / 反射、一元调用与状态码/metadata）。这两个协议已在范围内，只是排在主线之后。
 
-## 8. 明确不做
+## 8. 明确不做的
 
-见 `docs/PRD.md` 第三节。
+见 `docs/PRD.md` 第三节（不做 RPA 录制、云同步/协作、压测、复杂大盘、跨平台、自动合并 Git 冲突、凭证上第三方服务器）。协议范围不在此列：HTTP/REST、GraphQL、SSE、WebSocket、gRPC 都在范围内，按 §7 里程碑分阶段落地。
