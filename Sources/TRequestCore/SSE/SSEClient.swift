@@ -123,10 +123,15 @@ public struct SSEClient: @unchecked Sendable {
     }
 
     /// 发起 SSE 请求，返回事件流（`.opened` → `.event`…；结束时流正常 finish，出错时 throw）。
+    ///
+    /// - Parameter cookieJar: Cookie Jar（nil = 不自动带 / 不自动存，行为与之前一致）。传了时：请求没手写
+    ///   `Cookie` 头 → 按 `jar.cookieHeader(for:)` 加上；响应（含重定向中间响应）的 `Set-Cookie` 存进 jar；
+    ///   `URLSession` 自己的 cookie 处理关闭（cookie 全由手动 jar 管）。
     public func stream(
         _ preparation: RequestPreparation,
         timeout: TimeInterval = 60,
-        redirectPolicy: HTTPRedirectPolicy? = nil
+        redirectPolicy: HTTPRedirectPolicy? = nil,
+        cookieJar: CookieJar? = nil
     ) -> AsyncThrowingStream<SSEStreamEvent, Error> {
         if preparation.bodyFile != nil {
             return AsyncThrowingStream { continuation in
@@ -145,6 +150,14 @@ public struct SSEClient: @unchecked Sendable {
            let proxyAuth = networkSettings.preemptiveProxyAuthorizationHeader(for: requestURL) {
             urlRequest.setValue(proxyAuth, forHTTPHeaderField: "Proxy-Authorization")
         }
+        // Cookie Jar：手写了 Cookie 头就不覆盖；否则按 jar 匹配结果补上。
+        let existingCookieHeader = urlRequest.value(forHTTPHeaderField: "Cookie") ?? ""
+        let hasManualCookieHeader = !existingCookieHeader.isEmpty
+        if let cookieJar, !hasManualCookieHeader,
+           let requestURL = urlRequest.url,
+           let header = cookieJar.cookieHeader(for: requestURL) {
+            urlRequest.setValue(header, forHTTPHeaderField: "Cookie")
+        }
 
         return AsyncThrowingStream { continuation in
             let delegate = SSEDelegate(
@@ -153,9 +166,15 @@ public struct SSEClient: @unchecked Sendable {
                 initialCredentialHeaders: HTTPRedirectSecurity.credentialHeaders(of: urlRequest),
                 limits: limits,
                 continuation: continuation,
-                networkSettings: networkSettings
+                networkSettings: networkSettings,
+                cookieJar: cookieJar,
+                usesManualCookieHeader: hasManualCookieHeader,
+                initialRequestURL: urlRequest.url
             )
-            let sessionConfiguration = networkSettings.makeSessionConfiguration(from: configuration)
+            var sessionConfiguration = networkSettings.makeSessionConfiguration(from: configuration)
+            if cookieJar != nil {
+                sessionConfiguration = HTTPClient.disablingAutomaticCookies(in: sessionConfiguration)
+            }
             let session = URLSession(configuration: sessionConfiguration, delegate: delegate, delegateQueue: nil)
             let task = session.dataTask(with: urlRequest)
             continuation.onTermination = { @Sendable _ in
@@ -175,6 +194,12 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
     private let initialCredentialHeaders: [String: String]
     private let continuation: AsyncThrowingStream<SSEStreamEvent, Error>.Continuation
     private let networkSettings: NetworkSettings
+    /// Cookie Jar（nil = 不存 / 不补）；中间响应与打开时的响应 `Set-Cookie` 存进来，重定向按新 URL 重算 `Cookie` 头。
+    private let cookieJar: CookieJar?
+    /// 初始请求是不是手写了 `Cookie` 头。
+    private let usesManualCookieHeader: Bool
+    /// 初始请求 URL（响应没有 `url` 时的兜底）。
+    private let initialRequestURL: URL?
 
     private let lock = NSLock()
     private var parser: SSEParser
@@ -194,7 +219,10 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         initialCredentialHeaders: [String: String],
         limits: SSEParser.Limits,
         continuation: AsyncThrowingStream<SSEStreamEvent, Error>.Continuation,
-        networkSettings: NetworkSettings
+        networkSettings: NetworkSettings,
+        cookieJar: CookieJar? = nil,
+        usesManualCookieHeader: Bool = false,
+        initialRequestURL: URL? = nil
     ) {
         self.policy = policy
         self.initialOrigin = initialOrigin
@@ -202,6 +230,9 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         self.parser = SSEParser(limits: limits)
         self.continuation = continuation
         self.networkSettings = networkSettings
+        self.cookieJar = cookieJar
+        self.usesManualCookieHeader = usesManualCookieHeader
+        self.initialRequestURL = initialRequestURL
     }
 
     // MARK: - 认证挑战（TLS 服务端证书 / 客户端证书 / 代理认证）
@@ -269,6 +300,14 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         let success = (200..<300).contains(http.statusCode)
         rejected = !success
         lock.unlock()
+
+        // 打开时的响应（成功的 2xx 或非 2xx 错误响应）里的 Set-Cookie 同样存进 jar。
+        if let cookieJar, let cookieURL = http.url ?? dataTask.originalRequest?.url ?? initialRequestURL {
+            cookieJar.store(
+                setCookieHeaders: SetCookieHeaders.collect(from: http.allHeaderFields),
+                for: cookieURL
+            )
+        }
 
         completionHandler(.allow)
         if success {
@@ -360,6 +399,13 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        // Cookie Jar：中间响应（3xx）的 Set-Cookie 先存（按该响应的 URL）；跟不跟随都存。
+        if let cookieJar, let cookieURL = response.url ?? initialRequestURL {
+            cookieJar.store(
+                setCookieHeaders: SetCookieHeaders.collect(from: response.allHeaderFields),
+                for: cookieURL
+            )
+        }
         switch policy {
         case .follow:
             guard let safe = HTTPRedirectSecurity.sanitizedRedirect(
@@ -370,7 +416,14 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
                 completionHandler(nil)
                 return
             }
-            completionHandler(safe)
+            var redirected = safe
+            if let cookieJar, !usesManualCookieHeader {
+                redirected.setValue(nil, forHTTPHeaderField: "Cookie")
+                if let targetURL = redirected.url, let header = cookieJar.cookieHeader(for: targetURL) {
+                    redirected.setValue(header, forHTTPHeaderField: "Cookie")
+                }
+            }
+            completionHandler(redirected)
         case .none:
             completionHandler(nil)
         }

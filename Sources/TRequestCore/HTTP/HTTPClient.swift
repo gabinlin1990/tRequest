@@ -7,6 +7,9 @@ import Foundation
 public struct HTTPResponse: Sendable {
     public let statusCode: Int
     public let headers: [String: String]
+    /// 全部 `Set-Cookie` 响应头的原始值（按出现顺序；`headers` 是字典只能留一条同名头，多条在这里）。
+    /// 默认空数组（旧构造点不用改）。
+    public let setCookieHeaders: [String]
     /// 响应体（落盘文件 + 字节数）。
     public let body: ResponseBody
     public let durationMs: Double
@@ -19,10 +22,12 @@ public struct HTTPResponse: Sendable {
         body: ResponseBody,
         durationMs: Double,
         byteCount: Int? = nil,
-        finalURL: URL?
+        finalURL: URL?,
+        setCookieHeaders: [String] = []
     ) {
         self.statusCode = statusCode
         self.headers = headers
+        self.setCookieHeaders = setCookieHeaders
         self.body = body
         self.durationMs = durationMs
         self.byteCount = byteCount ?? body.byteCount
@@ -58,6 +63,7 @@ extension HTTPResponse: Equatable {
     public static func == (lhs: HTTPResponse, rhs: HTTPResponse) -> Bool {
         lhs.statusCode == rhs.statusCode
             && lhs.headers == rhs.headers
+            && lhs.setCookieHeaders == rhs.setCookieHeaders
             && lhs.durationMs == rhs.durationMs
             && lhs.byteCount == rhs.byteCount
             && lhs.finalURL == rhs.finalURL
@@ -173,6 +179,8 @@ public struct HTTPClient: @unchecked Sendable {
     ///   - credentials: 凭证来源（`{{cred:<id>}}` 占位符 + `request.auth` 认证注入）。
     ///   - uploadProgress: 上传进度回调（已发送请求体字节数 / 预期总字节数；按 `progressInterval` 节流）。
     ///   - progress: 下载进度回调（已收到字节数 / 预期总字节数；按 `progressInterval` 节流）。
+    ///   - cookieJar: Cookie Jar（nil = 不自动带 / 不自动存 cookie，行为与之前一致）。传了时：请求**没有手写**
+    ///     `Cookie` 头 → 从 jar 取匹配的 cookie 加上；响应里的 `Set-Cookie` 存进 jar（手写 `Cookie` 不覆盖，仍然存新 cookie）。
     public func send(
         _ request: APIRequest,
         variables: [String: String] = [:],
@@ -180,7 +188,8 @@ public struct HTTPClient: @unchecked Sendable {
         redirectPolicy: HTTPRedirectPolicy? = nil,
         credentials: CredentialProviding? = nil,
         uploadProgress: HTTPUploadProgressHandler? = nil,
-        progress: HTTPProgressHandler? = nil
+        progress: HTTPProgressHandler? = nil,
+        cookieJar: CookieJar? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
         let preparation = try RequestPreparer.prepare(
@@ -198,7 +207,8 @@ public struct HTTPClient: @unchecked Sendable {
             timeout: effectiveTimeout,
             redirectPolicy: effectiveRedirectPolicy,
             uploadProgress: uploadProgress,
-            progress: progress
+            progress: progress,
+            cookieJar: cookieJar
         )
     }
 
@@ -206,12 +216,21 @@ public struct HTTPClient: @unchecked Sendable {
     ///
     /// 请求体落盘（`preparation.bodyFile != nil`）时用 `uploadTask(with:fromFile:)` 从文件上传，不经过内存；
     /// 上传结束（成功 / 失败 / 取消）后删掉请求体临时文件。`bodyFile` 是单次消费的：别拿同一份 preparation 发第二次。
+    ///
+    /// - Parameter cookieJar: 见 `send(_ request:...)` 的 `cookieJar`。传了时关闭 `URLSession` 自己的 cookie 处理
+    ///   （`httpShouldSetCookies = false`、`httpCookieStorage = nil`），cookie 全由手动 jar 管：
+    ///   - 发送前：请求没手写 `Cookie` 头 → 按 `jar.cookieHeader(for: url)` 加上；
+    ///   - 重定向：`willPerformHTTPRedirection` 里的中间响应（3xx）`Set-Cookie` 也存进 jar（按该响应的 URL）；
+    ///     跟随重定向时若没手写 `Cookie` 头，按新 URL 从 jar 重新算 `Cookie` 头（同源 / 跨源都按 jar 规则来，
+    ///     跨源不会把旧头的 cookie 带过去）；
+    ///   - 最终响应：`Set-Cookie` 存进 jar（`httpResponse.url ?? urlRequest.url`），并从 `HTTPResponse.setCookieHeaders` 返回。
     public func send(
         _ preparation: RequestPreparation,
         timeout: TimeInterval = 60,
         redirectPolicy: HTTPRedirectPolicy? = nil,
         uploadProgress: HTTPUploadProgressHandler? = nil,
-        progress: HTTPProgressHandler? = nil
+        progress: HTTPProgressHandler? = nil,
+        cookieJar: CookieJar? = nil
     ) async throws -> HTTPResponse {
         try Task.checkCancellation()
         // L2：发送前再校验一次协议（`RequestPreparer.prepare` 已经拦过；手工拼的 RequestPreparation 也挡住）。
@@ -231,6 +250,15 @@ public struct HTTPClient: @unchecked Sendable {
             urlRequest.setValue(proxyAuth, forHTTPHeaderField: "Proxy-Authorization")
         }
 
+        // Cookie Jar：请求自己手写了 Cookie 头就不覆盖（手写优先）；否则按 jar 匹配结果补上。
+        let existingCookieHeader = urlRequest.value(forHTTPHeaderField: "Cookie") ?? ""
+        let hasManualCookieHeader = !existingCookieHeader.isEmpty
+        if let cookieJar, !hasManualCookieHeader,
+           let requestURL = urlRequest.url,
+           let header = cookieJar.cookieHeader(for: requestURL) {
+            urlRequest.setValue(header, forHTTPHeaderField: "Cookie")
+        }
+
         let directory = storageDirectory ?? ResponseBody.defaultDirectory()
         ResponseBody.prepareCacheDirectory(directory)
         let destination = ResponseBody.makeTemporaryFileURL(in: directory)
@@ -244,11 +272,18 @@ public struct HTTPClient: @unchecked Sendable {
             initialCredentialHeaders: HTTPRedirectSecurity.credentialHeaders(of: urlRequest),
             progressGate: gate,
             uploadProgressGate: uploadGate,
-            networkSettings: networkSettings
+            networkSettings: networkSettings,
+            cookieJar: cookieJar,
+            usesManualCookieHeader: hasManualCookieHeader,
+            initialRequestURL: urlRequest.url
         )
         // 代理配置：system 时原样用 configuration（行为不变）；其它模式复制一份再写 connectionProxyDictionary。
         // 每次发送都新建 ephemeral session、用完即 invalidate（不跨请求复用 session）。
-        let sessionConfiguration = networkSettings.makeSessionConfiguration(from: configuration)
+        var sessionConfiguration = networkSettings.makeSessionConfiguration(from: configuration)
+        if cookieJar != nil {
+            // cookie 全由手动 jar 管：关掉 URLSession 自己的 cookie 存取（不然会话内的自动 cookie 会混进来）。
+            sessionConfiguration = Self.disablingAutomaticCookies(in: sessionConfiguration)
+        }
         let session = URLSession(configuration: sessionConfiguration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
@@ -271,6 +306,11 @@ public struct HTTPClient: @unchecked Sendable {
                 headers["\(key)"] = "\(value)"
             }
         }
+        let setCookieHeaders = SetCookieHeaders.collect(from: httpResponse.allHeaderFields)
+        let finalURL = httpResponse.url ?? urlRequest.url
+        if let cookieJar, let storeURL = finalURL ?? urlRequest.url {
+            cookieJar.store(setCookieHeaders: setCookieHeaders, for: storeURL)
+        }
 
         let body = ResponseBody(fileURL: outcome.fileURL, byteCount: outcome.byteCount, ownsFile: true)
         return HTTPResponse(
@@ -279,8 +319,18 @@ public struct HTTPClient: @unchecked Sendable {
             body: body,
             durationMs: durationMs,
             byteCount: outcome.byteCount,
-            finalURL: httpResponse.url ?? urlRequest.url
+            finalURL: finalURL,
+            setCookieHeaders: setCookieHeaders
         )
+    }
+
+    /// 复制一份配置并关掉 `URLSession` 自己的 cookie 处理（不动调用方传进来的 `configuration`）。
+    static func disablingAutomaticCookies(in configuration: URLSessionConfiguration) -> URLSessionConfiguration {
+        let copy = (configuration.copy() as? URLSessionConfiguration) ?? configuration
+        copy.httpShouldSetCookies = false
+        copy.httpCookieAcceptPolicy = .never
+        copy.httpCookieStorage = nil
+        return copy
     }
 
     // MARK: - 构造请求
@@ -473,6 +523,12 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
     private let uploadProgressGate: ProgressGate
     /// 网络设置（代理认证 / 客户端证书 / TLS 校验选项）。
     private let networkSettings: NetworkSettings
+    /// Cookie Jar（nil = 不存 / 不补 cookie）；重定向时把中间响应的 `Set-Cookie` 存进去、按新 URL 补 `Cookie` 头。
+    private let cookieJar: CookieJar?
+    /// 初始请求是不是手写了 `Cookie` 头（是 → 重定向时不按 jar 重算 `Cookie` 头）。
+    private let usesManualCookieHeader: Bool
+    /// 初始请求 URL（中间响应没有 `url` 时的兜底）。
+    private let initialRequestURL: URL?
 
     private let lock = NSLock()
     private var continuation: CheckedContinuation<StreamedResponse, Error>?
@@ -490,7 +546,10 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
         initialCredentialHeaders: [String: String],
         progressGate: ProgressGate,
         uploadProgressGate: ProgressGate,
-        networkSettings: NetworkSettings
+        networkSettings: NetworkSettings,
+        cookieJar: CookieJar? = nil,
+        usesManualCookieHeader: Bool = false,
+        initialRequestURL: URL? = nil
     ) {
         self.policy = policy
         self.destinationURL = destinationURL
@@ -499,6 +558,9 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
         self.progressGate = progressGate
         self.uploadProgressGate = uploadProgressGate
         self.networkSettings = networkSettings
+        self.cookieJar = cookieJar
+        self.usesManualCookieHeader = usesManualCookieHeader
+        self.initialRequestURL = initialRequestURL
     }
 
     // MARK: - 认证挑战（TLS 服务端证书 / 客户端证书 / 代理认证）
@@ -610,6 +672,14 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        // Cookie Jar：先把中间响应（3xx）的 Set-Cookie 存进 jar（按这个响应的 URL）；
+        // 不管跟不跟随都存——浏览器收到 302 的 Set-Cookie 同样会存。
+        if let cookieJar, let cookieURL = response.url ?? initialRequestURL {
+            cookieJar.store(
+                setCookieHeaders: SetCookieHeaders.collect(from: response.allHeaderFields),
+                for: cookieURL
+            )
+        }
         switch policy {
         case .follow:
             // L2：重定向只允许跟到 http / https；跨 origin（host / 端口变了，或 https 降级成 http）时
@@ -622,7 +692,16 @@ private final class StreamingResponseDelegate: NSObject, URLSessionDataDelegate,
                 completionHandler(nil)
                 return
             }
-            completionHandler(safeRequest)
+            var redirected = safeRequest
+            // 没手写 Cookie 头：按新 URL 从 jar 重算 Cookie 头（同源拿到刚存的新 cookie；跨源只带目标能用的）。
+            // 手写 Cookie 头的：保持 sanitizedRedirect 的结果（同源保留、跨源剥离），不动。
+            if let cookieJar, !usesManualCookieHeader {
+                redirected.setValue(nil, forHTTPHeaderField: "Cookie")
+                if let targetURL = redirected.url, let header = cookieJar.cookieHeader(for: targetURL) {
+                    redirected.setValue(header, forHTTPHeaderField: "Cookie")
+                }
+            }
+            completionHandler(redirected)
         case .none:
             completionHandler(nil)
         }
