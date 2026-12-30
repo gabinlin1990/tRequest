@@ -66,6 +66,12 @@ struct TRequestApp: App {
             .keyboardShortcut("n", modifiers: .command)
             .disabled(model.projectURL == nil)
 
+            Button("导入 cURL…") {
+                CurlImportWindow.show(model: model)
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil)
+
             Button(model.selectedCount > 1 ? "制作 \(model.selectedCount) 项副本" : "制作副本") {
                 model.duplicateRequests(ids: model.selectedRequestIDs)
             }
@@ -115,6 +121,14 @@ struct TRequestApp: App {
             }
             .keyboardShortcut(".", modifiers: .command)
             .disabled(!model.isSending)
+
+            Divider()
+
+            Button("复制为 cURL") {
+                model.copyDraftAsCurl()
+            }
+            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil || !model.draftIsPersisted)
         }
 
         // 环境菜单：动态列出当前项目的环境（打勾 = 当前环境）+ 管理入口。

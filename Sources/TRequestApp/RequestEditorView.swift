@@ -47,6 +47,14 @@ struct RequestEditorView: View {
                 .frame(maxWidth: 360)
                 .help("请求名称，直接改就会保存")
             Spacer()
+            Button {
+                model.copyDraftAsCurl()
+            } label: {
+                Label("复制为 cURL", systemImage: "doc.on.doc")
+            }
+            .controlSize(.small)
+            .help("把当前请求（按当前环境解析变量）复制成 curl 命令，可直接粘贴到终端（⇧⌘C）")
+            .disabled(!model.draftIsPersisted)
             Text("已自动保存")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -137,7 +145,29 @@ struct RequestEditorView: View {
         }
     }
 
+    @ViewBuilder
     private var bodyEditor: some View {
+        if let kindName = model.draftUneditableBodyKindName {
+            VStack(spacing: 8) {
+                Image(systemName: "shippingbox")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Text("请求体类型：\(kindName)")
+                    .font(.callout.weight(.medium))
+                Text("这类请求体（表单 / multipart / 二进制，例如 cURL 导入的 -F）暂不支持在编辑器里修改，会原样保存和发送。想看等价的 shell 命令，点上方「复制为 cURL」。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(16)
+        } else {
+            editableBodyEditor
+        }
+    }
+
+    private var editableBodyEditor: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Picker("类型", selection: $model.draftBodyKind) {

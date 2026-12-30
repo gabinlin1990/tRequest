@@ -41,6 +41,12 @@ struct SidebarSection: Identifiable, Hashable {
     let nodes: [SidebarNode]
 }
 
+/// 「导入 cURL」的结果（导入窗口据此显示状态）。
+enum CurlImportOutcome: Equatable {
+    case imported(requestID: UUID, requestName: String, collectionName: String, warnings: [String])
+    case failed([String])
+}
+
 /// 请求体编辑类型（M0 只支持 无 / JSON / 纯文本）。
 enum DraftBodyKind: String, CaseIterable, Identifiable {
     case none
@@ -132,6 +138,15 @@ final class AppModel: ObservableObject {
 
     /// 当前草稿是否对应项目里的某条已保存请求。
     @Published private(set) var draftIsPersisted: Bool = false
+
+    /// 草稿里原样保留的请求体：`formUrlEncoded` / `multipart` / `binary` 目前不能在编辑器里改，
+    /// 选中时原样保留、写回时也原样写回——否则自动保存会把请求体冲成占位文本。
+    @Published private(set) var draftPreservedBody: RequestBody?
+
+    /// 当前草稿的请求体是否不能在编辑器里编辑（nil = 可编辑；否则是类型名，如 "multipart"）。
+    var draftUneditableBodyKindName: String? {
+        draftPreservedBody?.kindName
+    }
 
     // MARK: - 响应
 
@@ -446,20 +461,25 @@ final class AppModel: ObservableObject {
         draftBodyText = ""
         draftAuth = .none
         draftIsPersisted = false
+        draftPreservedBody = nil
     }
 
     /// 用草稿构造一条 `APIRequest`。
     func draftRequest() -> APIRequest {
         let body: RequestBody
-        switch draftBodyKind {
-        case .none:
-            body = .none
-        case .json:
-            body = draftBodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? .none
-                : .rawJSON(draftBodyText)
-        case .text:
-            body = draftBodyText.isEmpty ? .none : .rawText(draftBodyText)
+        if let preserved = draftPreservedBody {
+            body = preserved
+        } else {
+            switch draftBodyKind {
+            case .none:
+                body = .none
+            case .json:
+                body = draftBodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? .none
+                    : .rawJSON(draftBodyText)
+            case .text:
+                body = draftBodyText.isEmpty ? .none : .rawText(draftBodyText)
+            }
         }
         let headers = draftHeaders.filter { !($0.key.trimmingCharacters(in: .whitespaces).isEmpty && $0.value.isEmpty) }
         let queryItems = draftQueryItems.filter { !($0.key.trimmingCharacters(in: .whitespaces).isEmpty && $0.value.isEmpty) }
@@ -496,6 +516,7 @@ final class AppModel: ObservableObject {
         case .none:
             draftBodyKind = .none
             draftBodyText = ""
+            draftPreservedBody = nil
         case .raw(let text, let contentType):
             let lowered = contentType.lowercased()
             if lowered.contains("json") {
@@ -504,10 +525,12 @@ final class AppModel: ObservableObject {
                 draftBodyKind = .text
             }
             draftBodyText = text
+            draftPreservedBody = nil
         case .formUrlEncoded, .multipart, .binary:
-            // M0 只编辑 raw 正文；其它类型原样保留在项目里，界面暂不编辑。
+            // 编辑器只支持编辑 raw 正文；这类请求体原样保留（写回时也原样写回，避免自动保存冲掉）。
+            draftPreservedBody = request.body
             draftBodyKind = .text
-            draftBodyText = String(describing: request.body.kindName)
+            draftBodyText = ""
         }
         draftIsPersisted = true
         response = nil
@@ -1292,6 +1315,100 @@ final class AppModel: ObservableObject {
                 message = "保存环境失败：\(describe(error))"
             }
         }
+    }
+
+    // MARK: - cURL 导入 / 复制为 cURL
+
+    /// 解析 cURL 命令并导入成一条请求：
+    /// - 加进「当前集合」——主选中请求（没有就取第一条选中的）所在集合 → 第一个集合 → 新建「默认集合」；
+    /// - 导入后选中它（编辑器切到它、展开所在集合），写入项目文件、可 ⌘Z 撤销；
+    /// - 解析提示（不支持的选项、-u 明文提醒等）放在返回值的 warnings 里，由导入窗口显示。
+    /// 解析失败 / 没有打开项目时不动项目，返回 `.failed(错误列表)`。
+    @discardableResult
+    func importCurl(_ text: String) -> CurlImportOutcome {
+        let parsed = CurlParser.parse(text)
+        guard parsed.errors.isEmpty, let parsedRequest = parsed.request else {
+            return .failed(parsed.errors.isEmpty ? ["无法解析这条 cURL 命令"] : parsed.errors)
+        }
+        guard store != nil else {
+            return .failed(["请先新建或打开一个项目"])
+        }
+        flushDraftQuietly()
+
+        let anchorID = primaryRequestID ?? selectedRequestIDs.first
+        let request = parsedRequest
+        var targetCollectionID: UUID?
+        let ok = applyCollectionChange(named: "导入 cURL") { collections in
+            let index: Int
+            if collections.isEmpty {
+                collections.append(CollectionGroup(name: "默认集合"))
+                index = 0
+            } else if let anchorID, let found = collections.firstIndex(where: { $0.request(withID: anchorID) != nil }) {
+                index = found
+            } else {
+                index = 0
+            }
+            collections[index].items.append(.request(request))
+            targetCollectionID = collections[index].id
+            return true
+        }
+        guard ok, let targetCollectionID else {
+            return .failed([message ?? "导入失败：没能把请求写进集合"])
+        }
+        let collectionName = collections.first(where: { $0.id == targetCollectionID })?.name ?? ""
+        collapsedCollectionIDs.remove(targetCollectionID)
+        applySelection([request.id], primary: request.id)
+        var summary = "已导入「\(request.name)」到集合「\(collectionName)」"
+        if !parsed.warnings.isEmpty {
+            summary += "（\(parsed.warnings.count) 条提示）"
+        }
+        message = summary
+        return .imported(
+            requestID: request.id,
+            requestName: request.name,
+            collectionName: collectionName,
+            warnings: parsed.warnings
+        )
+    }
+
+    /// 一条请求按当前环境解析后的 cURL 命令 + 提醒（不写剪贴板）。没有当前环境时保留 `{{变量}}` 原样。
+    func curlGeneration(for request: APIRequest) -> CurlGeneration {
+        CurlGenerator.generateDetailed(request, environment: selectedEnvironment)
+    }
+
+    /// 把一条已保存请求复制为 cURL 命令（用当前环境解析变量）并放到剪贴板。
+    /// 如果它就是当前草稿，用编辑器里的最新内容（不必等自动保存落盘）。找不到请求返回 nil。
+    @discardableResult
+    func copyRequestAsCurl(id: UUID) -> CurlGeneration? {
+        let request: APIRequest?
+        if id == draftID, draftIsPersisted {
+            request = draftRequest()
+        } else {
+            request = findRequest(id: id)
+        }
+        guard let request else { return nil }
+        return copyCurlToPasteboard(curlGeneration(for: request), name: request.name)
+    }
+
+    /// 把当前草稿（编辑器里最新内容）复制为 cURL 命令并放到剪贴板。
+    @discardableResult
+    func copyDraftAsCurl() -> CurlGeneration? {
+        guard draftIsPersisted else { return nil }
+        let request = draftRequest()
+        return copyCurlToPasteboard(curlGeneration(for: request), name: request.name)
+    }
+
+    @discardableResult
+    private func copyCurlToPasteboard(_ generation: CurlGeneration, name: String) -> CurlGeneration {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(generation.command, forType: .string)
+        var text = "已复制「\(name)」的 cURL 命令"
+        if let warning = generation.warnings.first {
+            text += " · \(warning)"
+        }
+        message = text
+        return generation
     }
 
     // MARK: - 便利

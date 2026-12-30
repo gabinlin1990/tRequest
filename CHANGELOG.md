@@ -5,6 +5,26 @@
 
 ## [Unreleased]
 
+### 新增（cURL 导入与复制为 cURL）
+
+- **`TRequestCore/Curl/CurlParser.swift`（新，纯逻辑、不联网、不读文件）**：`CurlParser.parse(_:) -> CurlParseResult`（`request: APIRequest?` + `warnings` + `errors`；`isSuccess`）。解析一条 `curl …` 命令成请求草稿；另有 `suggestedName(for:)`（`host/path` 摘要，解析不出 host 退回「导入的请求」）。
+  - shell 词法：多行反斜杠续行（CRLF 也认），单引号、双引号（`\"` `\\` `\$` 转义，其余反斜杠原样保留）、`'\''` 转义引号、bash `$'…'` ANSI-C 引号（`\n \r \t \xHH \uHHHH \0nn` 等）、反斜杠转义、`#` 注释行、容忍开头多一个 `$ ` 提示符。
+  - 支持：`-X/--request`（只认 GET / POST / PUT / PATCH / DELETE / HEAD / OPTIONS，其他方法警告忽略）；`-H/--header`（`Name: value`、`Name;` 与 `Name:` 空值、同名头都保留）；`-d/--data/--data-ascii/--data-raw/--data-binary`（字符串作为 body，多个用 `&` 连接，`@file` / 标准输入警告忽略，`--data-raw` 的 `@` 是字面量）；`--data-urlencode`（`content` / `name=content` / `=content`，百分号编码，`@file` / `name@file` 忽略）；`-F/--form`（`key=value` 文本、`key="@…"` 字面文本、`key=@path` 文件分片可带 `;type=`，`filename=` 与 `key=<file` 警告忽略）；`-G/--get`（data 拼进 URL query）；`--json`（JSON body；content-type 取显式头或 `application/json`）；`-u/--user`；`-A/--user-agent`、`-e/--referer`；`--url`；`-I/--head`；`-m/--max-time`（警告忽略）；`--compressed` / `-k/--insecure` / `-L/--location`（警告忽略）；短选项连写（`-sS`）、带值短选项贴值（`-XPOST` `-H'…'`）、长选项 `--opt=value`。
+  - 不支持但认得的选项：`-o/--output` `-x/--proxy` `-U` `-E/--cert` `-b/--cookie` `-c` `-T` `-w` `-D` `-K` `--cacert` `--connect-timeout` `--retry` `--resolve` `--limit-rate` 等 → `warnings` 并跳过它的参数；未知选项也记 `warnings`（下一个参数既不是选项也不像 URL 时一并跳过）。
+  - 致命错误（`request == nil`）：不是 `curl` 开头、空命令、引号/反斜杠没闭合、没有 URL、选项缺参数。
+  - 方法推断：显式 `-X` > `-I` → HEAD > `-G` → GET > 有 `-d`/`-F` → POST > 默认 GET；`-d` 没带 `Content-Type` 时 body 的 contentType 记 `application/x-www-form-urlencoded`；URL 没写 scheme 自动补 `http://`；多个 URL 只用第一个并警告。
+  - **`-u user:pass` 的处理**：模型里 `APIAuthRef` 只能存凭证引用 ID（M2 凭证仓库还没有地方放凭证真值），所以 `-u` 转成 `Authorization: Basic <base64(user:pass)>` 请求头（`-u user` 按 `user:` 处理）并加一条警告：base64 解码就是明文账号密码、会随请求存进项目文件，建议导入后改成 `{{变量}}` 引用。
+- **`TRequestCore/Curl/CurlGenerator.swift`（新）**：`CurlGenerator.generate(_:environment:) -> String` / `generateDetailed(_:environment:) -> CurlGeneration`（`command` + `warnings`）；另有 `generate(_:preparation:)` 重载（用已解析的 `RequestPreparation`）。全部参数单引号包裹、`'` → `'\''`；首行 `curl -X POST 'url'`，其后每个头/体一行、` \` + 换行、两空格缩进；GET 无 body 省 `-X`，HEAD 用 `-I`，GET 带 body 显式 `-X GET`；不传 `environment` 用草稿原值（`{{var}}` 原样保留），传 `environment` 用变量解析后的值，没解析出来的占位符在 warnings 里提示；没显式 `Content-Type` 时补上请求体会带的那一个（multipart 不补，boundary 由 curl 生成）；`formUrlEncoded` 生成 `-d '<urlencoded 串>'`（与 tRequest 实际发出的字节一致）；`multipart` 用 `-F 'key=value'` / `-F 'file=@path;type=…'`（文本值以 `@` / `<` 开头时用双引号包住）；`binary` 用 `--data-binary '<二进制请求体 N 字节（未包含）>'` 占位并警告；`-d` 的值以 `@` 开头改用 `--data-raw`；`Authorization` / `Proxy-Authorization` 头原样带出并警告含明文凭证；空值头生成 `-H 'Name;'`。
+- **App**：
+  - `CurlImportView.swift`（新）：菜单「文件 → 导入 cURL…」（⇧⌘I）打开的独立窗口（参考 `EnvironmentManagerWindow` 的 NSWindow 写法）：多行 `CodeEditor` 粘贴框（等宽、占位示例）+「导入」按钮 + 状态区（错误红字 / 已导入 + 警告橙字，可选中复制）。
+  - `AppModel.importCurl(_:) -> CurlImportOutcome`：解析 → 加进「当前集合」（主选中请求 / 第一条选中请求所在集合 → 第一个集合 → 新建「默认集合」），写盘、记撤销（动作名「导入 cURL」）、展开所在集合、选中并切到它（草稿载入）；解析失败或没有项目不动项目。`message` 显示「已导入「…」到集合「…」（N 条提示）」。
+  - 复制为 cURL：`AppModel.curlGeneration(for:)`（按当前环境解析）、`copyRequestAsCurl(id:)`（侧栏右键单选时可用；当前草稿就是它时用编辑器里最新内容）、`copyDraftAsCurl()`（编辑器最新草稿）；写 `NSPasteboard.general`，`message` 里带第一条提醒。入口：侧栏右键「复制为 cURL」（多选时隐藏）、请求编辑区右上角「复制为 cURL」按钮、菜单「编辑 → 复制为 cURL」（⇧⌘C）。
+  - **顺带修数据丢失**：草稿编辑器只支持 raw 正文，之前选中 `formUrlEncoded` / `multipart` / `binary` 请求时会把 `kindName` 当文本装进 `draftBodyText`，自动保存落盘会把请求体冲成 `"multipart"` 这类占位文本。现在 `AppModel.draftPreservedBody` 原样保留这类请求体（`draftRequest()` 原样写回），请求体 tab 对该类型显示说明（不支持在编辑器里改，会原样保存和发送）而不是可编辑框——cURL 导入的 `-F` multipart 请求靠这个不被自动保存破坏。
+  - `AppWindows.swift`：快捷键帮助补「导入 cURL… ⇧⌘I」「复制为 cURL ⇧⌘C」。
+- **测试**：`Tests/TRequestCoreTests/CurlParserTests.swift` 51 项（各选项组合、多行、引号/`$'…'` 转义、-G、-F、--json、--data-urlencode、-u、未知/不支持选项 warnings 与跳参数、非 curl / 空 / 未闭合引号 / 缺 URL / 缺参数报错、-X TRACE 警告、URL 补 scheme、多 URL、`--` 后位置参数、粘值短选项、`--opt=value`）；`CurlGeneratorTests.swift` 28 项（单行/多行排版、推断 Content-Type、单引号转义、query 拼接、空值头、HEAD/GET 带 body、`--data-raw`、环境解析与未解析提示、Authorization 警告、multipart / formUrlEncoded / binary、Preparation 重载与环境生成一致、生成→再解析往返 7 例：JSON POST / GET+query / multipart / form / 带环境 / 引号换行 body / 全部方法）；`Tests/TRequestAppTests/CurlImportAppModelTests.swift` 10 项（空项目新建默认集合、加到主选中请求所在集合、无选中落第一个集合、JSON 导入后草稿状态、警告透传、失败不动项目、无项目失败、multipart 草稿保存不被冲掉、按当前环境解析 / 无环境保留占位符、草稿最新编辑）。合计 222 → **311**（Core 201 → 280，App 21 → 31）。
+- **文档**：README 增加「cURL 导入与复制为 cURL」一节；`docs/ARCHITECTURE.md` 补 `TRequestCore/Curl/` 目录与 M1 进度。
+- 验证：`bash scripts/test.sh` 311/311 绿；`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED（0 warning）。**未实机**（未启动任何 GUI）：导入窗口的实际绘制与 Return 键行为、剪贴板写入、侧栏右键 / 菜单快捷键触发、菜单项禁用状态只做编译推断。
+
 ### 新增（JSON 请求体编辑器与响应体查看器）
 
 - **`TRequestCore/JSON/`（新，纯逻辑、全部可单测）**：
