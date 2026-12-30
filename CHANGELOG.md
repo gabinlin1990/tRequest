@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+### 新增（GraphQL 第一版 · Core：模型 / 编码 / 响应解析 / 测试，`feat/graphql-core`）
+
+**模型（`TRequestCore/GraphQL/GraphQLRequest.swift`、`Models/APIRequest.swift`）**
+- `GraphQLRequest`（Codable、容错默认值）：`query: String`、`variables: String`（variables 的 JSON 对象文本，默认空串）、`operationName: String`（默认空串）。缺字段 / 类型不对回退空串；`query` 总是写盘，空 `variables` / 空 `operationName` 不写键。
+- `APIRequest.graphQL: GraphQLRequest?`：nil 不写 `graphQL` 键（旧 JSON 字节不变）；解码时 `graphQL` 不是对象（字符串 / 数字 / 数组 / bool）回退 nil，对象内字段逐项容错；`schemaVersion` 不变；`isGraphQL` 便捷判断。`requestMode` 语义不变（仍只有 `.http` / `.sse`）。**优先级约定**：`graphQL != nil` > `requestMode`（`.sse`）/ `body`——GraphQL 存在时按 GraphQL over HTTP 发送（HTTP + JSON body），App 以后把 UI 做成互斥。
+
+**body 编码（`TRequestCore/GraphQL/GraphQLRequestPreparer.swift`）**
+- `GraphQLRequestPreparer.makeBody(_:resolver:)` / `makeBody(_:variables:)` 纯函数 → `(body: Data, contentType: "application/json")`：输出 `{"query":"...","variables":{...},"operationName":"..."}`（`operationName` 去空白后为空省略键）。`query` / `variables` / `operationName` 先经同一个 `VariableResolver` 做 `{{var}}` 插值（含继承 / 凭证占位符；单遍替换，未定义变量原样保留并进 `unresolved`）。`variables` 解析后必须是 JSON 对象（空串 / 纯空白 / `null` → `{}`；压缩成单行、数字字面量原文保留）；非法 JSON 抛 `GraphQLPreparationError.invalidVariablesJSON(message:line:column:)`，非对象抛 `.variablesNotObject`（`LocalizedError` 中文文案）。JSON 字符串转义自实现 `jsonString(_:)`（转义 `"` `\` 与控制字符，非 ASCII 原样保留）。
+- `RequestPreparer.prepare` 接线：`request.graphQL != nil` 时忽略 `request.body`（不走 `BodyEncoder`），请求体用 `GraphQLRequestPreparer.makeBody`；未显式写 `Content-Type`（不区分大小写）时补 `application/json`，显式头保留；method 原样不强制 POST。`RequestPreparer.diagnose` 在 GraphQL 模式扫 `query` / `variables` / `operationName`（不再扫 `request.body`）。`RequestExecution.prepare` 无需改动，自动带 GraphQL body。
+
+**响应解析（`TRequestCore/GraphQL/GraphQLResponse.swift`）**
+- `GraphQLResponseParser.parse(jsonText:)` / `parse(data:)`（容错不抛错）→ `GraphQLResponse`：`dataJSON`（非 null 的 `data` 紧凑 JSON 文本；`data: null` / 缺失为 nil）、`errors: [GraphQLError]`（`message` / `locations: [GraphQLErrorLocation(line, column)]` / `path: [GraphQLPathSegment]` 字符串键或整数下标；非对象条目跳过）、`parseError`（空响应体 / 非 JSON / 顶层非对象时的说明）、`hasData` / `hasErrors` / `isSuccess`。HTTP 响应仍是普通 `HTTPResponse`（流式落盘 / 预览 / 历史照旧），GraphQL 错误常见是 HTTP 200 + `errors`。
+
+**测试**（新增 `Tests/TRequestCoreTests/GraphQLTests.swift` 36 项；合并前 main 1289 → **1325**：Core 1083 → 1119（+36），App 206 不变）
+- 模型 8 项：`GraphQLRequest` 默认值 / 往返 / 空字段省略 / 缺字段与坏类型容错；`APIRequest` 无 GraphQL 不写键、GraphQL 往返、坏类型回退 nil、对象内坏字段容错。
+- 编码 8 项：标准 JSON + 转义 + 数字原文 `1.50` 保留、`operationName` 省略、空 / `null` variables → `{}`、非法 variables 抛错带行列、非对象 variables 抛错、`{{var}}` 在 query / variables / operationName 插值、凭证占位符、`jsonString` 转义表。
+- `RequestPreparer` / `RequestExecution` 接线 8 项：GraphQL body + 默认 Content-Type（忽略 `request.body`）、显式 Content-Type 保留且不重复、非法 variables 抛错、variables 里未解析占位符变非法 JSON 错误、query / operationName 里未定义变量保留并进 `unresolved` + `diagnose`、`diagnose` 忽略 `request.body`、`graphQL` 优先于 `.sse`、`RequestExecution.prepare` 带出 GraphQL body。
+- 响应解析 10 项：仅 data、data + errors、`data: null` + errors、locations / path（含整数下标 / 非对象条目 / 缺 message）、非 JSON、顶层非对象、空响应体、无 GraphQL 键的 JSON、非法 UTF-8 不崩、data 保留 Unicode 与嵌套结构。
+- 本地 HTTP 集成 2 项（`LocalHTTPTestServer` + `HTTPClient`）：GraphQL POST 发出（POST、`Content-Type: application/json`、服务器收到 query / variables（`{{var}}` 已解析）/ operationName，响应 `{"data":{"hello":"world"}}` 解析出 data 且 `isSuccess`）；HTTP 200 + `errors` + `data: null` 解析出错误条（message / locations / path）。
+- **App 未接线**（本轮只改 Core + 测试，未动 `Sources/TRequestApp/**`）：请求编辑区的 GraphQL 模式（query / variables / operationName 编辑 + variables JSON 校验）、响应区 data / errors 分区展示与错误条、与 HTTP / SSE 模式互斥切换，待后续 UI 线程接入上述 API。
+
 ### 新增（网络设置：代理 / 客户端证书 / TLS 选项 / 请求级超时与重定向覆盖，`feat/network-settings`）
 
 **Core 网络配置（`TRequestCore/HTTP/`）**

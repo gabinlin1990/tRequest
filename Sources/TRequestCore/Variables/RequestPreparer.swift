@@ -248,6 +248,11 @@ public enum RequestPreparer {
     /// 大 base64 落盘到 `bodyStorageDirectory`（nil = 系统临时目录）下的 `bodyFile`，由 `HTTPClient` 用
     /// `uploadTask(with:fromFile:)` 发。
     ///
+    /// GraphQL 优先：`request.graphQL != nil` 时忽略 `request.body`（也不走 `BodyEncoder`），请求体改为
+    /// `GraphQLRequestPreparer.makeBody` 产出的标准 GraphQL JSON（`{"query":...,"variables":{...},"operationName":...}`），
+    /// 没显式写 `Content-Type` 时补 `application/json`（显式头保留）；`variables` 解析后非法 JSON 抛
+    /// `GraphQLPreparationError`。`request.graphQL` 的优先级高于 `requestMode`（`.sse`）与 `body`，App 界面应互斥。
+    ///
     /// 安全检查（安全审计 M1 / L2 / M3）：
     /// - URL 只允许 `http` / `https` 协议，其它（`file` / `ftp` / `gopher` / `data` …）抛 `HTTPClientError.unsupportedScheme`；
     /// - 解析后的每个请求头（手写头、环境变量 / 脚本 env / `{{cred}}` 展开出来的、认证注入的、编码器补的 Content-Type）
@@ -343,10 +348,18 @@ public enum RequestPreparer {
 
         // 请求体（编码器内部也会走同一个 resolver，所以其中的未定义变量同样会被收集）。
         // 小请求体留在内存；大请求体 / 含文件的 multipart / 大 base64 流式写到临时文件。
+        // GraphQL 优先：`request.graphQL != nil` 时走 GraphQL over HTTP 的 JSON body（忽略 `request.body`），
+        // query / variables / operationName 同样经 resolver 插值；variables 非法 JSON 直接抛 `GraphQLPreparationError`。
         var bodyData: Data?
         var bodyFile: RequestBodyFile?
         let bodyDirectory = bodyStorageDirectory ?? RequestBodyFile.defaultDirectory()
-        if let encoded = try BodyEncoder.encodeForUpload(request.body, resolver: resolver, directory: bodyDirectory) {
+        if let graphQL = request.graphQL {
+            let built = try GraphQLRequestPreparer.makeBody(graphQL, resolver: resolver)
+            bodyData = built.body
+            if !hasExplicitContentType {
+                setHeader(HeaderField(name: "Content-Type", value: built.contentType), in: &headers)
+            }
+        } else if let encoded = try BodyEncoder.encodeForUpload(request.body, resolver: resolver, directory: bodyDirectory) {
             switch encoded.storage {
             case .memory(let data):
                 bodyData = data
@@ -485,7 +498,14 @@ public enum RequestPreparer {
             _ = resolver.resolve(item.key)
             _ = resolver.resolve(item.value)
         }
-        scanBody(request.body, resolver: resolver)
+        if let graphQL = request.graphQL {
+            // GraphQL 模式扫描 query / variables / operationName（与 prepare 的解析范围一致）；忽略 request.body。
+            _ = resolver.resolve(graphQL.query)
+            _ = resolver.resolve(graphQL.variables)
+            _ = resolver.resolve(graphQL.operationName)
+        } else {
+            scanBody(request.body, resolver: resolver)
+        }
 
         // 认证引用：只看凭证在不在（不解密，不碰主密钥）。`presence` 优先；没给才退回会解密的旧路径。
         let unresolvedAuth: [String]

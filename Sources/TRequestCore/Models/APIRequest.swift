@@ -32,6 +32,11 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
     /// 请求级变量（多级变量作用域的最高层，覆盖 context / 集合 / 分组 / 环境变量）。
     /// nil 或空数组编码都不写这个键（旧项目 JSON 字节不变）；条目可以是 secret 变量（`KeyValueItem.isSecret`）。
     public var variables: [KeyValueItem]?
+    /// GraphQL 请求内容（M2.5 第一版）：非 nil 时按 GraphQL over HTTP 发送（HTTP + JSON body，
+    /// body 由 `GraphQLRequestPreparer` 从 `query` / `variables` / `operationName` 生成，忽略 `body` 字段；
+    /// 未显式写 `Content-Type` 时补 `application/json`）。优先级高于 `requestMode` / `.sse` 与 `body`（App 界面应互斥）。
+    /// nil 时不写 `graphQL` 键（旧项目 JSON 字节不变）；解码时类型不对（非对象）回退 nil。
+    public var graphQL: GraphQLRequest?
 
     public init(
         id: UUID = UUID(),
@@ -48,7 +53,8 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         requestMode: RequestMode = .http,
         timeoutOverride: Double? = nil,
         redirectPolicyOverride: RedirectPolicyOverride? = nil,
-        variables: [KeyValueItem]? = nil
+        variables: [KeyValueItem]? = nil,
+        graphQL: GraphQLRequest? = nil
     ) {
         self.id = id
         self.name = name
@@ -66,6 +72,7 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         self.redirectPolicyOverride = redirectPolicyOverride
         // nil 与空数组等价（都表示「没有请求级变量」）：编码都不写键，解码也是空 → nil。
         self.variables = (variables?.isEmpty ?? true) ? nil : variables
+        self.graphQL = graphQL
     }
 
     enum CodingKeys: String, CodingKey {
@@ -74,6 +81,7 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         case requestMode
         case timeoutOverride, redirectPolicyOverride
         case variables
+        case graphQL
     }
 
     /// 容忍解码：缺字段给默认值，未知字段忽略。
@@ -112,7 +120,12 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         // 请求级变量：缺字段 / 类型不对回退 nil；空数组也归 nil（与编码一致）。
         let decodedVariables = (try? container.decodeIfPresent([KeyValueItem].self, forKey: .variables)) ?? nil
         self.variables = (decodedVariables?.isEmpty ?? true) ? nil : decodedVariables
+        // GraphQL：缺字段 / 类型不对（非对象）回退 nil；对象内字段逐项容错（见 GraphQLRequest）。
+        self.graphQL = (try? container.decodeIfPresent(GraphQLRequest.self, forKey: .graphQL)) ?? nil
     }
+
+    /// 是否按 GraphQL over HTTP 发送（`graphQL != nil`）。
+    public var isGraphQL: Bool { graphQL != nil }
 
     /// 生效的超时秒数：`timeoutOverride` 有效（>0 且有限）时优先，否则用传入的全局超时。
     public func effectiveTimeout(default defaultTimeout: TimeInterval) -> TimeInterval {
@@ -166,6 +179,10 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         // 只有非空请求级变量才写盘：旧项目 JSON 字节保持原样。
         if let variables, !variables.isEmpty {
             try container.encode(variables, forKey: .variables)
+        }
+        // 只有设置了 GraphQL 才写盘：旧项目（graphQL == nil）JSON 字节不变。
+        if let graphQL {
+            try container.encode(graphQL, forKey: .graphQL)
         }
     }
 }
