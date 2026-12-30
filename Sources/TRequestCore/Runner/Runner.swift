@@ -50,6 +50,9 @@ public enum Runner {
     ///   - client: HTTP 客户端（响应落盘目录、重定向策略等由它决定）。
     ///   - projectDirectory: 项目根目录（外部文件告警判定用，透传 `RequestExecution.prepare`）。
     ///   - bodyStorageDirectory: 请求体落盘目录（透传 `RequestExecution.prepare`）。
+    ///   - cookieJar: Cookie Jar（透传给每次 `HTTPClient.send(..., cookieJar:)`）。批量运行里所有项**共用同一个 jar**
+    ///     （并发安全，`CookieJar` 内部加锁）：前一项响应存的 cookie，后一项对同域名请求会自动带上（与 Postman Runner 一致）。
+    ///     nil = 不自动管 Cookie（行为与之前一致）。
     ///   - progress: 每完成一项回调一次（在内部锁内同步调用，见 `RunnerProgress`）。
     public static func execute(
         requests: [RunnerRequest],
@@ -63,6 +66,7 @@ public enum Runner {
         client: HTTPClient = HTTPClient(),
         projectDirectory: URL? = nil,
         bodyStorageDirectory: URL? = nil,
+        cookieJar: CookieJar? = nil,
         progress: (@Sendable (RunnerProgress) -> Void)? = nil
     ) async -> RunnerReport {
         let startedAt = Date()
@@ -106,6 +110,7 @@ public enum Runner {
                             client: client,
                             projectDirectory: projectDirectory,
                             bodyStorageDirectory: bodyStorageDirectory,
+                            cookieJar: cookieJar,
                             progress: progress
                         )
                     }
@@ -154,6 +159,7 @@ public enum Runner {
         client: HTTPClient,
         projectDirectory: URL?,
         bodyStorageDirectory: URL?,
+        cookieJar: CookieJar?,
         progress: (@Sendable (RunnerProgress) -> Void)?
     ) async {
         while true {
@@ -207,7 +213,8 @@ public enum Runner {
                         scriptCredentialProvider: scriptCredentialProvider,
                         client: client,
                         projectDirectory: projectDirectory,
-                        bodyStorageDirectory: bodyStorageDirectory
+                        bodyStorageDirectory: bodyStorageDirectory,
+                        cookieJar: cookieJar
                     )
                 }
                 state.record(result, stopOnFirstFailure: config.stopOnFirstFailure, progress: progress)
@@ -230,7 +237,8 @@ public enum Runner {
         scriptCredentialProvider: (@Sendable (String) -> String?)?,
         client: HTTPClient,
         projectDirectory: URL?,
-        bodyStorageDirectory: URL?
+        bodyStorageDirectory: URL?,
+        cookieJar: CookieJar? = nil
     ) async -> RunnerItemResult {
         if Task.isCancelled {
             return RunnerFailureFactory.cancelled(
@@ -324,7 +332,7 @@ public enum Runner {
 
         let response: HTTPResponse
         do {
-            response = try await client.send(prepared, timeout: configuration.perRequestTimeout)
+            response = try await client.send(prepared, timeout: configuration.perRequestTimeout, cookieJar: cookieJar)
         } catch {
             let classification = RunnerText.classifyTransportError(error)
             if classification.status == .cancelled {

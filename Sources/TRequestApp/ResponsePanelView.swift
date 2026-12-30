@@ -700,19 +700,38 @@ struct ResponsePanelView: View {
         let rows = response.headers.keys.sorted().map {
             HeaderRow(id: $0, name: $0, value: response.headers[$0] ?? "")
         }
+        // 响应带 Set-Cookie 时在响应头 tab 顶部显示「Set-Cookie（N 条）」小节（可折叠）；没有就不显示。
+        // 解析用响应最终 URL（`finalURL`）还原 domain / 默认 path；解析失败的条目原样显示。
+        let cookieRows = ResponseCookieSupport.rows(
+            setCookieHeaders: response.setCookieHeaders,
+            requestURL: response.finalURL
+        )
         return Group {
-            if rows.isEmpty {
+            if rows.isEmpty && cookieRows.isEmpty {
                 Text("没有响应头")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Table(rows) {
-                    TableColumn("名称", value: \.name)
-                        .width(min: 140, ideal: 200)
-                    TableColumn("值", value: \.value)
+                VStack(spacing: 0) {
+                    if !cookieRows.isEmpty {
+                        ResponseCookieSection(rows: cookieRows)
+                        Hairline()
+                    }
+                    if rows.isEmpty {
+                        Text("没有其它响应头")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        Table(rows) {
+                            TableColumn("名称", value: \.name)
+                                .width(min: 140, ideal: 200)
+                            TableColumn("值", value: \.value)
+                        }
+                        .alternatingRowBackgrounds()
+                    }
                 }
-                .alternatingRowBackgrounds()
             }
         }
     }

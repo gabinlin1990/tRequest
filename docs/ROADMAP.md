@@ -55,7 +55,7 @@
 | **Git 面板**：status / diff / add / commit / pull / push / 切分支；冲突只列文件，不自动合并 | ⬜ | P1 | PRD §3 · 架构§6 |
 | **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 | ⬜ | P1 | 用户 · PRD §6 |
 | **i18n**：zh-Hans + en 文案抽取、key 一致性测试、语言设置（跟随系统 / 手动） | ⬜ | P1 | 用户 · HIG |
-| **Cookie Jar** + 响应 Cookie 查看 | ⬜ | P2 | 竞品调研 |
+| **Cookie Jar + 响应 Cookie 查看**：Core `feat/cookie-jar` + App 接线 `feat/cookie-ui` 已落地（项目级 `.trequest/cookies.json`、自动管理 Cookie 开关（默认开）、设置里清空（带确认）、响应头 tab 顶部「Set-Cookie（N 条）」小节、HTTP / SSE / Runner / 历史重放都带 jar；见 §1）。仍缺「管理 Cookie…」窗口（逐条查看 / 删除） | ✅ / ⬜ | P2 | 竞品调研 |
 | 保存响应示例（响应快照 / example 存取） | ⬜ | P2 | 竞品调研 · PRD §7 |
 | CI：GitHub Actions（`scripts/test.sh` + 无窗口 bench） | ⬜ | P1 | 用户 · 工程化 |
 | 覆盖率统计（`llvm-cov`）+ 静态检查脚本（零依赖，放 `scripts/`） | ⬜ | P2 | 工程化 |
@@ -132,7 +132,7 @@
 | 请求级覆盖：超时 / 重定向 / 代理 / 证书（现在超时只有全局设置，重定向只有 `HTTPRedirectPolicy` 模型） | P1 | PRD §1 · 架构§4 |
 | 代理配置（`URLSessionConfiguration` 级 + 请求级覆盖） | P1 | PRD §1 |
 | 客户端证书（`.trequest/certs/` 目录 + `URLSessionDelegate` 挑战处理） | P1 | PRD §1 · 架构§1 |
-| Cookie Jar + 响应 Cookie 查看 | P2 | 竞品调研 |
+| ~~Cookie Jar + 响应 Cookie 查看~~ ✅ 已落地（Core + App 接线，见 §0.3 清单 / §1） | P2 | 竞品调研 |
 | TLS / 自签证书选项（跳过校验、自定义 CA，默认拒绝） | P1 | PRD §1（客户端证书）· 架构§4 |
 | HTTP/2 验证（为 gRPC 铺路，确认 `URLSession` 实际协商结果） | P2 | 架构§4 |
 
