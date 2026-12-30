@@ -74,6 +74,16 @@ final class BodyEncoderTests: XCTestCase {
         XCTAssertEqual(String(data: encoded.data, encoding: .utf8), string)
     }
 
+    func testFormURLEncodedSkipsResolvedEmptyKey() {
+        let resolver = VariableResolver(context: ["empty": "", "name": "v"])
+        let items = [
+            KeyValueItem(key: "{{empty}}", value: "ghost"),
+            KeyValueItem(key: "  {{empty}}  ", value: "ghost2"),
+            KeyValueItem(key: "a", value: "{{name}}")
+        ]
+        XCTAssertEqual(BodyEncoder.formURLEncodedString(items: items, resolver: resolver), "a=v", "解析后 key 为空的表单项不发 `=value`")
+    }
+
     func testFormURLEncodedInterpolatesVariables() {
         let resolver = VariableResolver(context: ["user": "张三", "pass": "p&w"])
         let items = [KeyValueItem(key: "u", value: "{{user}}"), KeyValueItem(key: "p", value: "{{pass}}")]

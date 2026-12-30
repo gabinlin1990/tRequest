@@ -299,4 +299,113 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertTrue(exists(root.appendingPathComponent(".git")), "应创建 .git 目录")
         XCTAssertTrue(store.warnings.isEmpty, "git init 不应产生告警：\(store.warnings)")
     }
+
+    func testCreateProjectInsideExistingGitRepositoryDoesNotNestRepository() throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else {
+            throw XCTSkip("环境里没有 /usr/bin/git")
+        }
+        let outer = makeTemporaryDirectory("outer-repo")
+        try FileManager.default.createDirectory(at: outer, withIntermediateDirectories: true)
+        // 外层仓库：真实 git init
+        let initProcess = Process()
+        initProcess.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        initProcess.arguments = ["-C", outer.path, "init", "--quiet"]
+        try initProcess.run()
+        initProcess.waitUntilExit()
+        XCTAssertEqual(initProcess.terminationStatus, 0)
+        XCTAssertTrue(exists(outer.appendingPathComponent(".git")))
+
+        let projectRoot = outer.appendingPathComponent("nested/deeper/项目", isDirectory: true)
+        let store = try ProjectStore.createProject(at: projectRoot, name: "嵌套项目", initGit: true)
+        XCTAssertFalse(exists(projectRoot.appendingPathComponent(".git")), "祖先目录已是 Git 仓库时不应再建嵌套仓库")
+        XCTAssertTrue(
+            store.warnings.contains { $0.contains("已有 Git 仓库") && $0.contains("跳过 git init") },
+            "应在 warnings 里说明跳过 git init：\(store.warnings)"
+        )
+    }
+
+    func testCreateProjectInsideGitWorktreeFileDoesNotNestRepository() throws {
+        let outer = makeTemporaryDirectory("outer-worktree")
+        let projectRoot = outer.appendingPathComponent("sub/project", isDirectory: true)
+        try FileManager.default.createDirectory(at: outer, withIntermediateDirectories: true)
+        // 子模块 / worktree 的 .git 是一个文件（gitdir: …），也算祖先仓库
+        try Data("gitdir: /tmp/fake-git-dir\n".utf8).write(to: outer.appendingPathComponent(".git"))
+
+        let store = try ProjectStore.createProject(at: projectRoot, name: "子模块里的项目", initGit: true)
+        XCTAssertFalse(exists(projectRoot.appendingPathComponent(".git")))
+        XCTAssertTrue(
+            store.warnings.contains { $0.contains("已有 Git 仓库") },
+            "应识别 .git 文件（worktree / 子模块）并跳过 git init：\(store.warnings)"
+        )
+    }
+
+    func testEnclosingGitRepositoryFindsNearestAncestor() throws {
+        let outer = makeTemporaryDirectory("enclosing")
+        let inner = outer.appendingPathComponent("a/b/c", isDirectory: true)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        XCTAssertNil(ProjectStore.enclosingGitRepository(for: inner), "没有 .git 祖先时应为 nil")
+        try FileManager.default.createDirectory(at: outer.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        let found = try XCTUnwrap(ProjectStore.enclosingGitRepository(for: inner))
+        XCTAssertEqual(found.resolvingSymlinksInPath().path, outer.resolvingSymlinksInPath().path)
+    }
+
+    // MARK: - runGit / runProcess（管道并发读取，不大输出死锁）
+
+    func testRunGitReportsVersion() throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else {
+            throw XCTSkip("环境里没有 /usr/bin/git")
+        }
+        XCTAssertNil(ProjectStore.runGit(arguments: ["--version"]), "git --version 应成功（返回 nil）")
+    }
+
+    func testRunProcessHandlesLargeStdoutAndStderrWithoutDeadlock() {
+        // stdout 200 KB + stderr 200 KB，都远超管道缓冲区（~64 KB）：
+        // 旧实现（共用一根 Pipe 且 waitUntilExit 之后才读）会死锁；新实现必须正常返回「退出码 4：…」。
+        let script = "yes out | head -c 200000; yes err | head -c 200000 >&2; exit 4"
+        let done = expectation(description: "runProcess 读完长输出并返回")
+        let box = SyncBox<String?>()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = ProjectStore.runProcess(executable: "/bin/sh", arguments: ["-c", script])
+            box.set(result)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 15)
+
+        guard let result = box.value, let result else {
+            XCTFail("应返回非 nil 的错误描述（退出码 4）")
+            return
+        }
+        XCTAssertTrue(result.hasPrefix("退出码 4："), "错误描述应带退出码：\(result.prefix(40))")
+        XCTAssertTrue(result.contains("err"), "错误描述应包含 stderr 输出")
+        XCTAssertTrue(result.contains("out"), "错误描述应包含 stdout 输出")
+        XCTAssertGreaterThan(result.count, 350_000, "两路输出都应被完整读回（实际 \(result.count) 字符）")
+    }
+
+    func testRunProcessSuccessIgnoresOutputStreams() {
+        let result = ProjectStore.runProcess(executable: "/bin/sh", arguments: ["-c", "yes x | head -c 200000; exit 0"])
+        XCTAssertNil(result, "退出码 0 时返回 nil（大输出也不应死锁）")
+    }
+
+    func testRunProcessMissingExecutable() {
+        let result = ProjectStore.runProcess(executable: "/definitely/not/here/\(UUID().uuidString)", arguments: [])
+        XCTAssertNotNil(result)
+    }
+}
+
+/// 测试用的简单线程安全盒子（后台队列放结果，主线程在 expectation 之后读）。
+private final class SyncBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value?
+
+    var value: Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func set(_ value: Value) {
+        lock.lock()
+        storage = value
+        lock.unlock()
+    }
 }
