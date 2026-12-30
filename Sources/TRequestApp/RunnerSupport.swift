@@ -91,6 +91,8 @@ struct RunnerCandidateRequest: Identifiable, Equatable, Hashable {
     let name: String
     let method: HTTPMethod
     let isSSE: Bool
+    /// WebSocket 请求同样不参与批量运行（Core `Runner.webSocketSkipReason` 记 `skipped`）；列表里加个 WS 角标。
+    var isWebSocket: Bool = false
 }
 
 /// 批量运行面板的纯逻辑（无状态、不碰磁盘 / 网络，App 单测覆盖）。
@@ -106,7 +108,8 @@ enum RunnerSupport {
                 id: item.id,
                 name: item.name,
                 method: item.request.method,
-                isSSE: item.request.requestMode == .sse
+                isSSE: item.request.requestMode == .sse,
+                isWebSocket: item.request.requestMode == .websocket
             )
         }
     }

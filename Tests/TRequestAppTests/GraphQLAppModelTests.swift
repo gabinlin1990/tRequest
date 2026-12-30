@@ -93,7 +93,7 @@ final class GraphQLAppModelTests: XCTestCase {
         let graphql = RequestEditorMode.fields(for: .graphql)
         XCTAssertEqual(graphql.requestMode, .http, "GraphQL 模式不写 requestMode=sse（互斥）")
         XCTAssertTrue(graphql.graphQLEnabled)
-        XCTAssertEqual(RequestEditorMode.allCases.map(\.displayName), ["HTTP", "SSE", "GraphQL"])
+        XCTAssertEqual(RequestEditorMode.allCases.map(\.displayName), ["HTTP", "SSE", "GraphQL", "WebSocket"])
     }
 
     // MARK: - 纯逻辑：响应展示模型

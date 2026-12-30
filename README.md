@@ -23,6 +23,7 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 - **请求工作台**：选方法、填地址，编辑查询参数、请求头、请求体；请求体支持 无 / JSON / 文本 / 表单 / multipart / 二进制，改动自动保存，集合级操作可 ⌘Z 撤销。
 - **GraphQL**：请求模式分段切到 GraphQL（与 HTTP / SSE 互斥），Query、Variables（JSON 校验 + 格式化）、Operation Name 独立编辑，发送时自动编码成 GraphQL over HTTP 的 JSON 请求体（Content-Type `application/json`，手写了就不覆盖）；响应体上方显示 GraphQL 结果条——`data` 正常绿色提示，`errors` 逐条列出（message + 行列 / path），原始 JSON 照常 Pretty / Raw / Text。
 - **Cookie 自动管理**：设置里「自动管理 Cookie」（默认开）——响应里的 `Set-Cookie` 存进当前项目的 `.trequest/cookies.json`（不进 Git，会话 cookie 只在内存），之后对同域名请求自动带 `Cookie`（手写的 `Cookie` 头仍优先）；HTTP、SSE、批量运行、历史重放共用同一个项目 jar。响应头 tab 顶部有「Set-Cookie（N 条）」小节看每条 cookie 的属性；设置里可一键清空（带确认）。
+- **WebSocket**：请求模式分段切到 WebSocket（与 HTTP / SSE / GraphQL 互斥，地址填 `ws://` 或 `wss://`，`http` / `https` 自动按 `ws` / `wss` 处理）；握手带上参数 / 请求头 / 认证 / Cookie 与前置脚本结果，连接后响应区变成消息时间线——`↑` 发送 / `↓` 接收、时间、文本预览或二进制摘要（只留前 64 字节预览），点一条看详情 / 复制，底部发送框 Enter 发文本（单条 256 KB 上限，超了内联提示、不断连接）；顶栏有「断开 / 连接」「Ping（延迟）」「清空」与收发 / 丢弃计数。消息不落盘、不进历史，时间线只留最近 500 条 / 文本 2 MB；后置脚本与断言对 WebSocket 不求值；批量运行会跳过 WebSocket 请求。
 - **响应查看**：状态码、耗时、大小、响应头；响应体可在 Pretty / Raw / Text 间切换，支持 ⌘F 查找、复制、另存为，`image/*` 可直接预览图片；大响应流式落盘、按需读取，下载有进度、可随时取消。
 - **环境与变量**：多环境管理、随时切换；`{{变量}}` 在地址、参数、请求头和请求体里自动替换，发送前提示未定义变量。
 - **凭证仓库**：Basic / Bearer / API Key 加密保存在本机（Keychain 主密钥），项目文件只记凭证引用，不含明文；发送时按认证配置自动注入，请求里手写的同名请求头优先。

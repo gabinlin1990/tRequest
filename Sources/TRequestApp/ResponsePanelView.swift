@@ -35,7 +35,10 @@ struct ResponsePanelView: View {
 
     var body: some View {
         Group {
-            if let sse = model.sseStream {
+            if let ws = model.wsStream {
+                // WebSocket 连接后：响应区直接显示消息时间线 + 发送框（替代 SSE / 响应体 / 响应头 / 耗时 / 测试分段）。
+                WebSocketStreamView(state: ws)
+            } else if let sse = model.sseStream {
                 // SSE 请求发送后：响应区直接显示事件流视图（替代响应体 / 响应头 / 耗时 / 测试分段）。
                 SSEStreamView(state: sse)
             } else {

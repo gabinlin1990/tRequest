@@ -228,6 +228,15 @@ struct RunnerView: View {
                                         .background(Capsule().fill(Color(nsColor: .quaternaryLabelColor).opacity(0.3)))
                                         .help("SSE 请求批量运行时跳过（不发请求）")
                                 }
+                                if candidate.isWebSocket {
+                                    Text("WS")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Color(nsColor: .quaternaryLabelColor).opacity(0.3)))
+                                        .help("WebSocket 请求批量运行时跳过（不发请求）")
+                                }
                             }
                         }
                         .toggleStyle(.checkbox)

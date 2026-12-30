@@ -76,8 +76,13 @@ struct ContentView: View {
 struct RequestToolbar: View {
     @EnvironmentObject private var model: AppModel
 
-    /// 当前草稿是不是 SSE 模式：发送 / 取消按钮的文案与图标跟着变（连接 / 停止）。
+    /// 当前草稿是不是 SSE / WebSocket 模式：发送 / 取消按钮的文案与图标跟着变（连接 / 停止）。
     private var isSSEMode: Bool { model.draftRequestMode == .sse }
+    private var isWebSocketMode: Bool { model.draftRequestMode == .websocket }
+    private var isStreamMode: Bool { isSSEMode || isWebSocketMode }
+    private var urlPlaceholder: String {
+        isWebSocketMode ? "ws://localhost:8080/ws" : "https://api.example.com/v1/users"
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -90,9 +95,9 @@ struct RequestToolbar: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .frame(width: 96)
-            .help("HTTP 方法")
+            .help(isWebSocketMode ? "WebSocket 握手固定用 GET（方法选择不影响发送）" : "HTTP 方法")
 
-            TextField("请求 URL", text: $model.draftURL, prompt: Text(verbatim: "https://api.example.com/v1/users"))
+            TextField("请求 URL", text: $model.draftURL, prompt: Text(verbatim: urlPlaceholder))
                 .textFieldStyle(.plain)
                 .font(.system(.body, design: .monospaced))
                 .disableAutocorrection(true)
@@ -107,7 +112,7 @@ struct RequestToolbar: View {
                         .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
                 .frame(minWidth: 220, maxWidth: 560)
-                .help("请求 URL，可以用 {{变量}} 引用环境变量")
+                .help(isWebSocketMode ? "WebSocket 地址：ws:// 或 wss://（http/https 会按 ws/wss 处理）；可以用 {{变量}} 引用环境变量" : "请求 URL，可以用 {{变量}} 引用环境变量")
 
             if model.isSending {
                 ProgressView()
@@ -115,18 +120,18 @@ struct RequestToolbar: View {
                 Button {
                     model.cancel()
                 } label: {
-                    Label(isSSEMode ? "停止" : "取消", systemImage: "stop.fill")
+                    Label(isStreamMode ? "停止" : "取消", systemImage: "stop.fill")
                         .labelStyle(.titleAndIcon)
                 }
-                .help(isSSEMode ? "停止 SSE 流 (⌘.)" : "取消请求 (⌘.)")
+                .help(isWebSocketMode ? "断开 WebSocket 连接 (⌘.)" : isSSEMode ? "停止 SSE 流 (⌘.)" : "取消请求 (⌘.)")
             } else {
                 Button {
                     model.send()
                 } label: {
-                    Label(isSSEMode ? "连接" : "发送", systemImage: isSSEMode ? "dot.radiowaves.left.and.right" : "paperplane.fill")
+                    Label(isStreamMode ? "连接" : "发送", systemImage: isWebSocketMode ? "bolt.horizontal.circle" : isSSEMode ? "dot.radiowaves.left.and.right" : "paperplane.fill")
                         .labelStyle(.titleAndIcon)
                 }
-                .help(isSSEMode ? "建立 SSE 连接 (⌘↩)" : "发送请求 (⌘↩)")
+                .help(isWebSocketMode ? "建立 WebSocket 连接 (⌘↩)" : isSSEMode ? "建立 SSE 连接 (⌘↩)" : "发送请求 (⌘↩)")
             }
         }
         .frame(minWidth: 460)
