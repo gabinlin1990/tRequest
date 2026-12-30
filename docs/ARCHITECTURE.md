@@ -25,6 +25,7 @@ Sources/
     Store/               ProjectStore：项目目录、project.json、.gitignore 模板、读写与迁移
     History/            请求历史：RequestHistoryEntry（请求快照 + 结果摘要 + 响应预览）、RequestHistoryStore（.trequest/history/history.json）
     HTTP/                HTTPClient（URLSession）、body 编码器（json/form/multipart/binary）、重定向/代理/证书
+    SSE/                 SSE 客户端与解析器：SSEClient（URLSessionDataDelegate 流式）、SSEParser（WHATWG 增量解析 + 上限）、SSEEventBuffer（界面保留最近 N 条）
     Curl/                cURL 导入（CurlParser：shell 词法 + 选项解析 → APIRequest 草稿 + 警告/错误）与复制为 cURL（CurlGenerator：单引号转义、环境解析、multipart/form/binary）
     Variables/           {{var}} 插值、变量上下文（链式传递）
     Credentials/         凭证引用解析、内置 provider、自定义 HTTP 凭证提供者
@@ -147,7 +148,7 @@ my-project/
 - 请求体编码器各自独立可测：raw(JSON/XML/text)、`application/x-www-form-urlencoded`、`multipart/form-data`、binary（发送侧已流式落盘；项目 JSON 里 binary 仍以 base64 存）。
 - **发送前的安全校验**（审计 M1 / L1 / L2 / M3，见 §12）：`RequestPreparer` 解析后统一过 `HTTPHeaderValidation`（非法头跳过 + `RequestPreparation.warnings`）；URL 只允许 `http` / `https`（`HTTPURLPolicy`，其余抛 `HTTPClientError.unsupportedScheme`）；`HTTPRedirectSecurity` 在重定向时对非 http(s) 目标不跟随、跨 origin 剥离 `Authorization` / `Proxy-Authorization` / `Cookie`（同源把 URLSession 清掉的凭据头补回）；multipart 的 `Content-Type` / 字段名 / 文件名净化，文件路径为空 / 含 NUL / 是目录报 `BodyEncoderError.invalidFilePath`；`RequestPreparation.externalFilePaths` 列出项目目录外的文件片段（带规范化路径、大小与字段名，只报告不阻止）。
 - 响应体不常驻内存：`HTTPResponse` 只持 `ResponseBody`（文件 URL + 字节数，`deinit` 删临时文件）；按需读 API `readPrefix` / `read(range:)` / `readRange`；分类读前 4 KB、文本片段读 `limit × 4` 字节前缀、历史预览读前 4 KB、「另存为…」直接 `copyItem` 拷文件、图片预览 `CGImageSourceCreateWithURL` 从文件下采样；新响应替换旧响应时旧文件随 `ResponseBody` 释放删除，缓存目录首次使用扫掉 24 小时以上遗留文件。
-- **SSE** 归这一层顺带做：`URLSession` 的 `AsyncBytes` 逐行解析 `text/event-stream`，界面增量展示事件、可取消。
+- **SSE** 归这一层顺带做：`SSEClient` 用 `URLSessionDataDelegate` 流式收字节 → `SSEParser` 增量解析 `text/event-stream`，界面增量展示事件、可停止（实现见 §13；不用 `URLSession.AsyncBytes`，避免为一只流多起一个 session / 任务）。
 - **其他协议**（各自独立模块，不污染 REST 的 `HTTPClient`）：GraphQL 复用 HTTP 层，只是请求体/响应体结构化（`GraphQL/`）；WebSocket 走 `URLSessionWebSocketTask`（`WebSocket/`，后期）；gRPC 走 HTTP/2（后期，需评估零第三方依赖下自研 HTTP/2 帧的成本，必要时发版前单独评审是否引入依赖）。
 
 ## 5. 批量运行 & 报告
@@ -276,3 +277,33 @@ my-project/
 - **L5** 响应体落盘无大小上限（磁盘 DoS）：待加可配置上限（默认如 512 MB，超限取消并报错）。
 - **L6** cURL `-u user:pass` 转成明文 `Authorization: Basic` 头写进项目 JSON：模型里没有存凭证真值的位置，解析器与「复制为 cURL」都有中文警告；待产品决策（导入时提供「改为新建凭证引用」快捷动作）。
 - ATS 全局放开（`NSAllowsArbitraryLoads`，API 调试工具必需）、发布签名不公证、`URLSession` 会话内自动 cookie（待确认是否期望工具语义）、`URLSession` 自身在跨域重定向时也会剥 Authorization（我们另有应用层兜底）。
+
+## 13. SSE 请求（Server-Sent Events，第一版已落地）
+
+**范围**：一条请求可以把模式设成 SSE（`APIRequest.requestMode = .sse`，`TRequestCore/Models/RequestMode.swift`）。除了「响应怎么收 / 怎么展示」，其它照旧：还是 HTTP 方法（约定 GET，不强制改）、照样走 URL / 请求头 / 变量解析 / 凭证注入 / 请求头校验 / 前置脚本。第一版**不发送请求体**、**不执行后置脚本与声明式断言**、**不落盘**。
+
+**模型**：`RequestMode: String` = `http`（默认）/ `sse`。缺字段 / 类型不对 / 未知值解码回退 `.http`；`.http` 编码不写 `requestMode` 键（旧项目 JSON 字节不变），`.sse` 写 `"requestMode": "sse"`；`schemaVersion` 不变。请求体（如果原先有）原样留在模型里，SSE 发送时忽略、切回 HTTP 还在。
+
+**解析器**（`TRequestCore/SSE/SSEParser.swift`，纯逻辑、可单测）：按 WHATWG HTML「server-sent events」规范增量解析字节流——`feed(Data) -> [SSEEvent]`、`finish()` 丢弃未完成块。字段：`event`（缺省 `"message"`；空行派发后重置）、`data`（多行用 `\n` 连接；data 缓冲为空不派发；`data:` 空值派发空 data）、`id`（含 NUL 忽略；空值重置 last event ID；跨事件保留）、`retry`（纯 ASCII 数字 → 毫秒，非法忽略；不派发事件但会更新 `retryMilliseconds`）；`:` 开头注释忽略；未知字段忽略。行尾 `\r\n` / `\n` / `\r`（`\r\n` 跨 chunk 正确算一个换行、`\r\n\r\n` 只派发一次）。UTF-8 按字节缓存整行、行尾解码，多字节字符被 chunk 边界劈开也安全。事件带 `receivedAt`（注入时钟，单测可固定）。
+
+**防 DoS 上限**（`SSEParser.Limits`，默认 `maxEventDataBytes = 1 MB`（data 缓冲含行间换行）、`maxLineBytes = 256 KB`）：单事件超限或单行超长 → 清空缓冲、跳过这个事件块直到下一个空行，`skippedEventCount += 1`，后续事件正常；`SSEClient` 以 `.skippedEvent(totalSkipped:)` 通知界面。
+
+**客户端**（`TRequestCore/SSE/SSEClient.swift`）：`SSEClient(configuration:redirectPolicy:limits:)` + `stream(_ preparation:, timeout:, redirectPolicy:) -> AsyncThrowingStream<SSEStreamEvent, Error>`，元素 `.opened(SSEConnectionInfo(statusCode:headers:finalURL:))`（2xx 响应头）→ `.event(SSEEvent)`…，`.skippedEvent` 按需穿插。
+
+- 准备工作复用 `RequestPreparer` / `RequestExecution.prepare` 的 `RequestPreparation`（变量 / 认证注入 / 头校验都已完成）；`SSEClient.addingDefaultAccept` 在用户没写非空 `Accept` 时补 `Accept: text/event-stream`（手写的不覆盖）。
+- `URLSessionDataDelegate`：`didReceive response` 检查状态码（2xx → 产 `.opened`；非 2xx → 最多读 `errorBodyByteLimit = 4 KB` 错误体，抛 `SSEClientError.unexpectedStatus(statusCode:contentType:bodyPreview:)`，`bodyPreview` 压空白截 300 字符）；`didReceive data` 喂 `SSEParser`；`didCompleteWithError` 正常结束（`finish()`）或抛错（取消映射 `CancellationError`）。重定向沿用 `HTTPRedirectSecurity`（`.none` 不跟；跨 origin 剥凭据头）。
+- **不落盘**：事件走流式回调，不写 `ResponseBody` 文件、不进历史（无响应体预览 / 字节数）。内存上限 = 单事件 1 MB × 界面保留条数（见下）。
+- **取消**：`AsyncThrowingStream.onTermination`（消费任务取消 / 流被释放）→ `URLSessionDataTask.cancel()` + `session.invalidateAndCancel()`，连接立刻断开。
+- **超时**：`timeout` 映射 `URLRequest.timeoutInterval`（空闲超时：等响应头、或连接建立后多久没有收到任何字节）。
+- `preparation.bodyFile != nil`（落盘的大请求体）直接抛 `SSEClientError.streamingBodyUnsupported`，不发请求。
+
+**界面保留上限**（`TRequestCore/SSE/SSEEventBuffer.swift` + `TRequestApp/SSEPanelSupport.swift` 的 `SSEModelLimits`）：界面最多保留最近 **500** 条事件、保留事件的 `data` 总字节 ≤ **2 MB**，超出从最旧开始挤掉（至少留最新一条）；`totalEventCount` / `droppedEventCount` 另计。事件详情最多显示 8,192 个字符（超出提示截断），列表一行预览 ≤ 120 字符。清空按钮只清界面缓冲，不断连接。
+
+**App 接线（`AppModel` + `TRequestApp`）**：
+- 草稿 `draftRequestMode`（随 0.6s 自动保存进集合；载入 / 重置同步）。`send()` / `replayHistoryEntry` 按请求的 `requestMode` 分流：`.http` → `startSend`（原逻辑）；`.sse` → `startSSE`。
+- `startSSE` 复用发送编排：`sendGeneration` 代次 + `finishSSEAttempt`（所有收尾分支先校验代次，迟到的流回调一律丢弃）、一次发送一个 `CredentialCache`、后台 `RequestExecution.prepare`（前置脚本照跑；前置中止 / 准备失败 → `failed` + 失败历史）、项目外文件确认（SSE 不带请求体，通常为空）。**不发送请求体**（发送前 `requestForSend.body = .none`）。
+- 状态发布到 `@Published private(set) var sseStream: SSEStreamState?`：`phase`（`connecting` 连接中 / `open` 在线 / `closed` 已结束（服务器关流）/ `failed` 出错 / `stopped` 用户停止）、`statusCode` / `headers` / `finalURL`、`events`（`SSEEventBuffer`）、`totalEventCount` / `droppedEventCount` / `skippedEventCount`、`errorMessage`、`startedAt` / `endedAt`。失败文案在 `sseStream.errorMessage`（不写 `responseError`）。
+- 进行中 `isSending = true`（禁止并发发送）；`cancel()` / ⌘. 在 SSE 活跃时等价 `stopSSE()`（取消任务、`stopped`、保留已收事件、不记历史）；`abortInFlightSend()`（切选中 / 换项目 / 重置草稿）取消任务并清 `sseStream`；普通 HTTP 的 `startSend` 清掉旧 SSE 状态；`clearSSEEvents()` 清事件与计数。
+- **历史**：流正常结束或失败各记一条 `RequestHistoryEntry`（请求快照带 `requestMode: .sse` + 状态码 / 耗时 / 错误 / `finalURL` / `responseContentType`；`byteCount` 与 `responsePreview` 留空——事件流全文不落历史）；用户停止 / 切走取消不记（与 HTTP「取消不记」一致）；重放 SSE 历史照样走 SSE。
+- **UI**：`RequestEditorView` 请求名旁 HTTP / SSE 分段；SSE 模式隐藏「请求体」tab 并显示模式说明（不发送请求体、不落盘、不跑后置脚本 / 断言）；`ResponsePanelView` 在 `sseStream != nil` 时整个响应区换成 `SSEStreamView`（状态行 + 事件列表 + 详情 + 停止 / 清空）；工具栏按钮与菜单在 SSE 模式下是「连接 / 停止」（⌘↩ / ⌘. 不变）。
+- **未做 / 待后续**：自动重连（`retry` / `Last-Event-ID` 只解析不重连）、后置脚本 / 断言对 SSE 的求值、事件过滤 / 搜索、请求体、响应头 tab、事件另存。
