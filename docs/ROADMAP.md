@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`chore/audit-quality-p2` 合入后，`0887299`；0.3 文档收尾 `docs/closeout`）· 单测：`scripts/test.sh` 1797 项全绿（Core 1392 + App 405）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`chore/audit-quality-p2` 合入后，`0887299`；0.3 文档收尾 `docs/closeout`）· 单测：`scripts/test.sh` 1799 项全绿（Core 1394 + App 405）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`，手动验收清单见 [MANUAL-QA.md](MANUAL-QA.md)，gRPC / 公证评估见 [GRPC.md](GRPC.md) / [NOTARIZATION.md](NOTARIZATION.md)。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。

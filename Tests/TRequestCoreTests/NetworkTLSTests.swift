@@ -57,22 +57,12 @@ final class NetworkTLSTests: XCTestCase {
         func path(_ name: String) -> String { dir.appendingPathComponent(name).path }
 
         func run(_ args: [String]) throws -> Data {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: openssl)
-            process.arguments = args
-            let out = Pipe()
-            let err = Pipe()
-            process.standardOutput = out
-            process.standardError = err
-            try process.run()
-            let outData = out.fileHandleForReading.readDataToEndOfFile()
-            let errData = err.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                let message = String(decoding: errData, as: UTF8.self)
-                throw NSError(domain: "NetworkTLSTests.openssl", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: message])
+            let result = try runSubprocess(executable: openssl, arguments: args)
+            guard result.status == 0 else {
+                let message = String(decoding: result.error, as: UTF8.self)
+                throw NSError(domain: "NetworkTLSTests.openssl", code: Int(result.status), userInfo: [NSLocalizedDescriptionKey: message])
             }
-            return outData
+            return result.output
         }
 
         // CA
@@ -166,6 +156,83 @@ final class NetworkTLSTests: XCTestCase {
         throw XCTSkip("TLS 夹具不可用：\(Self.fixtureError ?? "未知")")
     }
 
+    // MARK: - 子进程（带超时，避免 CI 挂死）
+
+    /// 子进程默认超时（秒）。openssl 建 2048 位 RSA 证书本机 / runner 都是几秒内完；给 60 秒很宽。
+    private static let subprocessTimeout: TimeInterval = 60
+
+    /// 跑子进程（openssl 建证书、python 起 TLS 服务都走它）：stdout / stderr **并发读完**（不会因为子进程写满管道缓冲
+    /// 和父进程互相等），并且**带超时**——到点还没退就 SIGTERM → 5 秒后 SIGKILL，然后抛错。
+    ///
+    /// 为什么要超时：2026-12-31 GitHub CI（macos-15-intel）上 `NetworkTLSTests` 建证书夹具时挂住过一次
+    /// （`Test Suite 'NetworkTLSTests' started` 之后 40 分钟没动静，直到 job 的 45 分钟 timeout 被取消）；本机也两次
+    /// 卡在 `TLSServer.stop()` 的 `waitUntilExit()` 留下孤儿 xctest。有超时后夹具失败 → `requireFixture()` 抛 `XCTSkip`，
+    /// 整组 TLS 测试跳过，不会把 CI 挂死。
+    private static func runSubprocess(
+        executable: String,
+        arguments: [String],
+        timeout: TimeInterval = NetworkTLSTests.subprocessTimeout
+    ) throws -> (output: Data, error: Data, status: Int32) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        try process.run()
+
+        let capture = ProcessOutputCapture()
+        let readers = DispatchGroup()
+        readers.enter()
+        DispatchQueue.global().async {
+            capture.output = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readers.leave()
+        }
+        readers.enter()
+        DispatchQueue.global().async {
+            capture.error = errPipe.fileHandleForReading.readDataToEndOfFile()
+            readers.leave()
+        }
+
+        guard waitForExit(process, timeout: timeout) else {
+            terminate(process)
+            _ = readers.wait(timeout: .now() + 2)
+            throw NSError(
+                domain: "NetworkTLSTests.subprocess",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "\(executable) \(arguments.joined(separator: " ")) 超过 \(Int(timeout)) 秒没退出，已终止"]
+            )
+        }
+        _ = readers.wait(timeout: .now() + 5)
+        return (capture.output, capture.error, process.terminationStatus)
+    }
+
+    /// 等进程退出，最多等 `timeout` 秒（`waitUntilExit()` 没有超时，不能直接拿来等未知进程）。
+    @discardableResult
+    private static func waitForExit(_ process: Process, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline {
+            usleep(20_000) // 20ms
+        }
+        return !process.isRunning
+    }
+
+    /// 终止进程：先 SIGTERM，5 秒还没退就 SIGKILL，然后轮询到它从进程表消失。
+    ///
+    /// **不调用 `waitUntilExit()`**：子进程明明已经退了（`ps` 里查不到 python3 子进程），它偶尔也会永远不返回——
+    /// 本机 sample 卡住的 xctest 就停在 `TLSServer.stop() → waitUntilExit()`；CI 上 `NetworkTLSTests` 建证书夹具
+    /// 卡 40 分钟也是卡在同一个调用（旧 `makeFixture.run()` 的 `process.waitUntilExit()`）。`isRunning` 轮询由
+    /// Foundation 的进程退出派发源更新，不依赖 run loop，是更可靠的「等它退」方式。
+    static func terminate(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        if !waitForExit(process, timeout: 5) {
+            kill(process.processIdentifier, SIGKILL)
+            _ = waitForExit(process, timeout: 5)
+        }
+    }
+
     // MARK: - Python HTTPS 服务进程
 
     private final class TLSServer {
@@ -198,7 +265,7 @@ final class NetworkTLSTests: XCTestCase {
             guard semaphore.wait(timeout: .now() + 10) == .success,
                   let text = portLine,
                   let port = Int(text) else {
-                process.terminate()
+                NetworkTLSTests.terminate(process)
                 throw NSError(domain: "NetworkTLSTests.python", code: 1, userInfo: [NSLocalizedDescriptionKey: "TLS 服务没起来：\(portLine ?? "超时")"])
             }
             self.process = process
@@ -208,8 +275,7 @@ final class NetworkTLSTests: XCTestCase {
         var baseURL: String { "https://127.0.0.1:\(port)" }
 
         func stop() {
-            process.terminate()
-            process.waitUntilExit()
+            NetworkTLSTests.terminate(process)
         }
     }
 
@@ -233,6 +299,24 @@ final class NetworkTLSTests: XCTestCase {
 
     private func makeClient(_ settings: NetworkSettings, scratch: URL) -> HTTPClient {
         HTTPClient(configuration: .ephemeral, storageDirectory: scratch, networkSettings: settings)
+    }
+
+    // MARK: - 子进程 helper
+
+    /// 带超时的子进程 helper 正常路径：拿到 stdout、退出码 0。
+    func testRunSubprocessCapturesOutputAndStatus() throws {
+        let result = try Self.runSubprocess(executable: "/bin/echo", arguments: ["tls-fixture-ok"], timeout: 10)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), "tls-fixture-ok")
+    }
+
+    /// 带超时的子进程 helper 超时路径：睡 30 秒的子进程 0.5 秒超时就被终止、抛错、很快返回（不会像 CI 上那样挂 40 分钟）。
+    func testRunSubprocessTimesOutAndTerminatesChild() {
+        let start = Date()
+        XCTAssertThrowsError(try Self.runSubprocess(executable: "/bin/sleep", arguments: ["30"], timeout: 0.5)) { error in
+            XCTAssertTrue((error as NSError).localizedDescription.contains("超过"), "\(error)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "0.5 秒超时 + 终止应很快返回")
     }
 
     // MARK: - PKCS#12 读取（错误处理）
@@ -414,5 +498,22 @@ final class NetworkTLSTests: XCTestCase {
         } catch {
             // 期望失败（不崩、不挂住）。
         }
+    }
+}
+
+/// 子进程 stdout / stderr 的收集盒：两个后台读线程各写各的槽位，读写都加锁。
+private final class ProcessOutputCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outputValue = Data()
+    private var errorValue = Data()
+
+    var output: Data {
+        get { lock.lock(); defer { lock.unlock() }; return outputValue }
+        set { lock.lock(); outputValue = newValue; lock.unlock() }
+    }
+
+    var error: Data {
+        get { lock.lock(); defer { lock.unlock() }; return errorValue }
+        set { lock.lock(); errorValue = newValue; lock.unlock() }
     }
 }
