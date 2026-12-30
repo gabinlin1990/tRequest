@@ -110,13 +110,13 @@ struct TRequestApp: App {
         CommandGroup(after: .pasteboard) {
             Divider()
 
-            Button("发送请求") {
+            Button(model.draftRequestMode == .sse ? "连接 SSE" : "发送请求") {
                 model.send()
             }
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(model.projectURL == nil || model.isSending)
 
-            Button("取消请求") {
+            Button(model.draftRequestMode == .sse ? "停止 SSE" : "取消请求") {
                 model.cancel()
             }
             .keyboardShortcut(".", modifiers: .command)

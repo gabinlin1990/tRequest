@@ -34,13 +34,20 @@ struct ResponsePanelView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            statusRow
-            Hairline()
-            tabBar
-            Hairline()
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Group {
+            if let sse = model.sseStream {
+                // SSE 请求发送后：响应区直接显示事件流视图（替代响应体 / 响应头 / 耗时 / 测试分段）。
+                SSEStreamView(state: sse)
+            } else {
+                VStack(spacing: 0) {
+                    statusRow
+                    Hairline()
+                    tabBar
+                    Hairline()
+                    content
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
         }
         // 新响应到达：按需分类（只读头 4 KB，不解析 JSON），默认不解析——JSON 选 Raw，其它选 Text。
         .onChange(of: model.response, initial: true) { _, _ in

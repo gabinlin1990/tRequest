@@ -68,6 +68,9 @@ struct ContentView: View {
 struct RequestToolbar: View {
     @EnvironmentObject private var model: AppModel
 
+    /// 当前草稿是不是 SSE 模式：发送 / 取消按钮的文案与图标跟着变（连接 / 停止）。
+    private var isSSEMode: Bool { model.draftRequestMode == .sse }
+
     var body: some View {
         HStack(spacing: 8) {
             Picker("方法", selection: $model.draftMethod) {
@@ -104,18 +107,18 @@ struct RequestToolbar: View {
                 Button {
                     model.cancel()
                 } label: {
-                    Label("取消", systemImage: "stop.fill")
+                    Label(isSSEMode ? "停止" : "取消", systemImage: "stop.fill")
                         .labelStyle(.titleAndIcon)
                 }
-                .help("取消请求 (⌘.)")
+                .help(isSSEMode ? "停止 SSE 流 (⌘.)" : "取消请求 (⌘.)")
             } else {
                 Button {
                     model.send()
                 } label: {
-                    Label("发送", systemImage: "paperplane.fill")
+                    Label(isSSEMode ? "连接" : "发送", systemImage: isSSEMode ? "dot.radiowaves.left.and.right" : "paperplane.fill")
                         .labelStyle(.titleAndIcon)
                 }
-                .help("发送请求 (⌘↩)")
+                .help(isSSEMode ? "建立 SSE 连接 (⌘↩)" : "发送请求 (⌘↩)")
             }
         }
         .frame(minWidth: 460)
