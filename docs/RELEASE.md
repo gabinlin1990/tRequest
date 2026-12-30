@@ -110,7 +110,8 @@ RELEASE_VERSION=0.2.0 bash scripts/make-release.sh --notes-file <说明文件>
 ### App 图标（`Config/AppIcon.icns`）
 
 - 图标已入库（`Config/AppIcon.icns`，1024 基准的完整 iconset：16/32/128/256/512 的 1x 与 2x 共 10 个尺寸）；`Config/Info.plist` 里有 `CFBundleIconFile=AppIcon`；`build-app.sh` 与 `make-release.sh` 都会把图标拷进 `Contents/Resources/AppIcon.icns` 并校验，缺图标直接失败。
-- 设计：Big Sur 风格超椭圆（squircle）底板，靛蓝渐变 + 柔和内高光 + 轻投影，中心白色 `{ → }`（花括号 + 向右箭头）。浅色 / 深色桌面都能看清。
+- 设计（与 tShot 同一套底子，一眼能看出是同一个作者的作品）：铺满画布、圆角半径 225（/1024）的深板岩圆角方形底板，上浅下深的板岩渐变（`#444953` → `#1F2229` → `#15171C`）+ 顶部柔光 + 底部压暗；四角一组圆头「取景角标」（`#6F7986`，中心线距边 140、臂长 104、线宽 26），和 tShot 图标同样的招牌元素。配色只有板岩底 + 纯白 + 暖橙（`#FF5A3C`，与 tShot 的橙同色）。
+- 主符号：一只圆润的三指小抓手（暖橙，圆头粗笔画 + 掌根圆团）从右上方伸下来，勾住一颗白色实心地球（赤道 + 一条竖向经线圈，经纬线是「挖空」露出底板渐变，球的外轮廓保持完整）——「抓住互联网 / 接口」。16 / 32 小尺寸仍能认出「橙爪 + 白球」的轮廓。
 - 重新生成（纯 CoreGraphics 离屏绘制，不联网、不依赖第三方库）：
   ```bash
   swift scripts/make-icon.swift                     # 重新生成 Config/AppIcon.icns

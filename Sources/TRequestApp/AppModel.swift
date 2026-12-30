@@ -127,6 +127,8 @@ final class AppModel: ObservableObject {
     @Published var draftID: UUID = UUID()
     @Published var draftName: String = "新请求"
     @Published var draftMethod: HTTPMethod = .get
+    /// 请求模式：HTTP（普通请求）或 SSE（Server-Sent Events 事件流）。跟随草稿自动保存进请求模型。
+    @Published var draftRequestMode: RequestMode = .http
     @Published var draftURL: String = "https://httpbin.org/get"
     @Published var draftQueryItems: [KeyValueItem] = []
     @Published var draftHeaders: [KeyValueItem] = []
@@ -201,6 +203,19 @@ final class AppModel: ObservableObject {
     private var responseDisplayForFile: URL?
     /// 发送代次：每次开始 / 取消 / 结束 +1，迟到的进度回调据此丢弃。
     private var sendGeneration = 0
+
+    // MARK: - SSE 事件流（`requestMode == .sse` 的请求）
+
+    /// 当前 SSE 事件流的状态（nil = 当前不是 SSE 流）。非 nil 时响应区显示事件流视图（替代响应体 / 头 / 耗时 / 测试）。
+    /// 完整事件流不落盘、不进历史；只保留最近若干条（`SSEEventBuffer` / `SSEModelLimits`）。
+    @Published private(set) var sseStream: SSEStreamState?
+    /// SSE 消费任务（停止 / 切换选中 / 换项目时取消）。
+    private var sseTask: Task<Void, Never>?
+    /// SSE 保留事件缓冲（最新状态同步到 `sseStream`）。
+    private var sseBuffer = SSEEventBuffer(
+        maxEvents: SSEModelLimits.maxRetainedEvents,
+        maxDataBytes: SSEModelLimits.maxRetainedDataBytes
+    )
 
     // MARK: - 请求历史（`.trequest/history/history.json`，不进 Git）
 
@@ -477,10 +492,21 @@ final class AppModel: ObservableObject {
 
     /// 发送当前草稿：先用当前环境把 `{{变量}}` 解析成最终请求（未定义变量保持原样、由请求区的提示条提示），再发出去。
     ///
-    /// 双发策略：`isSending` 期间**禁止并发发送**（这里直接忽略；要重发先 `cancel()`）。
+    /// 按草稿的 `draftRequestMode` 分流：`.http` 走普通请求（`startSend`），`.sse` 走事件流（`startSSE`）。
+    /// 双发策略：`isSending` 期间**禁止并发发送**（这里直接忽略；要重发先 `cancel()` / `stopSSE()`）。
     func send() {
         guard !isSending else { return }
-        startSend(request: draftRequest(), environment: selectedEnvironment, persistDraftAfterSuccess: true)
+        dispatchSend(request: draftRequest(), environment: selectedEnvironment, persistDraftAfterSuccess: true)
+    }
+
+    /// 按请求模式分流：`.http` → `startSend`；`.sse` → `startSSE`（SSE 流进行中也算 `isSending`）。
+    private func dispatchSend(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
+        switch request.requestMode {
+        case .http:
+            startSend(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
+        case .sse:
+            startSSE(request: request, environment: environment, persistDraftAfterSuccess: persistDraftAfterSuccess)
+        }
     }
 
     /// 发送一条请求并记录历史（成功 / 失败都记一条带结果摘要；取消不记）。
@@ -499,6 +525,11 @@ final class AppModel: ObservableObject {
     private func startSend(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
         // 兜底：调用方（send / replayHistoryEntry）都保证当前没有在途发送；万一有，旧任务直接作废。
         sendTask?.cancel()
+        // 普通 HTTP 响应要显示在响应区：清掉当前 SSE 流状态（如果上一发是 SSE）。
+        sseTask?.cancel()
+        sseTask = nil
+        sseStream = nil
+        sseBuffer.clear()
 
         sendGeneration &+= 1
         let generation = sendGeneration
@@ -654,6 +685,262 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: - SSE 请求（事件流）
+
+    /// 开始一次 SSE 请求（`request.requestMode == .sse`）。
+    ///
+    /// 与普通发送共用同一套编排：发送代次（`sendGeneration`）防迟到结果、一次发送一个 `CredentialCache`（N3）、
+    /// 后台 `RequestExecution.prepare`（前置脚本 → 变量解析 / 认证注入 / 请求头校验）、项目外文件确认；
+    /// 之后再走 `SSEClient.stream` 逐条收事件：
+    /// - **不发送请求体**（SSE 一般用 GET；模型里的 body 原样保留在项目里，切回 HTTP 不丢）；
+    /// - **事件不落盘**：不写 `ResponseBody`，不跑 `RequestExecution.complete`（后置脚本 / 声明式断言第一版不执行）；
+    /// - 状态发布到 `sseStream`：连接中 → 在线（2xx 响应头）→ 已结束 / 出错 / 已停止；
+    /// - 历史：流正常结束或出错时记一条（请求快照 + 状态码 / 耗时 / 错误；无响应体预览，不存事件流全文）；
+    ///   用户点「停止」/ 被切走取消 / 被前置脚本或准备失败中止前的取消不记（与 HTTP「取消不记」一致；准备失败照记失败）。
+    private func startSSE(request: APIRequest, environment: APIEnvironment?, persistDraftAfterSuccess: Bool) {
+        sendTask?.cancel()
+        sseTask?.cancel()
+        sendGeneration &+= 1
+        let generation = sendGeneration
+        responseError = nil
+        response = nil
+        executionResult = nil
+        downloadProgress = nil
+        preparationWarnings = []
+        isSending = true
+        sseBuffer.clear()
+
+        let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
+        let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
+
+        let startedAt = Date()
+        let credentials = CredentialCache(credentialVault)
+        let scriptCredentialProvider: (@Sendable (String) -> String?) = { id in
+            credentials.credential(id: id)?.secretValue
+        }
+        let context = contextVariables
+        let cacheDirectory = responseCacheDirectory()
+        let projectDirectory = projectURL
+        let configuration = urlSessionConfiguration
+        // SSE 第一版不带请求体（原请求体留在模型里，切回 HTTP 不丢）。
+        var requestForSend = request
+        requestForSend.body = .none
+
+        sseStream = SSEStreamState(phase: .connecting, startedAt: startedAt)
+
+        sseTask = Task { [weak self] in
+            // 阶段 1：前置脚本 + 变量解析准备（后台线程；取消 / 切走的结果按代次丢弃）。
+            let prepareResult: Result<ExecutionPreparation, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try RequestExecution.prepare(
+                        requestForSend,
+                        environment: environment,
+                        context: context,
+                        credentials: credentials,
+                        scriptCredentialProvider: scriptCredentialProvider,
+                        limits: .default,
+                        bodyStorageDirectory: cacheDirectory,
+                        projectDirectory: projectDirectory
+                    )
+                }
+            }.value
+
+            guard let self, self.sendGeneration == generation else { return }
+
+            let scriptPreparation: ExecutionPreparation
+            switch prepareResult {
+            case .success(let value):
+                scriptPreparation = value
+            case .failure(let error):
+                let errorText = "请求失败：\(self.describe(error))"
+                guard self.finishSSEAttempt(generation) else { return }
+                self.failSSE(errorText)
+                _ = self.appendHistory(RequestHistoryEntry.failure(
+                    request: request,
+                    errorMessage: errorText,
+                    durationMs: nil,
+                    environment: environment
+                ))
+                return
+            }
+
+            self.applyContext(scriptPreparation.context)
+
+            if scriptPreparation.isAborted {
+                let reason = scriptPreparation.abortedBy?.message ?? "未知错误"
+                let errorText = "前置脚本出错，已中止发送：\(reason)"
+                guard self.finishSSEAttempt(generation) else { return }
+                self.failSSE(errorText)
+                self.executionResult = RequestExecution.abortedResult(scriptPreparation)
+                self.message = errorText
+                let elapsedMs = Date().timeIntervalSince(startedAt) * 1000
+                _ = self.appendHistory(RequestHistoryEntry.failure(
+                    request: scriptPreparation.request,
+                    errorMessage: errorText,
+                    durationMs: elapsedMs,
+                    environment: environment
+                ))
+                return
+            }
+            guard let preparation = scriptPreparation.preparation else {
+                _ = self.finishSSEAttempt(generation)
+                return
+            }
+            self.preparationWarnings = preparation.warnings
+
+            if !preparation.externalFilePaths.isEmpty,
+               !self.confirmExternalFileAccess(preparation.externalFilePaths) {
+                let text = "已取消发送：请求要读取项目目录外的文件，未确认"
+                guard self.finishSSEAttempt(generation) else { return }
+                self.failSSE(text)
+                self.message = text
+                return
+            }
+
+            let client = SSEClient(configuration: configuration)
+            let stream = client.stream(preparation, timeout: timeout)
+            var opened: SSEConnectionInfo?
+            do {
+                for try await element in stream {
+                    guard self.sendGeneration == generation else { return }
+                    switch element {
+                    case .opened(let info):
+                        opened = info
+                        self.sseStream?.phase = .open
+                        self.sseStream?.statusCode = info.statusCode
+                        self.sseStream?.headers = info.headers
+                        self.sseStream?.finalURL = info.finalURL?.absoluteString
+                        self.message = "SSE 已连接 · \(info.statusCode)"
+                    case .event(let event):
+                        self.appendSSEEvent(event, generation: generation)
+                    case .skippedEvent(let totalSkipped):
+                        self.sseStream?.skippedEventCount = totalSkipped
+                    }
+                }
+                // 服务器关闭了流：正常结束。
+                guard self.finishSSEAttempt(generation) else { return }
+                self.sseStream?.phase = .closed
+                self.sseStream?.endedAt = Date()
+                let count = self.sseStream?.totalEventCount ?? 0
+                self.message = "SSE 流已结束（共 \(count) 个事件）"
+                self.recordSSEHistory(
+                    request: request,
+                    snapshot: self.sseStream,
+                    opened: opened,
+                    errorMessage: nil,
+                    environment: environment,
+                    startedAt: startedAt
+                )
+                if persistDraftAfterSuccess {
+                    self.persistDraft(announce: false)
+                }
+            } catch is CancellationError {
+                // 停止 / 切走 / 换项目：状态由那一方负责；这里只在代次仍有效时兜底标成已停止。
+                guard self.finishSSEAttempt(generation) else { return }
+                self.sseStream?.phase = .stopped
+                self.sseStream?.endedAt = Date()
+            } catch {
+                guard self.finishSSEAttempt(generation) else { return }
+                let errorText = self.describeSSEError(error)
+                self.failSSE(errorText)
+                self.recordSSEHistory(
+                    request: request,
+                    snapshot: self.sseStream,
+                    opened: opened,
+                    errorMessage: errorText,
+                    environment: environment,
+                    startedAt: startedAt
+                )
+            }
+        }
+    }
+
+    /// 结束一次 SSE 尝试：只有仍是当前代次才生效（清 `isSending` / 任务，并把代次 +1 丢弃迟到事件）。
+    @discardableResult
+    private func finishSSEAttempt(_ generation: Int) -> Bool {
+        guard sendGeneration == generation else { return false }
+        isSending = false
+        sseTask = nil
+        sendGeneration &+= 1
+        return true
+    }
+
+    /// 把 SSE 状态标成出错（状态行里显示错误文案，不写 `responseError`——SSE 分支的响应区看 `sseStream`）。
+    private func failSSE(_ errorText: String) {
+        sseStream?.phase = .failed
+        sseStream?.errorMessage = errorText
+        sseStream?.endedAt = Date()
+        message = errorText
+    }
+
+    /// 收到一条 SSE 事件：进 `SSEEventBuffer`（只留最近 N 条 / 字节上限内），同步到 `sseStream`。
+    private func appendSSEEvent(_ event: SSEEvent, generation: Int) {
+        guard sendGeneration == generation, sseStream != nil else { return }
+        sseBuffer.append(event)
+        sseStream?.events = sseBuffer.events
+        sseStream?.totalEventCount = sseBuffer.totalAppended
+        sseStream?.droppedEventCount = sseBuffer.droppedCount
+    }
+
+    /// SSE 错误文案：`SSEClientError` 用自己的中文说明；其它（URLError 等）走 `describe`。
+    private func describeSSEError(_ error: Error) -> String {
+        if let sseError = error as? SSEClientError {
+            return sseError.description
+        }
+        return "SSE 连接失败：\(describe(error))"
+    }
+
+    /// 记一条 SSE 请求历史（不存响应体 / 事件流全文：`byteCount` / `responsePreview` 都留空）。
+    private func recordSSEHistory(
+        request: APIRequest,
+        snapshot: SSEStreamState?,
+        opened: SSEConnectionInfo?,
+        errorMessage: String?,
+        environment: APIEnvironment?,
+        startedAt: Date
+    ) {
+        let endedAt = Date()
+        let contentType = opened?.headerValue(for: "Content-Type")
+        let entry = RequestHistoryEntry(
+            method: request.method,
+            url: request.url,
+            request: request,
+            finalURL: opened?.finalURL?.absoluteString,
+            environmentID: environment?.id,
+            environmentName: environment?.name,
+            statusCode: snapshot?.statusCode ?? opened?.statusCode,
+            durationMs: endedAt.timeIntervalSince(startedAt) * 1000,
+            byteCount: nil,
+            errorMessage: errorMessage,
+            responsePreview: nil,
+            responseContentType: contentType
+        )
+        _ = appendHistory(entry)
+    }
+
+    /// 停止当前 SSE 流（「停止」按钮 / ⌘.）：取消任务、相位变「已停止」，已收到的事件保留；不记历史。
+    func stopSSE() {
+        guard let current = sseStream, current.isActive else { return }
+        sseTask?.cancel()
+        sseTask = nil
+        sendGeneration &+= 1
+        isSending = false
+        sseStream?.phase = .stopped
+        if sseStream?.endedAt == nil { sseStream?.endedAt = Date() }
+        message = "已停止 SSE 流"
+    }
+
+    /// 清空当前 SSE 流已显示的事件（不断开连接；计数从 0 重新开始）。
+    func clearSSEEvents() {
+        guard sseStream != nil else { return }
+        sseBuffer.clear()
+        sseStream?.events = []
+        sseStream?.totalEventCount = 0
+        sseStream?.droppedEventCount = 0
+        sseStream?.skippedEventCount = 0
+        message = "已清空 SSE 事件"
+    }
+
     /// 结束一次发送尝试：只有仍是当前代次才生效（清 `isSending` / 任务 / 进度，并把代次 +1 丢弃迟到回调）。
     /// 返回 false = 这次尝试已被取消 / 被新发送取代，调用方必须原样返回、不要改任何状态（Q1）。
     @discardableResult
@@ -667,15 +954,20 @@ final class AppModel: ObservableObject {
     }
 
     /// 中断在途请求（切请求 / 换项目 / 关闭项目 / 重置草稿时调）：任务取消、代次作废、状态清干净。
+    /// SSE 流也一样：取消任务并清掉 `sseStream`（旧事件不落到新选中的请求上）。
     /// 不写「请求已取消」之类的错误——调用方紧接着要展示的是新选中的请求（Q9）。
     func abortInFlightSend() {
-        guard sendTask != nil || isSending else { return }
+        guard sendTask != nil || sseTask != nil || isSending || sseStream != nil else { return }
         sendTask?.cancel()
+        sseTask?.cancel()
         sendTask = nil
+        sseTask = nil
         sendGeneration &+= 1
         isSending = false
         downloadProgress = nil
         preparationWarnings = []
+        sseStream = nil
+        sseBuffer.clear()
     }
 
     /// 状态行摘要：响应状态码 + 耗时；有断言 / 脚本错误时补一句。
@@ -710,7 +1002,12 @@ final class AppModel: ObservableObject {
     }
 
     /// 取消进行中的请求。立即生效：`isSending` 置 false、任务取消、代次 +1（旧任务的一切迟到回调作废）。
+    /// SSE 流进行中时等价于「停止 SSE」（`stopSSE`）：相位变「已停止」，已收到的事件保留。
     func cancel() {
+        if sseStream?.isActive == true {
+            stopSSE()
+            return
+        }
         guard sendTask != nil || isSending else { return }
         sendTask?.cancel()
         sendTask = nil
@@ -860,7 +1157,8 @@ final class AppModel: ObservableObject {
         guard !isSending, let entry = historyEntries.first(where: { $0.id == id }) else { return false }
         // 脱敏历史：`request` 快照里敏感头 / query 是占位符（••••），重放要用 `replayRequest`（去掉这些占位符，
         // 别把「••••」当真实值发出去）——凭证靠请求里的凭证引用 / 用户补上。
-        startSend(request: entry.replayRequest, environment: selectedEnvironment, persistDraftAfterSuccess: false)
+        // 请求快照带着 `requestMode`：SSE 请求重放时照样走 SSE 事件流。
+        dispatchSend(request: entry.replayRequest, environment: selectedEnvironment, persistDraftAfterSuccess: false)
         return true
     }
 
@@ -946,6 +1244,7 @@ final class AppModel: ObservableObject {
         draftID = UUID()
         draftName = "新请求"
         draftMethod = .get
+        draftRequestMode = .http
         draftURL = "https://httpbin.org/get"
         draftQueryItems = []
         draftHeaders = []
@@ -1090,7 +1389,8 @@ final class AppModel: ObservableObject {
             auth: draftAuth,
             preRequestScript: draftPreRequestScript,
             postResponseScript: draftPostResponseScript,
-            assertions: draftAssertions
+            assertions: draftAssertions,
+            requestMode: draftRequestMode
         )
     }
 
@@ -1110,6 +1410,7 @@ final class AppModel: ObservableObject {
         draftID = request.id
         draftName = request.name
         draftMethod = request.method
+        draftRequestMode = request.requestMode
         draftURL = request.url
         draftQueryItems = request.queryItems
         draftHeaders = request.headers

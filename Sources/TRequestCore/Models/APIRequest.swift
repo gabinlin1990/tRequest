@@ -21,6 +21,9 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
     public var postResponseScript: String
     /// 声明式断言规则（响应到达后按顺序执行）。
     public var assertions: [AssertionRule]
+    /// 请求模式：普通 HTTP（默认）或 SSE（Server-Sent Events 事件流）。
+    /// 缺字段 / 未知值解码回退 `.http`；为 `.http` 时编码不写这个键（旧 JSON 字节不变）。
+    public var requestMode: RequestMode
 
     public init(
         id: UUID = UUID(),
@@ -33,7 +36,8 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         auth: APIAuthRef = .none,
         preRequestScript: String = "",
         postResponseScript: String = "",
-        assertions: [AssertionRule] = []
+        assertions: [AssertionRule] = [],
+        requestMode: RequestMode = .http
     ) {
         self.id = id
         self.name = name
@@ -46,11 +50,13 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         self.preRequestScript = preRequestScript
         self.postResponseScript = postResponseScript
         self.assertions = assertions
+        self.requestMode = requestMode
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, method, url, queryItems, headers, body, auth
         case preRequestScript, postResponseScript, assertions
+        case requestMode
     }
 
     /// 容忍解码：缺字段给默认值，未知字段忽略。
@@ -74,6 +80,9 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         } else {
             self.assertions = []
         }
+        // 请求模式：缺字段 / 类型不对 / 未知值一律回退 `.http`（旧项目文件行为不变）。
+        let rawMode = (try? container.decodeIfPresent(String.self, forKey: .requestMode)) ?? nil
+        self.requestMode = RequestMode(looseValue: rawMode)
     }
 
     /// 字符串字段容忍解码：缺字段 / 类型不对（比如被手改成数字）回退空串，不崩。
@@ -101,6 +110,10 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         }
         if !assertions.isEmpty {
             try container.encode(assertions, forKey: .assertions)
+        }
+        // 只有非默认模式才写盘：旧项目（.http）的请求 JSON 字节保持原样。
+        if requestMode != .http {
+            try container.encode(requestMode.rawValue, forKey: .requestMode)
         }
     }
 }
