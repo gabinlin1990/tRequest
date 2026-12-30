@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `32969bf` + `feat/graphql-ui` 合并后 · 单测：`scripts/test.sh` 1388 项全绿（Core 1121 + App 267）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `bc41e88` + `feat/graphql-ui` 合并后 · 单测：`scripts/test.sh` 1439 项全绿（Core 1172 + App 267）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。

@@ -20,13 +20,39 @@
 - `ResponsePanelView.swift`：响应体 tab 在响应来自 GraphQL 请求（`responseIsGraphQL`）时于工具条上方显示 `GraphQLResultBar`；响应体 tab 的按需 task 里调 `ensureGraphQLResponseParsed()`（懒解析一次，缓存）。
 - 行为约定：模式切换只改 `requestMode` / `graphQLEnabled`，各模式草稿缓冲（body / GraphQL 字段）留在内存不丢；保存按当前模式写 `graphQL` 或 `requestMode` / `body`。未自动改请求方法（Core 不强制 POST，提示文案写「一般用 POST」）。
 
-**测试**（新增 `Tests/TRequestAppTests/GraphQLAppModelTests.swift` 19 项；全量 1369 → **1388**：Core 1121 不变 + App 248 → 267）
+**测试**（新增 `Tests/TRequestAppTests/GraphQLAppModelTests.swift` 19 项；合 main（Cookie Jar Core +51，基线 1420 = Core 1172 + App 248）后全量 **1439** = Core 1172 + App 267）
 - 纯逻辑 8 项：模式 resolve / fields 互斥；成功 data 绿色文案 + 格式化 data；errors + data 保留部分结果；errors 无 data + locations / path 格式化；非 JSON / 空响应中性；合法 JSON 无 data / errors 中性；截断提示（成功 / 解析失败）；`pathString` 与多 location 附注。
 - 草稿 4 项：GraphQL 草稿字段生成模型（`requestMode = .http`）；HTTP / GraphQL / SSE 切换不丢 body 与 GraphQL 草稿；自动保存落盘 + 重开回 GraphQL 模式 + 切回 HTTP 后 `graphQL` 清空而 body 保留；变量诊断扫 GraphQL 三字段且忽略 body、给了变量后不再提示。
 - 发送 / 响应 / 历史 7 项：发送 GraphQL POST（自动 `Content-Type: application/json`、body 含 query / 解析后的 variables / operationName、历史快照存 `graphQL`、懒解析前无结果 → `ensureGraphQLResponseParsed()` 后 data 正常 + 缓存复用）；显式 Content-Type 保留且忽略 `request.body`；非法 variables JSON 准备失败（不发请求、记失败历史）；errors 响应展示（message / 行列 / path）；历史重放 + 载入到编辑器回 GraphQL 模式；`requestMode == .sse` + `graphQL != nil` 混写请求走普通 HTTP 发送不起 SSE；普通 HTTP 响应不解析 GraphQL。
 - 未测（只编译推断）：GraphQL 分段 / 编辑器 / 结果条的实际观感与输入体验（无 GUI 环境，未启动任何 GUI）；编辑器布局、结果条配色与「查看 data」展开、分段控件宽度、⌘⇧F 格式化快捷键实际触发。
 
-**验证**：worktree `bash scripts/test.sh` **1388/1388** 绿（Core 1121 + App 267）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-gqlui-dd build` BUILD SUCCEEDED（0 warning）。
+**验证**：分支上（合 main 前）`bash scripts/test.sh` **1388/1388** 绿（Core 1121 + App 267）；合 main（`bc41e88`，Cookie Jar Core）后 `bash scripts/test.sh` **1439/1439** 绿（Core 1172 + App 267）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-gqlui-dd build` BUILD SUCCEEDED（0 warning）。未启动任何 GUI。
+
+### 新增（Cookie Jar · Core：Set-Cookie 解析 / 存储 / 自动携带 / 持久化 + 测试，`feat/cookie-jar`）
+
+**新目录 `Sources/TRequestCore/Cookies/`（纯逻辑、无网络）**
+- `Cookie`（Codable、容错解码）：`name` / `value` / `domain`（规范化为小写、无前导点）/ `hostOnly`（默认 true）/ `path` / `expiresAt: Date?`（nil = 会话 cookie）/ `secure` / `httpOnly` / `sameSite: String?`（原样字符串）/ `createdAt` / `raw: String?`。身份 = `name + domain + path`（`hasSameIdentity(as:)`）；`isExpired(at:)`（`expiresAt <= now`）。
+- `SetCookieParser`：`parse(headerValue:requestURL:now:)` 解析 RFC 6265 `Set-Cookie`（按 `;` 分段、引号内不切；值可带引号——去外层双引号——可含 `=`；`Path`（非 `/` 开头忽略）、`Domain`（去前导点 / 小写；**IP 主机忽略 Domain 属性**；后缀必须落点边界否则整条拒绝）、`Expires`（IMF-fixdate / RFC 850 / asctime 及 2 位年份规则 70–99→19xx、0–69→20xx；按 RFC 6265 §5.1.1 token 算法，2 月 31 日 / 25 点这种校准后不合法的日期不认）、`Max-Age`（**优先于 Expires**；`<=0` → `expiresAt` = 1970-01-01 立即过期；非法值退回 `Expires`）、`Secure` / `HttpOnly`（开关属性，不看值）、`SameSite`（字符串原样保留）；未知属性忽略；空名 / 非法名 / 控制字符 / 无主机 → 返回 nil 不崩）。`defaultPath(for:)`（RFC 6265 §5.1.4：`/a/b/c`→`/a/b`、`/a/`→`/a`、`/a`→`/`；保留末尾斜杠用 `path(percentEncoded: false)`，`URL.path` 会吃掉 `/a/` 的尾斜杠导致 `/api/` 匹配出错）。`parseDate(_:)` 单独导出。不做 public suffix 检查（没有 PSL，`Domain=com` 只要后缀匹配就收）。
+- `CookieJar`（`final class`、`@unchecked Sendable`、内部 `NSLock` 保护，`HTTPClient` 并发共用安全；时钟可注入）：`store(setCookieHeaders:for:)` / `store(_ cookie:)`（同身份覆盖旧的；过期 / `Max-Age<=0` → 删同身份旧的、不存新的；单条 `name=value` UTF-8 字节数超 `maxCookieBytes`（默认 4096）丢弃、不删旧的）；`cookieHeader(for:)`（host-only 精确 / Domain 后缀、path 前缀且点边界（`/api` 匹配 `/api/x` 不匹配 `/apix`）、`Secure` 只给 https、未过期；按 path 字节长度降序 → `createdAt` 升序 → name 升序拼 `a=1; b=2`；无匹配 → nil）；`cookies(for host: String? = nil)`（不含过期）；`removeAll()`、`removeExpired()`、`count`。上限 `maxCount`（默认 1000）超了淘汰 `createdAt` 最早的。
+- **持久化**：`CookieJarFile { schemaVersion: 1, cookies: [Cookie] }`（JSONCoding：ISO8601 日期、键排序）；`save(to:)` 原子写（临时文件 + 替换）、目录 0700 / 文件 0600（`SecureFilePermissions`），**只写带 `expiresAt` 的持久 cookie（会话 cookie 不落盘）**；`load(from:)` 替换内存内容，缺文件 / 坏 JSON / `cookies` 不是数组 → 空表不抛错，未知 `schemaVersion` 也尽量读、单条容错解码（字段类型不对回退默认）、空 name / 空 domain / 过期 / 超限丢弃、按上限淘汰。
+- `SetCookieHeaders`：`collect(from: allHeaderFields)` 从 `allHeaderFields` 里按名字大小写不敏感挑出**全部** `Set-Cookie` 值；`splitCombined(_:)` 把 CFNetwork 合并成一个值的多条 `Set-Cookie` 拆回（只在不带引号、逗号后紧跟「合法 cookie 名 + `=`」时切，`Expires=Wed, 21 Oct 2015 07:28:00 GMT` 里的逗号不切）。
+
+**HTTP 层接线（可选参数，默认行为不变）**
+- `HTTPResponse.setCookieHeaders: [String]`（默认 `[]`，旧构造点不用改；`Equatable` 纳入比较）：全部 `Set-Cookie` 原始值（`headers` 字典只能留一条合并后的）。
+- `HTTPClient.send(_ request:...)` / `send(_ preparation:...)` 新增 `cookieJar: CookieJar? = nil`（放参数表最后）：传了时 → 发送前若请求**没手写** `Cookie` 头就按 `jar.cookieHeader(for: url)` 补上（手写优先不覆盖，新 cookie 照样存）；`URLSession` 自己的 cookie 处理关掉（复制配置 `httpShouldSetCookies = false`、`httpCookieAcceptPolicy = .never`、`httpCookieStorage = nil`，不动调用方传进来的 configuration）；响应收完 `Set-Cookie` 收进 `setCookieHeaders` 并 `jar.store(..., for: httpResponse.url ?? urlRequest.url)`；**重定向**：`willPerformHTTPRedirection` 里先把中间 3xx 响应的 `Set-Cookie` 存进 jar（按该响应的 URL，跟不跟随都存），跟随且没手写 `Cookie` 头时按新 URL 从 jar 重算 `Cookie` 头（手写头的沿用 `HTTPRedirectSecurity` 的同源保留 / 跨源剥离）。不传 jar → 与之前一模一样（`headers` 仍是合并值，`URLSession` ephemeral 自带的 cookie 行为不变）。
+- `SSEClient.stream(_:timeout:redirectPolicy:cookieJar:)` 同样可选接 jar（`Cookie` 头补 / 手写优先、打开时响应与中间 3xx 的 `Set-Cookie` 存 jar、重定向按新 URL 重算 `Cookie` 头、关掉 URLSession 自动 cookie）。
+
+**测试**（基于 main `32969bf`：Core 1121 + App 248 = 1369）：1369 → **1420**（Core 1121 → 1172 = +51 新 `Tests/TRequestCoreTests/CookieTests.swift`；App 248 不变）。
+- 解析 18 项（基础默认值、引号 / 等号 / 引号内分号、全属性、Domain 大小写与无前导点、三种日期格式 + 2 位年份规则、非法日期不认、非法 Expires 忽略 → 会话 cookie、Max-Age 优先 / 0 / 负数 / 非法回退、Domain 不匹配拒绝、IP 主机忽略 Domain、Secure/HttpOnly 开关、SameSite 原样、Path 非 `/` 回退默认、非法头 nil、未知属性忽略、默认 path 规则）；`SetCookieHeaders` 2 项（大小写不敏感收集、合并值拆分跳过 Expires 逗号与引号内逗号）。
+- `CookieJar` 17 项（基本存 / 取、同身份覆盖、同名不同 path、过期不存、Max-Age=0 删旧、过去 Expires 删旧、host-only 不给子域、Domain 后缀给 apex + 子域且不给 notexample.com、Secure 仅 https、path 点边界含 `/api/` 尾斜杠、顺序=长 path 优先 + 同长 createdAt 早在前、无匹配 nil、`cookies(for:)` 按 host、`removeExpired` / `removeAll`、maxCount 淘汰最旧、超长 cookie 丢弃不删旧、并发 200 次 store / read / removeExpired 线程安全）。
+- 持久化 3 项（往返 + 文件 0600 / 目录 0700 + schemaVersion + 会话 cookie 不落盘 + 覆盖写；缺文件 / 坏 JSON / cookies 非数组 → 空表；未知 schemaVersion + 坏字段容错 + 过期跳过 + 空 name 丢弃）。
+- `HTTPClient` 集成 9 项（本地原始 socket 服务器 `ScriptedRawHTTPServer`：多条 Set-Cookie 收进 `setCookieHeaders`（验证 CFNetwork 合并 + 拆分）、首次 Set-Cookie 存进 jar → 第二次请求自动带 `Cookie` 头、默认 path 跨请求生效、手写 `Cookie` 头优先但仍存响应 cookie、无 jar 仍收 `setCookieHeaders`、传 jar 关掉 URLSession 自动 cookie（空 jar 真的不带）、小写手写 `cookie` 头、302 中间响应的 Set-Cookie 存进 jar 并在跟随请求里带上、`redirectPolicy = .none` 时 3xx 的 Set-Cookie 也存）。
+- `SSEClient` 集成 2 项（`SSETestServer`：`.opened` 响应 Set-Cookie 存 jar → 第二次 SSE 请求带 `Cookie` 头；手写 `Cookie` 头优先）。
+- **未测（只编译推断 / 未覆盖）**：跨主机（不同 host）重定向时 jar 按新 URL 重算（只测了同源重定向与 `.none`，本机没有第二个可控 host）；IPv6 主机（`[::1]`）的 URL host 归一；`Domain=com` 这类 public suffix 不做检查（已知限制）；`CookieJar.save` 失败路径（只读目录）没写负例。
+
+**验证**：分支 `bash scripts/test.sh` **1420/1420** 绿（Core 1172 + App 248）；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-cookie-dd build` BUILD SUCCEEDED（0 warning）。未启动任何 GUI、未动 `Sources/TRequestApp/**`。
+
+**App 待接线点（后续）**：`AppModel` 持有 `CookieJar`（项目级 → 存 `<项目>/.trequest/cookies.json`，`save` / `load` 时机随项目切换；或全局 jar）；`startSend` / `startSSE` 传 `cookieJar:`；设置里开关「自动管理 Cookie」+「清空 Cookie」按钮；响应区「Cookie」查看（`HTTPResponse.setCookieHeaders` 已有数据）；历史 / 重放按同样的 jar 语义。
 
 ### 新增（0.2 接线：变量 / secret / 集合·分组继承的 App 编辑与发送接线 + 请求级覆盖 UI，`feat/vars-ui`）
 
