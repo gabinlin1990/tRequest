@@ -12,5 +12,7 @@
 swift build                 # 编译
 swift test                  # 跑单测
 bash scripts/test.sh        # 类型检查 + 编译 + 单测（提交前必跑）
-bash scripts/build-app.sh   # 组装 build/tRequest.app（本地签名）
+bash scripts/build-app.sh   # 组装 build/tRequest.app（本地 ad-hoc 签名）
 ```
+
+`swift test` 需要 XCTest（只在完整 Xcode 里）；`scripts/test.sh` 会自动把 `DEVELOPER_DIR` 指到 Xcode，不用改全局 `xcode-select`。
