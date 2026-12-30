@@ -3,7 +3,7 @@
 > 产品名称（暂定）：tRequest
 > 平台：仅 macOS，Swift 原生开发，不使用 Electron / Tauri 等跨端壳
 > 核心定位：面向后端、集成测试工程师，轻量、本地优先、可 Git 版本管理；不做云强制同步、不做重型协作、不做压测。
-> 分发路线：Developer ID 公证独立发布，Sparkle 自动更新，不上 App Store。
+> 分发路线：独立发布（Apple Development 签名 + Hardened Runtime，不公证；以后有 Developer ID 证书再升级），App 内自研 appcast 更新（Ed25519 验签），不引入 Sparkle，不上 App Store。
 > 协议范围：HTTP/REST 为主，GraphQL、SSE、WebSocket、gRPC 均在规划范围内（排期见 `docs/ARCHITECTURE.md` 里程碑）。
 > 开源与许可证：Apache License 2.0（根目录 `LICENSE`），核心功能开源。
 > 界面语言：现阶段仅简体中文。
@@ -123,9 +123,9 @@
 ## 五、技术栈约束
 
 - 语言：Swift，原生 macOS App；
-- 应用配置：包名 / 可执行文件名 `tRequest`，bundle id `io.github.gabinlin1990.trequest`（不计划更改）；开启 **App Sandbox**，授权范围：网络客户端（`network.client`）、用户选择文件读写（`files.user-selected`）、Keychain；
+- 应用配置：包名 / 可执行文件名 `tRequest`，bundle id `io.github.gabinlin1990.trequest`（不计划更改）；开启 **App Sandbox**，授权范围：网络客户端（`network.client`）、用户选择文件读写（`files.user-selected`）、已授权文件夹书签（`files.bookmarks.app-scope`）、Keychain；
 - 网络：Foundation URLSession；
 - 脚本：JS 沙箱；
 - Git：调用系统 Git（或稳定 Git 库）；
 - 存储：结构化 JSON 作为项目配置文件；
-- 分发：Developer ID 公证 + Sparkle 更新。
+- 分发：Apple Development 签名 + Hardened Runtime（不公证），自研 appcast 更新器（Ed25519 验签 + zip SHA-256，不引入 Sparkle）；主机在 GitHub Releases，Gitee 镜像可选。发版管线见 `docs/RELEASE.md`。

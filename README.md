@@ -5,6 +5,7 @@
 - 需求：`docs/PRD.md`
 - 架构与项目目录模型：`docs/ARCHITECTURE.md`
 - 开发须知（给 AI / 协作者）：`AGENTS.md`
+- 发布与更新（签名 / 打包 / appcast）：`docs/RELEASE.md`
 
 ## 在 Xcode 里运行（推荐）
 
@@ -27,7 +28,8 @@ sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 swift build                 # 编译
 swift test                  # 跑单测
 bash scripts/test.sh        # 编译 + 全部单测（提交前必跑）
-bash scripts/build-app.sh   # 组装 build/tRequest.app（本地 ad-hoc 签名）
+bash scripts/build-app.sh   # 组装 build/tRequest.app（本地 ad-hoc 签名、不开沙盒，开发用）
+bash scripts/release.sh --dry-run   # 一键发版预览（改版本号 / 归档说明 / 打包 / 推送，见 docs/RELEASE.md）
 ```
 
 ### 无界面自检（`--self-test`）
