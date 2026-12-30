@@ -241,6 +241,12 @@ final class AppModel: ObservableObject {
     private var credentialVaultDirectory: URL = CredentialVault.defaultDirectoryURL
     /// 主密钥来源（默认系统钥匙串；真实 Keychain 只编译验证，单测一律注入 `InMemoryMasterKeyProvider`）。
     private var credentialMasterKeyProvider: MasterKeyProviding = KeychainMasterKeyProvider()
+    /// OAuth2 / 自定义 HTTP 凭证端点的 HTTP 传输（默认 URLSession；单测注入假响应，不发真实网络）。
+    var credentialHTTPTransport: CredentialHTTPTransport = CredentialHTTP.urlSessionTransport(timeout: 15)
+    /// OAuth2 系统登录回调（默认 `OAuth2Authorizer` 起 `ASWebAuthenticationSession`；单测注入假回调，不启 GUI）。
+    var oauth2AuthorizeHandler: ((URL, String) async throws -> URL)?
+    /// 凭证过期判断 / 刷新用的时钟（单测可固定）。
+    var credentialClock: @Sendable () -> Date = { Date() }
 
     /// 历史最多保留条数（给界面文案用）。
     var historyLimit: Int { historyStore?.limit ?? RequestHistoryStore.defaultLimit }
@@ -546,7 +552,8 @@ final class AppModel: ObservableObject {
 
         let startedAt = Date()
         // 一次发送的凭证解密缓存（Q11 / N3）：同 id 只解一次，发送结束随这次调用释放。
-        let credentials = CredentialCache(credentialVault)
+        let tokenService = makeCredentialTokenService()
+        let credentials = CredentialCache(credentialVault, tokenService: tokenService)
         let scriptCredentialProvider: (@Sendable (String) -> String?) = { id in
             credentials.credential(id: id)?.secretValue
         }
@@ -556,6 +563,9 @@ final class AppModel: ObservableObject {
         let uploadStorage = urlSessionConfiguration
 
         sendTask = Task { [weak self] in
+            // OAuth2 / 自定义 HTTP 凭证：先把用到的令牌刷新好（single-flight），同步的准备阶段再用新 token。
+            let credentialIDs = CredentialReferenceScanner.credentialIDs(in: request)
+            await credentials.refreshTokens(for: credentialIDs)
             // 阶段 1：前置脚本 + 变量解析准备（后台线程；取消后结果直接丢弃）。
             let prepareResult: Result<ExecutionPreparation, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
@@ -714,7 +724,8 @@ final class AppModel: ObservableObject {
         let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
 
         let startedAt = Date()
-        let credentials = CredentialCache(credentialVault)
+        let tokenService = makeCredentialTokenService()
+        let credentials = CredentialCache(credentialVault, tokenService: tokenService)
         let scriptCredentialProvider: (@Sendable (String) -> String?) = { id in
             credentials.credential(id: id)?.secretValue
         }
@@ -729,6 +740,9 @@ final class AppModel: ObservableObject {
         sseStream = SSEStreamState(phase: .connecting, startedAt: startedAt)
 
         sseTask = Task { [weak self] in
+            // OAuth2 / 自定义 HTTP 凭证：先把用到的令牌刷新好（single-flight），同步的准备阶段再用新 token。
+            let credentialIDs = CredentialReferenceScanner.credentialIDs(in: requestForSend)
+            await credentials.refreshTokens(for: credentialIDs)
             // 阶段 1：前置脚本 + 变量解析准备（后台线程；取消 / 切走的结果按代次丢弃）。
             let prepareResult: Result<ExecutionPreparation, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
@@ -2195,6 +2209,232 @@ final class AppModel: ObservableObject {
     /// 凭证管理窗口编辑用：按 id 解密取完整凭证（含明文 secret；读不出来返回 nil）。
     func credentialForEditing(id: String) -> StoredCredential? {
         credentialVault.credential(id: id)
+    }
+
+    // MARK: - OAuth2 / 自定义 HTTP 凭证（令牌刷新、系统登录、测试获取）
+
+    /// 当前凭证（OAuth2 / 自定义 HTTP）的令牌状态摘要（**不含 token 明文**；界面显示用）。
+    struct CredentialTokenStatus: Equatable {
+        var hasToken: Bool
+        var expiresAt: Date?
+        var hasRefreshToken: Bool
+        var updatedAt: Date?
+        var isExpired: Bool
+    }
+
+    func credentialTokenStatus(id: String) -> CredentialTokenStatus? {
+        guard let credential = credentialVault.credential(id: id) else { return nil }
+        let now = credentialClock()
+        switch credential.secret {
+        case .oauth2(let state):
+            guard let token = state.token, !token.accessToken.isEmpty else {
+                return CredentialTokenStatus(hasToken: false, expiresAt: nil, hasRefreshToken: false, updatedAt: nil, isExpired: false)
+            }
+            return CredentialTokenStatus(
+                hasToken: true,
+                expiresAt: token.expiresAt,
+                hasRefreshToken: (token.refreshToken?.isEmpty == false),
+                updatedAt: token.updatedAt,
+                isExpired: token.isExpired(now: now)
+            )
+        case .customHTTP(let state):
+            guard let cached = state.cachedToken, !cached.accessToken.isEmpty else {
+                return CredentialTokenStatus(hasToken: false, expiresAt: nil, hasRefreshToken: false, updatedAt: nil, isExpired: false)
+            }
+            return CredentialTokenStatus(
+                hasToken: true,
+                expiresAt: cached.expiresAt,
+                hasRefreshToken: false,
+                updatedAt: cached.fetchedAt,
+                isExpired: cached.isExpired(now: now)
+            )
+        default:
+            return nil
+        }
+    }
+
+    private func makeCredentialTokenService() -> CredentialTokenService {
+        CredentialTokenService(
+            store: credentialVault,
+            transport: credentialHTTPTransport,
+            clock: credentialClock
+        )
+    }
+
+    /// 保存令牌后的刷新（更新摘要 + 变量提示；不动 `message` 以外的状态）。
+    private func persistTokenUpdate(_ updated: StoredCredential) -> Bool {
+        do {
+            try credentialVault.save(updated)
+        } catch {
+            message = "保存令牌失败：\(describe(error))"
+            return false
+        }
+        refreshCredentialState()
+        return true
+    }
+
+    /// 发起 OAuth2 授权码 + PKCE 登录：生成 PKCE / state → 系统登录（默认 `OAuth2Authorizer`，单测注入
+    /// `oauth2AuthorizeHandler`）→ 校验 state 取 code → token 端点换令牌 → 写回 vault。
+    /// 回调方式：默认自定义 scheme（`trequest://oauth/callback`）；不启系统登录的自动化测试注入假回调。
+    @discardableResult
+    func authorizeOAuth2Credential(id: String) async -> Bool {
+        guard let credential = credentialVault.credential(id: id) else {
+            message = "OAuth2 授权失败：找不到凭证"
+            return false
+        }
+        guard case .oauth2(var state) = credential.secret else {
+            message = "OAuth2 授权失败：这不是 OAuth2 凭证"
+            return false
+        }
+        let configuration = state.configuration
+        if let issue = configuration.validationError {
+            message = "OAuth2 授权失败：\(issue)"
+            return false
+        }
+        let redirect = configuration.redirectURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let callbackScheme = OAuth2Redirect.callbackScheme(for: redirect) else {
+            message = "OAuth2 授权失败：界面授权目前使用自定义 scheme 回调（例如 trequest://oauth/callback）；loopback HTTP 回调请用 OAuth2LoopbackServer"
+            return false
+        }
+        let pkce = OAuth2PKCE.generate()
+        let stateToken = OAuth2PKCE.generateState()
+        let authorizationURL: URL
+        do {
+            authorizationURL = try OAuth2Client.authorizationURL(
+                configuration: configuration,
+                codeChallenge: pkce.codeChallenge,
+                state: stateToken
+            )
+        } catch {
+            message = "OAuth2 授权失败：\(describe(error))"
+            return false
+        }
+        let callbackURL: URL
+        do {
+            if let handler = oauth2AuthorizeHandler {
+                callbackURL = try await handler(authorizationURL, callbackScheme)
+            } else {
+                let authorizer = OAuth2Authorizer()
+                callbackURL = try await authorizer.authorize(authorizationURL: authorizationURL, callbackURLScheme: callbackScheme)
+            }
+        } catch {
+            message = "OAuth2 授权失败：\(describe(error))"
+            return false
+        }
+        let code: String
+        do {
+            code = try OAuth2Callback.parse(callbackURL: callbackURL, expectedState: stateToken)
+        } catch {
+            message = "OAuth2 授权失败：\(describe(error))"
+            return false
+        }
+        let client = OAuth2Client(transport: credentialHTTPTransport, clock: credentialClock)
+        do {
+            let token = try await client.exchangeCode(
+                configuration: configuration,
+                code: code,
+                codeVerifier: pkce.codeVerifier,
+                redirectURI: redirect
+            )
+            state.token = token
+            var updated = credential
+            updated.secret = .oauth2(state)
+            updated.updatedAt = credentialClock()
+            guard persistTokenUpdate(updated) else { return false }
+            let suffix = token.expiresAt.map { "，有效期至 \(CredentialFormatting.timestamp($0))" } ?? ""
+            message = "OAuth2 授权成功，令牌已保存\(suffix)"
+            return true
+        } catch {
+            message = "OAuth2 换取令牌失败：\(describe(error))"
+            return false
+        }
+    }
+
+    /// 强制刷新 OAuth2 / 自定义 HTTP 凭证的令牌（OAuth2 需要 refresh_token；自定义 HTTP 重新请求本地端点）。
+    @discardableResult
+    func refreshOAuth2Credential(id: String) async -> Bool {
+        guard let credential = credentialVault.credential(id: id) else {
+            message = "刷新令牌失败：找不到凭证"
+            return false
+        }
+        guard credential.kind == .oauth2 || credential.kind == .customHTTP else {
+            message = "只有 OAuth2 / 自定义 HTTP 凭证可以刷新令牌"
+            return false
+        }
+        let service = makeCredentialTokenService()
+        if let updated = await service.refresh(credential: credential) {
+            refreshCredentialState()
+            let name = credential.name.isEmpty ? id : credential.name
+            let status = credentialTokenStatus(id: id)
+            var suffix = ""
+            if let expiresAt = status?.expiresAt ?? nil {
+                suffix = "，有效期至 \(CredentialFormatting.timestamp(expiresAt))"
+            }
+            message = "已刷新凭证「\(name)」的令牌\(suffix)"
+            _ = updated
+            return true
+        }
+        let reason = await service.lastError(for: id) ?? "刷新失败"
+        message = "刷新令牌失败：\(reason)"
+        return false
+    }
+
+    /// 清除 OAuth2 / 自定义 HTTP 凭证缓存的令牌（保留配置）。
+    @discardableResult
+    func clearCredentialToken(id: String) -> Bool {
+        guard let credential = credentialVault.credential(id: id) else {
+            message = "清除令牌失败：找不到凭证"
+            return false
+        }
+        var updated = credential
+        switch credential.secret {
+        case .oauth2(var state):
+            state.token = nil
+            updated.secret = .oauth2(state)
+        case .customHTTP(var state):
+            state.cachedToken = nil
+            updated.secret = .customHTTP(state)
+        default:
+            message = "这种凭证没有可清除的令牌"
+            return false
+        }
+        updated.updatedAt = credentialClock()
+        guard persistTokenUpdate(updated) else { return false }
+        let name = credential.name.isEmpty ? id : credential.name
+        message = "已清除凭证「\(name)」的令牌"
+        return true
+    }
+
+    /// 自定义 HTTP 凭证「测试获取」：请求本地端点拉一次 token，成功就把 token 缓存写回 vault；
+    /// 提示只显示过期时间，绝不显示 token 明文。
+    @discardableResult
+    func testFetchCustomHTTPCredential(id: String) async -> Bool {
+        guard let credential = credentialVault.credential(id: id) else {
+            message = "测试获取失败：找不到凭证"
+            return false
+        }
+        guard case .customHTTP(var state) = credential.secret else {
+            message = "测试获取失败：这不是自定义 HTTP 凭证"
+            return false
+        }
+        let fetcher = CustomHTTPCredentialFetcher(transport: credentialHTTPTransport, clock: credentialClock)
+        do {
+            let token = try await fetcher.fetchToken(configuration: state.configuration, now: credentialClock())
+            state.cachedToken = token
+            var updated = credential
+            updated.secret = .customHTTP(state)
+            updated.updatedAt = credentialClock()
+            guard persistTokenUpdate(updated) else { return false }
+            if let expiresAt = token.expiresAt {
+                message = "成功（token 已存，过期时间 \(CredentialFormatting.timestamp(expiresAt))）"
+            } else {
+                message = "成功（token 已存，无过期时间）"
+            }
+            return true
+        } catch {
+            message = "测试获取失败：\(describe(error))"
+            return false
+        }
     }
 
     /// 按当前环境 + 凭证仓库准备当前草稿（发送前走同一条路；单测可直接调，不发网络）。

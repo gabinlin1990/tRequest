@@ -311,9 +311,9 @@ final class CredentialVaultTests: XCTestCase {
         try vault.save(bearer(id: "cred-bearer"))
         var file = try readFile(vault)
         file.credentials.append(VaultCredentialEntry(
-            id: "cred-oauth",
-            name: "OAuth2 占位",
-            kind: "oauth2",
+            id: "cred-future",
+            name: "未来类型占位",
+            kind: "futureKind",
             nonce: Data(repeating: 2, count: 12).base64EncodedString(),
             ciphertext: Data("opaque".utf8).base64EncodedString(),
             tag: Data(repeating: 3, count: 16).base64EncodedString()
@@ -323,18 +323,18 @@ final class CredentialVaultTests: XCTestCase {
         let snapshot = vault.snapshot()
         XCTAssertEqual(snapshot.credentials.map(\.id), ["cred-bearer"], "不认识的类型不列出来")
         XCTAssertTrue(snapshot.warnings.joined().contains("暂不支持"))
-        XCTAssertThrowsError(try vault.loadCredential(id: "cred-oauth")) { error in
+        XCTAssertThrowsError(try vault.loadCredential(id: "cred-future")) { error in
             guard case CredentialVaultError.unsupportedKind(let kind) = error else {
                 return XCTFail("应是 unsupportedKind，实际 \(error)")
             }
-            XCTAssertEqual(kind, "oauth2")
+            XCTAssertEqual(kind, "futureKind")
         }
 
         // 保存别的凭证后，未知类型的条目原样保留（不丢数据）。
         try vault.save(basic())
         let after = try readFile(vault)
-        XCTAssertEqual(after.credentials.map(\.id).sorted(), ["cred-basic", "cred-bearer", "cred-oauth"])
-        XCTAssertEqual(after.credentials.first { $0.id == "cred-oauth" }?.ciphertext, Data("opaque".utf8).base64EncodedString())
+        XCTAssertEqual(after.credentials.map(\.id).sorted(), ["cred-basic", "cred-bearer", "cred-future"])
+        XCTAssertEqual(after.credentials.first { $0.id == "cred-future" }?.ciphertext, Data("opaque".utf8).base64EncodedString())
     }
 
     func testArrayWithNonObjectEntriesTolerated() throws {
@@ -355,15 +355,15 @@ final class CredentialVaultTests: XCTestCase {
 
     // MARK: - 写校验
 
-    func testSaveRejectsUnsupportedKind() throws {
+    func testSaveRejectsKindMismatchForNewKinds() throws {
         let (vault, _, _) = makeVault()
         let oauth = StoredCredential(id: "cred-oauth", name: "OAuth", kind: .oauth2, secret: .bearer(token: "x"))
         XCTAssertThrowsError(try vault.save(oauth)) { error in
-            XCTAssertEqual(error as? CredentialVaultError, .unsupportedKind("oauth2"))
+            XCTAssertEqual(error as? CredentialVaultError, .secretKindMismatch(kind: "oauth2", secret: "bearer"))
         }
         let custom = StoredCredential(id: "cred-custom", name: "Custom", kind: .customHTTP, secret: .bearer(token: "x"))
         XCTAssertThrowsError(try vault.save(custom)) { error in
-            XCTAssertEqual(error as? CredentialVaultError, .unsupportedKind("customHTTP"))
+            XCTAssertEqual(error as? CredentialVaultError, .secretKindMismatch(kind: "customHTTP", secret: "bearer"))
         }
         XCTAssertEqual(vault.snapshot().credentials, [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.fileURL.path), "被拒绝的保存不写盘")

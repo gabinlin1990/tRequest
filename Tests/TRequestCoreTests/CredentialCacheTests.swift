@@ -172,11 +172,13 @@ final class CredentialCacheTests: XCTestCase {
         XCTAssertEqual(diagnosed.hint, "未解析凭证：absent")
     }
 
-    func testDiagnoseWithPresenceFlagsUnsupportedCredentialKind() {
-        let presence = CredentialPresenceTable(kinds: ["oauth": .oauth2])
+    func testDiagnoseWithPresenceAcceptsOAuth2AndCustomHTTPKinds() {
+        let presence = CredentialPresenceTable(kinds: ["oauth": .oauth2, "custom": .customHTTP])
         let request = APIRequest(name: "OAuth", method: .get, url: "https://api.test/me", auth: .credentialRef("oauth"))
         let diagnosed = RequestPreparer.diagnose(request, environment: nil, presence: presence)
-        XCTAssertEqual(diagnosed.credentials, ["oauth"], "OAuth2 暂不支持自动注入 → 仍提示未解析")
+        XCTAssertTrue(diagnosed.isEmpty, "OAuth2 / 自定义 HTTP 现在可注入，只看存在性不报未解析")
+        let customRequest = APIRequest(name: "Custom", method: .get, url: "https://api.test/me", auth: .credentialRef("custom"))
+        XCTAssertTrue(RequestPreparer.diagnose(customRequest, environment: nil, presence: presence).isEmpty)
 
         // 占位符只看存在性（类型不影响 {{cred:id}} 有没有值）
         let viaHeader = APIRequest(
