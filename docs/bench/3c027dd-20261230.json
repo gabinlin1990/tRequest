@@ -1,0 +1,371 @@
+{
+  "schemaVersion": 1,
+  "commit": "3c027dd728b2c1aef453290f6fe1bdf82a6ff2d3",
+  "shortCommit": "3c027dd",
+  "branch": "add-bench-script-and-baseline",
+  "dirty": false,
+  "date": "2026-12-30",
+  "generatedAt": "2026-12-30T21:18:08+08:00",
+  "mode": "full",
+  "screenLockedAtStart": true,
+  "screenLockedAtGui": true,
+  "runsPerScenario": 3,
+  "axTrusted": true,
+  "buildSeconds": 15,
+  "app": {
+    "path": "build/tRequest.app/Contents/MacOS/tRequest",
+    "binarySha256": "bd98c0eaf5e02bfa394693ebc5f09dc3924f8d1657bae866bebbd7c401529a26",
+    "binaryBytes": 7382352
+  },
+  "demoProject": "/Users/linjiabin/Projects/mac/tRequest-demo",
+  "host": {
+    "arch": "arm64",
+    "axTrusted": true,
+    "chip": "Apple M1 Max",
+    "memoryBytes": 34359738368,
+    "model": "Mac13,1",
+    "osVersion": "27.3.1",
+    "screenLocked": true,
+    "screens": 2,
+    "screenSizes": [
+      "1920x1080",
+      "2048x1152"
+    ]
+  },
+  "scenarios": {
+    "cold_idle": {
+      "status": "skipped",
+      "note": "待解锁：屏幕锁定（CGSSessionScreenIsLocked）——解锁后重跑本脚本（不带 --headless）",
+      "runs": 0,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": []
+    },
+    "open_demo_project": {
+      "status": "skipped",
+      "note": "待解锁：屏幕锁定（CGSSessionScreenIsLocked）——解锁后重跑本脚本（不带 --headless）",
+      "runs": 0,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": []
+    },
+    "send_local_request": {
+      "status": "skipped",
+      "note": "待解锁：屏幕锁定（CGSSessionScreenIsLocked）——解锁后重跑本脚本（不带 --headless）",
+      "runs": 0,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": []
+    },
+    "json_200kb_pretty": {
+      "status": "skipped",
+      "note": "待解锁：屏幕锁定（CGSSessionScreenIsLocked）——解锁后重跑本脚本（不带 --headless）",
+      "runs": 0,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": []
+    },
+    "history_window": {
+      "status": "skipped",
+      "note": "待解锁：屏幕锁定（CGSSessionScreenIsLocked）——解锁后重跑本脚本（不带 --headless）",
+      "runs": 0,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": []
+    },
+    "idle_cpu_10s": {
+      "status": "skipped",
+      "note": "待解锁：屏幕锁定（CGSSessionScreenIsLocked）——解锁后重跑本脚本（不带 --headless）",
+      "runs": 0,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": []
+    },
+    "image_preview_1200x800": {
+      "status": "skipped",
+      "note": "待解锁：屏幕锁定（CGSSessionScreenIsLocked）——解锁后重跑本脚本（不带 --headless）",
+      "runs": 0,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": []
+    },
+    "test_suite": {
+      "status": "ok",
+      "note": "scripts/test.sh：swift build（debug）+ swift test 墙钟；tests=各 .xctest 汇总（Core+App）",
+      "runs": 1,
+      "duration_s": 29.7,
+      "exit_code": 0,
+      "failures": 0,
+      "suites": 2,
+      "tests": 772,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": [
+        {
+          "duration_s": 29.7,
+          "exit_code": 0,
+          "tests": 772,
+          "failures": 0,
+          "suites": 2
+        }
+      ]
+    },
+    "self_test": {
+      "status": "ok",
+      "note": "无窗口 --self-test（全新工作目录）：rt=进程墙钟；peak_footprint=5ms 轮询 proc_pid_rusage 峰值；passed/total 来自末行 self-test: N/N passed",
+      "runs": 3,
+      "cpu_s": 0,
+      "exit_code": 0,
+      "footprint_mb": 4.03,
+      "passed": 12,
+      "peak_footprint_mb": 4.03,
+      "peak_rss_mb": 13.19,
+      "rss_mb": 13.19,
+      "rt_ms": 27,
+      "total": 12,
+      "cpu_peak_pct": null,
+      "samples": [
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 431,
+          "peak_footprint_mb": 4.44,
+          "peak_rss_mb": 13.97,
+          "footprint_mb": 4.44,
+          "rss_mb": 13.97,
+          "cpu_s": 0.001,
+          "status": "ok"
+        },
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 27,
+          "peak_footprint_mb": 4.03,
+          "peak_rss_mb": 13.19,
+          "footprint_mb": 4.03,
+          "rss_mb": 13.19,
+          "cpu_s": 0,
+          "status": "ok"
+        },
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 27,
+          "peak_footprint_mb": 3.95,
+          "peak_rss_mb": 13.11,
+          "footprint_mb": 3.95,
+          "rss_mb": 13.11,
+          "cpu_s": 0,
+          "status": "ok"
+        }
+      ]
+    },
+    "core_json_200kb": {
+      "status": "ok",
+      "note": "bench_micro.swift 链接 .build/release/libTRequestCore.a；每个 run 内 15 次取中位，线性扫描确定性输入；json_bytes≈200 KB",
+      "runs": 3,
+      "iterations": 15,
+      "json_bytes": 200070,
+      "max_rss_mb": 17.59,
+      "minifyJSON_ms": 29.429,
+      "prettyJSON_ms": 30.246,
+      "prettyJSON_ms_min": 30.154,
+      "pretty_bytes": 295090,
+      "token_count": 35509,
+      "tokenizeRanges_ms": 9.681,
+      "tokenize_ms": 19.727,
+      "tokenize_ms_min": 19.701,
+      "validateJSON_ms": 24.065,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": [
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 30.213,
+          "prettyJSON_ms_min": 30.165,
+          "tokenize_ms": 19.727,
+          "tokenize_ms_min": 19.694,
+          "tokenizeRanges_ms": 9.688,
+          "validateJSON_ms": 24.084,
+          "minifyJSON_ms": 29.516,
+          "max_rss_mb": 17.81,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 17.81,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 30.763,
+              "mean": 29.625,
+              "median": 29.516,
+              "min": 29.446
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 30.431,
+              "mean": 30.229,
+              "median": 30.213,
+              "min": 30.165
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 20.223,
+              "mean": 19.811,
+              "median": 19.727,
+              "min": 19.694
+            },
+            "tokenizeRanges_ms": {
+              "max": 9.797,
+              "mean": 9.697,
+              "median": 9.688,
+              "min": 9.68
+            },
+            "validateJSON_ms": {
+              "max": 24.235,
+              "mean": 24.095,
+              "median": 24.084,
+              "min": 24.058
+            }
+          }
+        },
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 30.246,
+          "prettyJSON_ms_min": 30.154,
+          "tokenize_ms": 19.73,
+          "tokenize_ms_min": 19.702,
+          "tokenizeRanges_ms": 9.681,
+          "validateJSON_ms": 24.065,
+          "minifyJSON_ms": 29.429,
+          "max_rss_mb": 17.59,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 17.59,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 29.546,
+              "mean": 29.439,
+              "median": 29.429,
+              "min": 29.401
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 31.172,
+              "mean": 30.349,
+              "median": 30.246,
+              "min": 30.154
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 20.364,
+              "mean": 19.803,
+              "median": 19.73,
+              "min": 19.702
+            },
+            "tokenizeRanges_ms": {
+              "max": 9.907,
+              "mean": 9.712,
+              "median": 9.681,
+              "min": 9.672
+            },
+            "validateJSON_ms": {
+              "max": 24.4,
+              "mean": 24.093,
+              "median": 24.065,
+              "min": 24.025
+            }
+          }
+        },
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 30.254,
+          "prettyJSON_ms_min": 30.154,
+          "tokenize_ms": 19.709,
+          "tokenize_ms_min": 19.701,
+          "tokenizeRanges_ms": 9.676,
+          "validateJSON_ms": 24.034,
+          "minifyJSON_ms": 29.412,
+          "max_rss_mb": 16.22,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 16.22,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 29.496,
+              "mean": 29.425,
+              "median": 29.412,
+              "min": 29.403
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 30.321,
+              "mean": 30.242,
+              "median": 30.254,
+              "min": 30.154
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 19.734,
+              "mean": 19.714,
+              "median": 19.709,
+              "min": 19.701
+            },
+            "tokenizeRanges_ms": {
+              "max": 10.137,
+              "mean": 9.733,
+              "median": 9.676,
+              "min": 9.669
+            },
+            "validateJSON_ms": {
+              "max": 24.169,
+              "mean": 24.058,
+              "median": 24.034,
+              "min": 24.01
+            }
+          }
+        }
+      ]
+    }
+  }
+}
