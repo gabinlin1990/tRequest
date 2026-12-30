@@ -22,6 +22,7 @@ swift build
 swift test
 bash scripts/test.sh            # 必跑：类型检查 + 编译 + 单测
 bash scripts/build-app.sh       # 组装 build/tRequest.app
+.build/debug/TRequestApp --self-test [目录]   # 无界面自检（不弹窗、只连 127.0.0.1，退出码 0/1）
 ```
 
 Xcode 里开发：双击 `Package.swift` 打开 → scheme 选 `TRequestApp` ⌘R 直接跑出 app 窗口（Info.plist 已通过 `Package.swift` 的 linkerSettings 嵌进可执行文件，见 `docs/ARCHITECTURE.md` §0）；单测选 scheme `tRequest-Package` ⌘U。
