@@ -147,12 +147,18 @@ public struct RequestPreparation: Equatable, Sendable {
 
 /// 把 `APIRequest` + 环境变量解析成最终请求的纯函数。
 ///
-/// 变量作用域（优先级从高到低，就近覆盖）：
-/// 1. `overrides`（请求级 / 脚本级覆盖，预留扩展点；目前请求模型里还没有独立变量表）；
-/// 2. 环境变量（`APIEnvironment.variableContext`：只取启用且 key 非空的条目）。
+/// 变量作用域（优先级从高到低，见 `VariableScope`）：
+/// 1. 请求级 `request.variables`（`APIRequest.variables`，始终生效）；
+/// 2. `overrides`（运行时 context / 调用方覆盖变量）；
+/// 3. 集合级 `collection.variables`（`inheritance` 传入）；
+/// 4. 分组级 `group.variables`（由内向外，`inheritance` 传入）；
+/// 5. 环境变量（`APIEnvironment.variableContext`：只取启用且 key 非空的条目）。
 ///
-/// 集合 / 项目 / 全局级变量以后要加时，只需在 `prepare` 里把对应的字典合并进 `context`
-///（优先级低于 `overrides`、高于环境变量），`VariableResolver` 与调用方都不用变。
+/// `inheritance`（`collection.inheritance(forRequestID:)`）给了时：
+/// - 变量按上面五层合并（`VariableScope.mergedContext`）；
+/// - 请求头 = 合并继承头（集合 → 外→内分组 → 请求自身，同名后者覆盖前者，disabled 跳过）；
+/// - 认证 = 请求自己的 `auth` 不是 `.none` 用它，否则由近及远找分组 / 集合。
+/// 不传 `inheritance` 时只有「请求级变量 > overrides > 环境变量」，行为与旧版一致。
 ///
 /// `{{cred:<id>}}` 属于凭证命名空间：不走普通变量，交给 `credentialProvider`
 ///（没显式传时用 `credentials` 自动造一个，见 `CredentialPlaceholder`）；
@@ -162,9 +168,12 @@ public struct RequestPreparation: Equatable, Sendable {
 /// 显式手写的同名请求头 / query 参数优先；凭证缺失记进 `unresolved.credentials`，不拦发送。
 public enum RequestPreparer {
 
-    /// 用环境 + 覆盖变量准备请求。
+    /// 用环境 + 覆盖变量（context）+ 可选的集合 / 分组继承信息准备请求。
     ///
     /// - Parameters:
+    ///   - overrides: 运行时 context / 调用方覆盖变量（高于集合 / 分组 / 环境变量，低于请求级 `request.variables`）。
+    ///   - inheritance: 请求在集合树里的继承信息（`collection.inheritance(forRequestID:)`）；
+    ///     nil = 不继承（旧行为）。
     ///   - credentialProvider: `{{cred:<id>}}` 占位符解析器（显式给了就用它，优先于 `credentials`）。
     ///   - credentials: 凭证来源（`CredentialVault` / `CredentialTable`）；同时用于占位符和认证注入。
     ///     一次 `prepare` 内部会用 `CredentialCache` 包一层：同一个 id 只向来源取一次（N3）。
@@ -174,6 +183,7 @@ public enum RequestPreparer {
         _ request: APIRequest,
         environment: APIEnvironment?,
         overrides: [String: String] = [:],
+        inheritance: RequestInheritance? = nil,
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
         credentials: CredentialProviding? = nil,
         bodyStorageDirectory: URL? = nil,
@@ -181,10 +191,17 @@ public enum RequestPreparer {
     ) throws -> RequestPreparation {
         let effectiveCredentials = CredentialCache.wrapping(credentials)
         let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: effectiveCredentials)
+        let context = VariableScope.mergedContext(
+            environment: environment,
+            overrides: overrides,
+            inheritance: inheritance,
+            request: request
+        )
+        // 继承的请求头 / 认证合并进发送用的有效请求（不改原值）。
+        let effectiveRequest = inheritance?.applying(to: request) ?? request
         return try prepare(
-            request,
-            resolver: VariableResolver(context: mergedContext(environment: environment, overrides: overrides),
-                                       extraProvider: placeholderProvider),
+            effectiveRequest,
+            resolver: VariableResolver(context: context, extraProvider: placeholderProvider),
             credentials: effectiveCredentials,
             bodyStorageDirectory: bodyStorageDirectory,
             projectDirectory: projectDirectory
@@ -192,9 +209,13 @@ public enum RequestPreparer {
     }
 
     /// 用现成的变量字典准备请求（`HTTPClient.send(_:variables:...)` 走这条）。
+    ///
+    /// `variables` 当作 **context 层**（高于集合 / 分组变量，低于请求级 `request.variables`）；
+    /// 给了 `inheritance` 时它的变量按 分组 → 集合 → `variables` → 请求级 合并，请求头 / 认证同上面的继承规则。
     public static func prepare(
         _ request: APIRequest,
         variables: [String: String],
+        inheritance: RequestInheritance? = nil,
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
         credentials: CredentialProviding? = nil,
         bodyStorageDirectory: URL? = nil,
@@ -202,9 +223,16 @@ public enum RequestPreparer {
     ) throws -> RequestPreparation {
         let effectiveCredentials = CredentialCache.wrapping(credentials)
         let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: effectiveCredentials)
+        let context = VariableScope.mergedContext(
+            environment: [:],
+            inheritance: inheritance,
+            context: variables,
+            requestVariables: request.variables ?? []
+        )
+        let effectiveRequest = inheritance?.applying(to: request) ?? request
         return try prepare(
-            request,
-            resolver: VariableResolver(context: variables, extraProvider: placeholderProvider),
+            effectiveRequest,
+            resolver: VariableResolver(context: context, extraProvider: placeholderProvider),
             credentials: effectiveCredentials,
             bodyStorageDirectory: bodyStorageDirectory,
             projectDirectory: projectDirectory
@@ -386,6 +414,7 @@ public enum RequestPreparer {
         _ request: APIRequest,
         environment: APIEnvironment? = nil,
         overrides: [String: String] = [:],
+        inheritance: RequestInheritance? = nil,
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
         presence: CredentialPresenceProviding? = nil,
         credentials: CredentialProviding? = nil
@@ -393,19 +422,27 @@ public enum RequestPreparer {
         let placeholderProvider = credentialProvider
             ?? CredentialPlaceholder.makePresenceProvider(presence: presence)
             ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        let context = VariableScope.mergedContext(
+            environment: environment,
+            overrides: overrides,
+            inheritance: inheritance,
+            request: request
+        )
+        // 继承的请求头 / 认证也算诊断范围（和 prepare 一致）。
+        let effectiveRequest = inheritance?.applying(to: request) ?? request
         return diagnose(
-            request,
-            resolver: VariableResolver(context: mergedContext(environment: environment, overrides: overrides),
-                                       extraProvider: placeholderProvider),
+            effectiveRequest,
+            resolver: VariableResolver(context: context, extraProvider: placeholderProvider),
             presence: presence,
             credentials: credentials
         )
     }
 
-    /// 用现成的变量字典做占位符诊断。
+    /// 用现成的变量字典做占位符诊断（`variables` 当作 context 层，请求级 `request.variables` 覆盖它）。
     public static func diagnose(
         _ request: APIRequest,
         variables: [String: String],
+        inheritance: RequestInheritance? = nil,
         credentialProvider: VariableResolver.PlaceholderProvider? = nil,
         presence: CredentialPresenceProviding? = nil,
         credentials: CredentialProviding? = nil
@@ -413,9 +450,16 @@ public enum RequestPreparer {
         let placeholderProvider = credentialProvider
             ?? CredentialPlaceholder.makePresenceProvider(presence: presence)
             ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        let context = VariableScope.mergedContext(
+            environment: [:],
+            inheritance: inheritance,
+            context: variables,
+            requestVariables: request.variables ?? []
+        )
+        let effectiveRequest = inheritance?.applying(to: request) ?? request
         return diagnose(
-            request,
-            resolver: VariableResolver(context: variables, extraProvider: placeholderProvider),
+            effectiveRequest,
+            resolver: VariableResolver(context: context, extraProvider: placeholderProvider),
             presence: presence,
             credentials: credentials
         )
@@ -462,14 +506,6 @@ public enum RequestPreparer {
     }
 
     // MARK: - 内部工具
-
-    private static func mergedContext(environment: APIEnvironment?, overrides: [String: String]) -> [String: String] {
-        var context = environment?.variableContext ?? [:]
-        for (key, value) in overrides {
-            context[key] = value
-        }
-        return context
-    }
 
     /// multipart 文件片段 → 项目目录外文件的列表（规范化路径 + 大小 + 字段名）。
     ///

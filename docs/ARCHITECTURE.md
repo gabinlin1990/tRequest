@@ -182,7 +182,7 @@ my-project/
 ## 7. 里程碑
 
 - **M0 骨架**（已落地）：SwiftPM 工程 + 核心模型 + `ProjectStore` + `.gitignore` 模板 + GET/POST 发送 + 最小 SwiftUI 窗口，能跑能测。落地时的两点偏差：`.trequest/certs` 目录留到 M2 客户端证书一起建；M0 未注入鉴权头（`APIAuthRef` 只做存取）。
-- **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。（环境切换 / 变量解析 / 环境编辑器 / 未定义变量提示已落地，实现见 §9；cURL 导入 + 复制为 cURL 已落地：`TRequestCore/Curl/` 的 `CurlParser` / `CurlGenerator`，App 侧「文件 → 导入 cURL…」窗口 `CurlImportView.swift` + 侧栏右键 / 编辑区按钮 / 菜单「编辑 → 复制为 cURL」，见 CHANGELOG；集合/全局变量、secret 变量、自动补全仍待做。请求历史已落地：`TRequestCore/History/` 的 `RequestHistoryEntry` / `RequestHistoryStore` + 独立窗口 `HistoryView.swift`（显示 → 显示历史…），实现见 §10。）
+- **M1 请求工作台**：集合树、环境变量、`{{var}}` 插值、body 编码（form/multipart/binary）、取消/进度、历史。同期补 2026-12-30 竞品调研的核心高频项：cURL 导入 + 复制为 cURL、代码生成（cURL/Swift/Python/JS）、响应体阅读器（JSON 高亮/⌘F/JSONPath/行号/复制/另存）、多级变量作用域 + secret 变量 + 自动补全 + 未定义变量提示、Collection/Folder 级认证与请求头继承、请求历史完整 UI（列表/重放/清空）；SSE 在 HTTP 层顺带支持。（环境切换 / 变量解析 / 环境编辑器 / 未定义变量提示已落地，实现见 §9；cURL 导入 + 复制为 cURL 已落地：`TRequestCore/Curl/` 的 `CurlParser` / `CurlGenerator`，App 侧「文件 → 导入 cURL…」窗口 `CurlImportView.swift` + 侧栏右键 / 编辑区按钮 / 菜单「编辑 → 复制为 cURL」，见 CHANGELOG；集合 / 分组 / 请求级变量、secret 变量（本机 secrets）、集合 / 分组级认证与请求头继承 Core 已落地（见 §9，App 接线待做）；全局变量、变量自动补全仍待做。请求历史已落地：`TRequestCore/History/` 的 `RequestHistoryEntry` / `RequestHistoryStore` + 独立窗口 `HistoryView.swift`（显示 → 显示历史…），实现见 §10。）
 - **M2 凭证仓库**（第一版已落地，实现见 §2）：Keychain 主密钥 + AES-256-GCM 加密 vault、Basic/API Key/Bearer、凭证引用解析、认证注入、凭证管理窗口。OAuth2 PKCE 与自定义 HTTP 凭证提供者仍待做（M6 规划）。
 - **M2.5 GraphQL**：GraphQL 请求编辑（query/mutation + variables + operationName，复用 HTTP 层）、响应 `data` / `errors` 分区展示、schema 内省与补全（可后置）。订阅（subscription）依赖 WebSocket，随后期里程碑。
 - **M3 脚本 + 断言**（已落地，实现见 §3）：JSC 沙箱（`ScriptEngine`）、前置 / 后置脚本、声明式断言 + 脚本 `assert.*`、上下文链式传递（`.trequest/state.json`）；发送流程接入 `RequestExecution`，请求编辑区「脚本」「断言」tab，响应区「测试」tab。批量断言套件 / Runner 仍属 M5。
@@ -199,11 +199,29 @@ my-project/
 
 **写法**：请求的 URL / query 的 key、value / 请求头的 key、value / 请求体里会被替换的文本（raw 正文、form-urlencoded 的 key、value、multipart 的 text 的 name、value 与 file 的 name、path；binary 的 base64 不替换、multipart 的 contentType 不替换——与 `BodyEncoder` 一致）里写 `{{变量名}}`。
 
-**变量作用域与优先级**（就近覆盖，`RequestPreparer.prepare` 合并成一张变量表）：
+**变量作用域与优先级**（多级变量，高 → 低；`Variables/VariableScope.swift` 的 `mergedContext(...)` 合并成一张变量表）：
 
-1. `overrides`（最高，`prepare(..., overrides:)` 传入；这是给请求级 / 脚本级覆盖留的扩展点，目前请求模型里还没有独立变量表）；执行编排（§3）把运行时上下文 `contextVariables` 从这里传进来，所以**脚本上下文 > 环境变量**；
-2. 环境变量（`APIEnvironment.variableContext`：启用且 key 非空的条目；同名 key 后写的覆盖先写的）；
-3. 以后要加的集合 / 项目 / 全局级变量：在 `RequestPreparer.mergedContext` 里往 `context` 合并即可（优先级排在 overrides 之下、环境变量之上或之下按届时的 PRD 定），`VariableResolver` 和调用方都不用改。
+1. **请求级** `APIRequest.variables`（`[KeyValueItem]?`；始终生效，不需要 inheritance）；
+2. **context**（脚本 / 运行时上下文：`RequestExecution.prepare(context:)` → `RequestPreparer.prepare(overrides:)` 传进来；脚本 `context.set` 写的就是这一层）；
+3. **集合级** `collection.variables`（`CollectionGroup.variables`，经 `inheritance:` 传入）；
+4. **分组级** `group.variables`（由内向外：直接父分组 > 更外层分组，经 `inheritance:` 传入）；
+5. **环境变量**（`APIEnvironment.variableContext`：启用且 key 非空的条目；同名 key 后写的覆盖先写的；脚本 `env.set` 改的也是这一层）。
+
+每一层：`enabled == false` 忽略；key 去两端空白后为空的忽略；同层同名 key 后写覆盖先写。合并成字典后交给 `VariableResolver`，所以**被更高优先级覆盖的变量不会进 `unresolved.variables`**（只有真正没定义的才上报）。「集合级 > 分组级」与「分组由内向外」是明确规定的顺序（`VariableScopeTests` 固定）。`RequestPreparer.prepare` 的两个高层重载（`environment:` / `variables:`）与 `diagnose` 都有可选的 `inheritance: RequestInheritance? = nil`（默认 nil = 旧行为：只有 请求级 > overrides > 环境）；`variables:` 重载把传入字典当 context 层。
+
+**secret 变量（值只在本机 `.trequest/secrets.json`，不进 Git）**：
+
+- `KeyValueItem.isSecret: Bool`（默认 false；false 编码不写这个键，`isSecret` 缺字段 / 坏类型回退 false）。变量条目（环境 / 集合 / 分组 / 请求级）都可标 secret。
+- 仓库文件（`environments/<id>.json`、`collections/<id>.json`，进 Git）里 secret 条目的 `value` 写**空串**，只留 `isSecret: true` 与条目 `id`；真值存本机 **`.trequest/secrets.json`**（`.trequest/` 已 gitignore；目录 0700、文件 0600、原子写）。结构：`{ "schemaVersion": 1, "secrets": { "<环境或集合 id>": { "<变量条目 id>": "明文值" } } }`——外层按所属环境 / 集合（一个集合文件里集合级 / 分组级 / 请求级变量都归集合 id 作用域），内层按变量条目 `id`（改 key 名不丢 secret）。空值不写。
+- `ProjectStore.save(environment:)` / `save(collection:)` 自动拆分（`strippingSecrets` + 按作用域整体替换 secrets），`listEnvironments()` / `listCollections()` 按条目 id 把真值合并回内存（`fillingSecrets`；运行期 `{{key}}` 解析到明文）；`delete(environmentID:)` / `delete(collectionID:)` 连带清作用域；没有 secret 不建 secrets 文件；secrets 文件损坏 / 坏类型回退空表；旧文件里已手写的明文 secret 载入仍可用，下次保存挪进 secrets.json。导出 / 分享用 `APIEnvironment.strippingSecrets()` / `CollectionGroup.strippingSecrets()`（明文永不进导出的 JSON）。实现：`Store/ProjectSecrets.swift`。
+
+**集合 / 分组认证与请求头继承（`Models/RequestInheritance.swift`）**：
+
+- 模型：`CollectionGroup`（集合根和递归分组共用）新增 `variables` / `headers` / `auth: APIAuthRef?`；nil / 空数组 / `.none` 归一成 nil、编码不写键（旧项目 JSON 字节不变）；坏类型回退 nil；`schemaVersion` 不变。
+- `collection.inheritance(forRequestID:)`（= `RequestInheritance.resolve(in:requestID:)`，纯函数、不碰磁盘）返回 `RequestInheritance`：`collection`（集合级快照）+ `ancestorGroups`（由近到远：直接父分组在前）。请求不在树里返回 nil。App 侧下一轮接线用。
+- **请求头**（低 → 高）：集合 `headers` → 最外层分组 → … → 直接父分组 → 请求自身 `headers`；同名（原始 key 去空白、不区分大小写）后者覆盖前者，位置保持第一次出现的位置（稳定）；`enabled == false` / 空 key 跳过（不能用禁用来「取消」继承头）；`{{变量}}` 头名按原始 key 比较，解析后再由 `RequestPreparer` 合并。`RequestInheritance.applying(to:)` 返回发送用的有效请求（不改原请求、不要存回项目）。
+- **认证**：请求自己的 `auth` 不是 `.none` 就用它；否则由近及远找分组 `auth`，再找集合；都没有 → `.none`。继承来的 auth 仍由 `AuthInjector` 在变量解析后注入，遵守「显式同名头优先」——请求自身或继承来的 `Authorization` 都算显式头（注入跳过 + notes）。继承 auth 的凭证缺失照常记 `unresolved.credentials`。
+- **执行顺序**（`RequestExecution.prepare(..., inheritance:)`）：① 继承的请求头 / 认证先合并进请求（`inheritance.applying(to:)`）→ ② 前置脚本（看到的是合并后的请求，可改 / 删继承头、可改 auth）→ ③ 变量五层合并 → ④ `RequestPreparer` 解析 + 统一 `HTTPHeaderValidation` 校验（继承头含 CRLF / 非法头名照样跳过并记 `warnings`）。④ 不再重复套用继承，脚本删掉的继承头不会被加回来。`ExecutionPreparation.request` 是带继承字段的有效请求。不传 `inheritance` = 旧行为。
 
 **占位符边界**（`VariableResolver`）：
 
@@ -230,7 +248,7 @@ my-project/
 - 环境编辑器：菜单「环境 → 管理环境…」打开独立窗口（`EnvironmentManagerView`）；左侧环境列表 + 新建 / 重命名（alert 输入）/ 删除（先确认），右侧复用 `KeyValueEditor` 编辑变量表；结构操作立即写盘，变量表编辑 0.5s 防抖写盘（关窗 / 换项目时 `flushEnvironmentSaves()` 立刻落盘）。
 - 菜单「环境」：`无环境` + 动态环境列表（Toggle 打勾当前环境）+「管理环境…」。
 
-**留给后续**：`{{cred:id}}` 已由 M2 凭证仓库通过 `credentialProvider` / `extraProvider` 接上（见 §2）；secret 变量（值存 vault、打码显示）与变量自动补全尚未做；集合 / 请求级作用域预留了 `overrides` 入口。
+**留给后续**：`{{cred:id}}` 已由 M2 凭证仓库通过 `credentialProvider` / `extraProvider` 接上（见 §2）；多级变量作用域 / secret 变量 / 集合·分组级认证与请求头继承 **Core 已落地**（上面三节；`ProjectStore` 自动拆分 / 合并 secret）；App 侧接线待下一轮：`AppModel.startSend` / `startSSE` 拿 `collection.inheritance(forRequestID:)` 传给 `RequestExecution.prepare(inheritance:)`、`draftVariableHint` 的 `diagnose` 传 `inheritance:`、变量编辑 UI 的 secret 打码显示 / 增删；全局变量与变量自动补全尚未做。
 
 ## 10. 请求历史（M1 落地）
 

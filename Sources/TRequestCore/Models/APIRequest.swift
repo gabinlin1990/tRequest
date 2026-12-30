@@ -24,6 +24,9 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
     /// 请求模式：普通 HTTP（默认）或 SSE（Server-Sent Events 事件流）。
     /// 缺字段 / 未知值解码回退 `.http`；为 `.http` 时编码不写这个键（旧 JSON 字节不变）。
     public var requestMode: RequestMode
+    /// 请求级变量（多级变量作用域的最高层，覆盖 context / 集合 / 分组 / 环境变量）。
+    /// nil 或空数组编码都不写这个键（旧项目 JSON 字节不变）；条目可以是 secret 变量（`KeyValueItem.isSecret`）。
+    public var variables: [KeyValueItem]?
 
     public init(
         id: UUID = UUID(),
@@ -37,7 +40,8 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         preRequestScript: String = "",
         postResponseScript: String = "",
         assertions: [AssertionRule] = [],
-        requestMode: RequestMode = .http
+        requestMode: RequestMode = .http,
+        variables: [KeyValueItem]? = nil
     ) {
         self.id = id
         self.name = name
@@ -51,12 +55,15 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         self.postResponseScript = postResponseScript
         self.assertions = assertions
         self.requestMode = requestMode
+        // nil 与空数组等价（都表示「没有请求级变量」）：编码都不写键，解码也是空 → nil。
+        self.variables = (variables?.isEmpty ?? true) ? nil : variables
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, method, url, queryItems, headers, body, auth
         case preRequestScript, postResponseScript, assertions
         case requestMode
+        case variables
     }
 
     /// 容忍解码：缺字段给默认值，未知字段忽略。
@@ -83,6 +90,9 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         // 请求模式：缺字段 / 类型不对 / 未知值一律回退 `.http`（旧项目文件行为不变）。
         let rawMode = (try? container.decodeIfPresent(String.self, forKey: .requestMode)) ?? nil
         self.requestMode = RequestMode(looseValue: rawMode)
+        // 请求级变量：缺字段 / 类型不对回退 nil；空数组也归 nil（与编码一致）。
+        let decodedVariables = (try? container.decodeIfPresent([KeyValueItem].self, forKey: .variables)) ?? nil
+        self.variables = (decodedVariables?.isEmpty ?? true) ? nil : decodedVariables
     }
 
     /// 字符串字段容忍解码：缺字段 / 类型不对（比如被手改成数字）回退空串，不崩。
@@ -114,6 +124,10 @@ public struct APIRequest: Codable, Identifiable, Hashable, Sendable {
         // 只有非默认模式才写盘：旧项目（.http）的请求 JSON 字节保持原样。
         if requestMode != .http {
             try container.encode(requestMode.rawValue, forKey: .requestMode)
+        }
+        // 只有非空请求级变量才写盘：旧项目 JSON 字节保持原样。
+        if let variables, !variables.isEmpty {
+            try container.encode(variables, forKey: .variables)
         }
     }
 }

@@ -6,11 +6,15 @@ import Foundation
 /// 响应回来后用 `RequestExecution.complete(_:response:)` 跑后置脚本与声明式断言。
 /// 也可以直接用一站式 `RequestExecution.run(...)`。
 ///
-/// 变量优先级（`{{var}}` 占位符解析）：
-/// **context（运行时上下文，脚本 `context.set` 写）> 环境变量**；
+/// 变量优先级（`{{var}}` 占位符解析，见 `VariableScope`）：
+/// **请求级 `request.variables` > context（运行时上下文，脚本 `context.set` 写）> 集合级 > 分组级（由内向外）> 环境变量**；
 /// 前置脚本里的 `env.set` 只在本次执行内生效（不写回项目环境文件），也会被占位符解析看到。
+///
+/// 传了 `inheritance`（`collection.inheritance(forRequestID:)`）时，继承的请求头 / 认证在**前置脚本之前**
+/// 就合并进请求（脚本看到并可以改 / 删它们）；合并后的请求和变量解析顺序见 `RequestExecution.prepare`。
 public struct ExecutionPreparation: Sendable {
-    /// 前置脚本应用后的请求（没有前置脚本就是原请求）。后置脚本与声明式断言都以它为准。
+    /// 前置脚本应用后的请求（没有前置脚本就是原请求；传了 `inheritance` 时已合并继承的请求头 / 认证）。
+    /// 这是**发送用的有效请求**（值类型副本），不要存回项目文件。后置脚本与声明式断言都以它为准。
     public let request: APIRequest
     /// 变量解析后的最终请求；前置脚本出错中止发送时为 nil。
     public let preparation: RequestPreparation?
@@ -99,9 +103,17 @@ public enum RequestExecution {
 
     /// 运行前置脚本、合并变量并准备请求（不发网络）。
     ///
+    /// 顺序（传了 `inheritance` 时）：
+    /// 1. 继承的请求头 / 认证先合并进请求（`inheritance.applying(to:)`）——前置脚本看到的是合并后的请求；
+    /// 2. 跑前置脚本（脚本可改 / 删继承来的头，也可改 auth）；
+    /// 3. 合并变量表（`VariableScope.mergedContext`：环境变量（含脚本 `env.set`）→ 分组（由外向内）→ 集合 → context → 请求级 `request.variables`）；
+    /// 4. `RequestPreparer.prepare` 做变量解析 + 请求头校验（CRLF / 非法头跳过并记 warning）。
+    /// 第 4 步不再重复套用继承（否则脚本删掉的继承头会被加回来）。
+    ///
     /// - Parameters:
     ///   - environment: 当前环境（只取启用的变量）。
-    ///   - context: 当前运行时上下文变量（优先级高于环境变量）。
+    ///   - context: 当前运行时上下文变量（优先级高于集合 / 分组 / 环境变量，低于请求级 `request.variables`）。
+    ///   - inheritance: 请求在集合树里的继承信息（`collection.inheritance(forRequestID:)`）；nil = 不继承（旧行为）。
     ///   - credentials: 凭证来源（`{{cred:<id>}}` 与 `request.auth` 注入）。
     ///   - scriptCredentialProvider: 脚本里 `credential(id)` 的回调（可选）。
     ///   - limits: 脚本限额（超时 / 响应体前缀上限 / 日志上限）。
@@ -111,6 +123,7 @@ public enum RequestExecution {
         _ request: APIRequest,
         environment: APIEnvironment? = nil,
         context: [String: String] = [:],
+        inheritance: RequestInheritance? = nil,
         credentials: CredentialProviding? = nil,
         scriptCredentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
@@ -119,7 +132,9 @@ public enum RequestExecution {
     ) throws -> ExecutionPreparation {
         var environmentVariables = environment?.variableContext ?? [:]
         var effectiveContext = context
-        var workingRequest = request
+        // 继承的请求头 / 认证先合并进请求：前置脚本看到、也能改（不传 inheritance 就是原请求）。
+        let baseRequest = inheritance?.applying(to: request) ?? request
+        var workingRequest = baseRequest
         var logs: [String] = []
         var assertions: [AssertionOutcome] = []
         var preError: ScriptErrorInfo?
@@ -130,7 +145,7 @@ public enum RequestExecution {
         if !request.preRequestScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let result = ScriptEngine.runPreRequest(
                 script: request.preRequestScript,
-                request: ScriptRequest(request),
+                request: ScriptRequest(baseRequest),
                 environment: environmentVariables,
                 context: effectiveContext,
                 credentialProvider: scriptCredentialProvider,
@@ -145,7 +160,8 @@ public enum RequestExecution {
             contextMutations = result.contextMutations
             environmentMutations = result.environmentMutations
             if result.error == nil {
-                workingRequest = result.request.applying(to: request)
+                // 写回基准是 baseRequest（带继承头 / 继承认证），脚本删掉 / 改掉的继承头不会被还原。
+                workingRequest = result.request.applying(to: baseRequest)
             }
         }
 
@@ -166,11 +182,15 @@ public enum RequestExecution {
             )
         }
 
-        // 变量表：环境变量打底，context（运行时上下文）覆盖同名变量。
-        var variables = environmentVariables
-        for (key, value) in effectiveContext {
-            variables[key] = value
-        }
+        // 变量表：环境变量（含脚本 env.set）→ 分组（由外向内）→ 集合 → context → 请求级 variables。
+        // 注意：继承的 headers / auth 已经在上面合并进 workingRequest，这里不再给 RequestPreparer 传 inheritance，
+        // 避免脚本删掉的继承头在准备阶段被重新加回来。
+        let variables = VariableScope.mergedContext(
+            environment: environmentVariables,
+            inheritance: inheritance,
+            context: effectiveContext,
+            requestVariables: workingRequest.variables ?? []
+        )
         let preparation = try RequestPreparer.prepare(
             workingRequest,
             variables: variables,
@@ -296,6 +316,7 @@ public enum RequestExecution {
         _ request: APIRequest,
         environment: APIEnvironment? = nil,
         context: [String: String] = [:],
+        inheritance: RequestInheritance? = nil,
         credentials: CredentialProviding? = nil,
         scriptCredentialProvider: (@Sendable (String) -> String?)? = nil,
         limits: ScriptLimits = .default,
@@ -311,6 +332,7 @@ public enum RequestExecution {
             request,
             environment: environment,
             context: context,
+            inheritance: inheritance,
             credentials: credentials,
             scriptCredentialProvider: scriptCredentialProvider,
             limits: limits,
