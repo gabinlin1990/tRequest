@@ -1,13 +1,81 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-30（Asia/Shanghai）· 基线：`main`（安全加固 + 质量修复批次 + SSE 请求 + 代码生成 / Postman 导入 + OAuth2 / Runner Core + 迁移 / 代码生成 App 接线合入后）· 单测：`scripts/test.sh` 1140 项全绿（Core 942 + App 198）
-> 用途：一眼看清「做了什么 / 还差什么 / 下一步做什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main` `43e9eb7`（网络设置合入后）· 单测：按 CHANGELOG 记录 1289 项（Core 1083 + App 206）
+> 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
-> 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ 用户。
+> 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
 
 ---
 
-## 1. 已完成（截至 2026-12-30）
+## 0. 版本计划（0.1 → 0.2 → 0.3）
+
+> 2026-12-31 新增（用户要求「第三版本也列入计划」）。三版分工：**0.1 = 现在就能发的 REST 核心**；**0.2 = 效率与生态**（把已经进 `main` 的 Core 补齐 App 编辑 / 查看 UI 与收尾）；**0.3 = 第三版：深度与工程化**。
+> **一份代码三个版本**：0.1 的 app 二进制本来就含 `main` 上已合入的 0.2 代码，但 Release Notes 与验收范围严格按版本切——0.2 的东西一律标 0.2、不阻塞 0.1；每版的项在附表里标**状态**（✅ 已在 main / 🚧 分支进行中 / ⬜ 未开始）与**优先级 / 来源**。
+> 每版开工前重跑本节一遍：把 ✅ 挪进 §1，把新增需求加到对应版本。
+
+| 版本 | 主题 | 目标 | 包含 | 不包含（留给后面 / 不做） |
+|---|---|---|---|---|
+| **0.1.0** | REST 核心首版 | 首个可发布版本：本机 REST 调试 + 凭证 vault + 脚本断言 + 自检 + 更新器 | M0–M3 + 0.1 发布准备：工程骨架 / 原生 UI 重排 / 侧栏交互、环境与变量（环境级）、JSON 编辑器与响应查看器、请求体类型编辑器、图片预览、cURL 导入与复制、请求历史、凭证 vault（Basic / Bearer / API Key）、脚本沙箱 + 断言、流式上传 / 下载（进度 + 取消）、`--self-test`、发版管线 + AppUpdater、图标 / README / 发版说明 | 0.2、0.3 的任何项（即使代码已在 main，Release Notes 归到 0.2，不纳入 0.1 验收）；公证 / Gitee 镜像（P2 待定） |
+| **0.2.0** | 效率与生态 | 把「Core 已做完、差一层 App 皮」的全部接完，形成完整可用的效率套件 | SSE、OpenAPI / Postman / 代码生成、OAuth2 + 自定义 HTTP 凭证、网络设置、多级变量 + secret + 继承（**这五块 Core 或 Core+App 已在 main，随 0.2 发版**）+ 补 App UI：Runner UI + 报告导出（增值）、变量 / 继承 / secret 编辑 UI、请求级超时 / 重定向编辑 UI、GraphQL Core + UI、Postman `pm.*` 垫片、代码生成预览 / 另存、响应大小上限、记住上次打开的项目、变量自动补全 | WebSocket / gRPC / Git 面板 / CLI / i18n / Cookie Jar / CI / 覆盖率 / 性能收尾（→ 0.3）；付费墙代码（PRD §四：现在不写） |
+| **0.3.0** | 第三版：深度与工程化 | 协议深度 + 工程化 + 质量债收尾，做到「能进 CI、能长期维护」 | WebSocket、gRPC 评估 / 实验、Git 面板、CLI runner、i18n（zh-Hans + en）、Cookie Jar、保存响应示例、CI + 覆盖率 + 静态检查、性能 / 记忆收尾（P0-E 残留、大 body 快照、辅助窗复用、AppModel 拆分）、质量审计 P2/P3、无障碍完善、Developer ID 公证评估 | 团队协作 / 云同步 / RPA / 压测 / 跨平台（PRD §三 永远不做）；Insomnia 导入（→「更远」） |
+
+### 0.1 发布门槛 checklist（全勾才发 0.1.0）
+
+- [ ] `bash scripts/test.sh` 全绿（按 CHANGELOG 记录 1289；发版前实跑一次）
+- [ ] §6 真机验收 checklist 全过（含 SSE 行；开发环境无 GUI，必须补）
+- [ ] 沙盒版实机验证：Keychain 主密钥弹授权 / vault 容器路径 / `TREQUEST_PROJECT_PATH` / 文件书签 / 沙盒下 `--self-test`
+- [ ] GUI 基准补齐（`docs/bench/`：锁屏态无窗口部分已测，窗口 / 交互部分待解锁后测）
+- [ ] `bash scripts/make-release.sh` 产物装到 `/Applications` 再走一遍；更新器对真实 GitHub Release 验一次
+- [ ] 版本号 `Config/Info.plist`（现 `0.1.0` build 1）+ CHANGELOG / `docs/RELEASE_NOTES.md` 定稿 + tag / Release + appcast 上传
+
+### 0.2 清单（效率与生态）
+
+| 项 | 状态 | 优先级 | 来源 |
+|---|---|---|---|
+| **批量 Runner UI + 报告导出**：运行面板 / 配置持久化 / 表格视图 + 阈值配色 / JUnit + JSON 导出 / 进度与取消（Core 已在 main `f0f49cf`，UI 分支 `feat/runner-ui` 进行中） | 🚧 | P0（0.2 主线） | PRD §6 · 架构§5 |
+| **多级变量 / secret / 继承的 App 编辑 UI**：集合 / 分组 / 请求级变量编辑、secret 打码显示、继承预览（Core 已在 main `5f6d36b`，App 未接） | ⬜ | P0（0.2 主线） | PRD §8 · 架构§9 |
+| **GraphQL Core + UI**：query / mutation 编辑 + variables + operationName、响应 `data` / `errors` 分区（Core 分支 `feat/graphql-core` 进行中，schema 内省可后置） | 🚧 | P0（0.2 主线） | PRD §1.1 · 架构§7 |
+| **SSE 收尾**：自动重连（`retry` / `Last-Event-ID`）、后置脚本 / 断言求值、事件搜索 / 过滤 / 另存、响应头 tab（第一版已在 main `ef5ede0`） | ⬜ | P1 | PRD §1 · 架构§13 |
+| **OpenAPI 导入 / 导出 UI 完整化**：覆盖策略、大文件进度、往返提示（Core + App 已在 main `6528f01`） | ⬜ | P1 | PRD §2 · 架构§7 |
+| **Postman 导入完整化 + `pm.*` 垫片**：`pm.environment` / `pm.variables` / `pm.test` 映射到脚本沙箱桥接（导入已在 main `6528f01`） | ⬜ | P1（垫片 P2） | PRD §8 · 竞品调研 |
+| **OAuth2 + 自定义 HTTP 凭证**：已进 main `eb57b2c`，随 0.2 发版；补 401 后自动刷新重试（`CredentialAuthRetry` 已写未接） | ✅ / ⬜ | P1 | PRD §4 · 架构§2 |
+| **网络设置**：已在 main `43e9eb7`，随 0.2 发版；补请求级超时 / 重定向编辑 UI、SOCKS 用户名密码认证 | ✅ / ⬜ | P1（SOCKS P2） | PRD §1 · 架构§4 |
+| 代码生成：只读预览面板 / 另存为文件（四语言生成已在 main `6528f01`） | ⬜ | P2 | PRD §8 · 竞品调研 |
+| 响应大小上限（安全审计 L5，可配置） | ⬜ | P1 | 审计 |
+| 记住上次打开的项目（重启后要重新选） | ⬜ | P1 | 早期记录 |
+| 变量自动补全（编辑器 `{{` 弹候选）+ 未定义变量内联定位 / 一键新建 | ⬜ | P1 | PRD §8 · 竞品调研 |
+| 0.2 验收：§6 checklist 增补本轮所有新 UI（Runner 面板 / 变量编辑 / GraphQL / 请求级覆盖） | ⬜ | P0（发布门槛） | 用户 |
+
+### 0.3 清单（第三版：深度与工程化）
+
+| 项 | 状态 | 优先级 | 来源 |
+|---|---|---|---|
+| **WebSocket**：连接管理、收发文本 / 二进制帧、消息时间线 | ⬜ | P2 | PRD §1.1 · 架构§7 |
+| **gRPC**：先评估零依赖下自研 HTTP/2 帧的成本；一元调用 + 状态码 + metadata；必要时先做 HTTP/2 协商验证 | ⬜ | P2 | PRD §1.1 · 架构§4 |
+| **Git 面板**：status / diff / add / commit / pull / push / 切分支；冲突只列文件，不自动合并 | ⬜ | P1 | PRD §3 · 架构§6 |
+| **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 | ⬜ | P1 | 用户 · PRD §6 |
+| **i18n**：zh-Hans + en 文案抽取、key 一致性测试、语言设置（跟随系统 / 手动） | ⬜ | P1 | 用户 · HIG |
+| **Cookie Jar** + 响应 Cookie 查看 | ⬜ | P2 | 竞品调研 |
+| 保存响应示例（响应快照 / example 存取） | ⬜ | P2 | 竞品调研 · PRD §7 |
+| CI：GitHub Actions（`scripts/test.sh` + 无窗口 bench） | ⬜ | P1 | 用户 · 工程化 |
+| 覆盖率统计（`llvm-cov`）+ 静态检查脚本（零依赖，放 `scripts/`） | ⬜ | P2 | 工程化 |
+| 记忆 / 性能收尾：P0-E 残留（binary 只存文件路径 + `schemaVersion` 迁移，去掉 base64 内嵌 JSON）、历史 / 撤销大 body 快照、辅助窗复用削峰、`AppModel` 拆分、行号尺 / tokenize 热点 | ⬜ | P1 | `docs/MEMORY.md` §6 |
+| 质量审计 P2 / P3 清理 + 无障碍完善（`accessibilityLabel` 全覆盖、表头排序、拖拽插入指示线、多选整组拖） | ⬜ | P1 / P2 | 审计 · HIG 调研 |
+| Developer ID 公证评估（公开放发前提；现 Apple Development + Hardened Runtime） | ⬜ | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
+| 体验补尾：首次引导 / 空状态、外观与字体设置、撤销覆盖更多动作、菜单 / 快捷键补全 | ⬜ | P2 | PRD §7 · 用户 |
+
+### 更远 / 待定（不排进三版）
+
+| 项 | 状态 |
+|---|---|
+| Insomnia 导入（Postman 已有，Insomnia 放更远） | 待定 |
+| 团队协作 / 云同步 / RPA / 压测 / Windows·Linux·iOS | **不做**（PRD §三 边界） |
+| AI 类、云端类功能（远程存储凭证 / 在线协作） | **不做**（PRD §三 边界） |
+| Gitee 镜像、付费墙 / license 校验 | 待定（付费边界 PRD §四：发版稳定前不切） |
+
+---
+
+## 1. 已完成（截至 2026-12-31）
 
 代码约 32,550 行（`Sources/` 101 个 Swift 文件），1140 个 XCTest（Core 942 + App 198）。
 
@@ -33,6 +101,11 @@
 | M4 迁移 / 代码生成 App 接线 | 文件菜单「导入 OpenAPI…」⇧⌘O（JSON/YAML ≤10 MB，预览 sheet 确认后按 tag 建集合，可撤销）/「导入 Postman…」⇧⌘P（自动识别 Collection v2.1 或 Environment，secret 留空）/「导出 OpenAPI…」⇧⌘E（范围选当前项目或某集合，NSSavePanel 写 JSON，warnings 展示）；请求编辑区 / 侧栏右键 / 编辑菜单「复制为代码」四语言（cURL / Swift / Python / JavaScript，按当前环境解析）；后台线程解析与写盘 | `feat/core-ui-wiring` |
 | M1 SSE 请求（第一版） | `APIRequest.requestMode`（`.http` / `.sse`，`.http` 不写键、旧 JSON 字节不变）；`TRequestCore/SSE/`：`SSEParser`（WHATWG 增量解析，CRLF/CR/LF、跨 chunk UTF-8、1 MB 事件 / 256 KB 行上限）、`SSEEventBuffer`（界面留最近 500 条 / 2 MB）、`SSEClient`（`URLSessionDataDelegate` 流式，`AsyncThrowingStream`，非 2xx 读 4 KB 错误体、取消断开、空闲超时、不落盘）；`AppModel` `sseStream` 状态机（连接中 / 在线 / 已结束 / 出错 / 已停止、停止 / 清空、切走取消、历史记一条无预览、重放走 SSE）；`RequestEditorView` HTTP / SSE 分段 + 隐藏请求体 tab；`ResponsePanelView` 换成 `SSEStreamView`（事件列表 / 详情 / 停止 / 清空）；工具条与菜单「连接 / 停止」（⌘↩ / ⌘.） | `feat/sse`（见 CHANGELOG） |
 | M5 Runner 核心（仅 Core 纯逻辑） | `TRequestCore/Runner/`：`Runner.execute`（`TaskGroup` + 共享游标 worker 限并发，默认 4 上限 32；每项走 `RequestExecution.prepare` → `HTTPClient.send` → `RequestExecution.complete`；SSE 跳过；响应体不入结果、临时文件随项释放；每项独立 context 快照不共享；数据驱动 CSV/JSON N×M；取消 / stopOnFirstFailure / 进度回调）、`RunnerStats`（nearest-rank p70/p95、状态码分布、成功率、错误分类、最慢榜）、`RunnerThresholds` 阈值配色、`JUnitReportExporter` + `RunnerJSONExporter`（往返） | `feat/runner`（见 CHANGELOG） |
+| OAuth2 + 自定义 HTTP 凭证（**归 0.2**） | `OAuth2PKCE` / `OAuth2Client` / `OAuth2LoopbackServer` / `OAuth2Authorizer`（`ASWebAuthenticationSession`）；`CustomHTTPCredentialFetcher`（只允许 loopback 端点、5 秒超时、1 MB 上限）；`CredentialTokenService`（到期前 60 秒刷新 + single-flight）；凭证窗新增 OAuth2 / 自定义 HTTP 表单与「授权登录 / 刷新 / 清除 / 测试获取」；`CredentialAuthRetry` 401 重试纯逻辑（发送路径尚未接） | `eb57b2c` + `6577ef7` |
+| 多级变量 + secret + 继承（**Core 归 0.2**） | `VariableScope`（请求级 > context > 集合 > 分组（由内向外）> 环境）；`RequestInheritance`（集合 / 分组头与认证继承，请求自身覆盖）；`ProjectSecrets`（`.trequest/secrets.json` 0600，secret 变量真值不进项目 JSON）；`RequestExecution` / `RequestPreparer` 接 `inheritance:`；App 编辑 UI 待接 | `5f6d36b` + `12edc49` |
+| 网络设置（**归 0.2**） | `NetworkSettings` / `NetworkProxyDictionary` / `NetworkChallengeHandler`（手动 HTTP 代理 / SOCKS、p12 客户端证书、`allowInsecureTLS` + 证书指纹白名单、预置 `Proxy-Authorization`）；`NetworkSettingsStore`（非敏感进 UserDefaults、密码进 Keychain）；请求级 `timeoutOverride` / `redirectPolicyOverride`；设置窗「网络」区；`HTTPClient` + `SSEClient` 共用 | `43e9eb7` + `99a76a2` |
+
+> 版本归属：上表从「SSE」到「网络设置」这批（含 OpenAPI / Postman / 代码生成 / Runner Core / OAuth2 / 变量继承 / 网络设置）已在 `main`，但**按 §0 归到 0.2.0 发版**；0.1 只按 §0.1 清单验收。
 
 ---
 
@@ -42,7 +115,9 @@
 
 | 项 | 线程 / 分支 | 现状 | 待办 |
 |---|---|---|---|
-| **真机验收** | — | **所有 UI 交互从头到尾只做过编译 + 纯逻辑单测，从未启动过 GUI 点过**（开发环境无 GUI 权限） | 见 §6，发版前必须逐项走 |
+| **批量 Runner UI**（→ 0.2 P0） | #58 · `feat/runner-ui` | 进行中：运行面板 / 配置 / 表格 / 报告导出接线（Core 已在 main `f0f49cf`） | 完成后并进 0.2 清单 §0.2 |
+| **GraphQL Core**（→ 0.2 P0） | #59 · `feat/graphql-core` | 进行中：Parser / 模型 / 请求模式（UI 随后） | 完成后并进 0.2 清单 §0.2 |
+| **真机验收**（→ 0.1 门槛） | — | **所有 UI 交互从头到尾只做过编译 + 纯逻辑单测，从未启动过 GUI 点过**（开发环境无 GUI 权限） | 见 §6，发版前必须逐项走 |
 
 ---
 
