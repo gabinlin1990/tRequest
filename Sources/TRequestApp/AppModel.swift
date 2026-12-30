@@ -485,7 +485,7 @@ final class AppModel: ObservableObject {
         let client = HTTPClient(configuration: urlSessionConfiguration, storageDirectory: responseCacheDirectory())
         sendTask = Task { [weak self] in
             do {
-                let result = try await client.send(preparation, timeout: timeout) { [weak self] bytesReceived, expectedBytes in
+                let result = try await client.send(preparation, timeout: timeout, progress: { [weak self] bytesReceived, expectedBytes in
                     Task { @MainActor [weak self] in
                         guard let self, self.isSending, self.sendGeneration == generation else { return }
                         self.downloadProgress = HTTPDownloadProgress(
@@ -493,7 +493,7 @@ final class AppModel: ObservableObject {
                             expectedBytes: expectedBytes
                         )
                     }
-                }
+                })
                 guard let self else { return }
                 self.finishSendGeneration()
                 self.response = result

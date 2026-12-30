@@ -125,11 +125,34 @@ public struct ProjectStore {
     }
 
     /// 目录不是 git 仓库时执行 `git init`（失败只记告警）。
+    ///
+    /// 如果**祖先目录**已经是 git 仓库（向上找到 `.git` 目录或文件，兼容子模块 / worktree），
+    /// 就不再 `git init`——否则会在已有仓库里套出一个嵌套仓库。这种情况在 `warnings` 里记一条说明。
     public mutating func initGitIfNeeded() throws {
-        let gitDirectory = rootURL.appendingPathComponent(".git", isDirectory: true)
-        if FileManager.default.fileExists(atPath: gitDirectory.path) { return }
+        let gitEntry = rootURL.appendingPathComponent(".git")
+        if FileManager.default.fileExists(atPath: gitEntry.path) { return }
+        if let enclosing = ProjectStore.enclosingGitRepository(for: rootURL) {
+            warnings.append("目录位于已有 Git 仓库（\(enclosing.path)）内，跳过 git init，避免嵌套仓库")
+            return
+        }
         if let warning = ProjectStore.runGit(arguments: ["-C", rootURL.path, "init", "--quiet"]) {
             warnings.append("git init 未完成：\(warning)")
+        }
+    }
+
+    /// 从 `url` 的父目录开始向上找包含 `.git`（目录或文件）的祖先；找不到返回 nil。
+    ///
+    /// 不检查 `url` 自己（自己目录有没有 `.git` 由调用方判断）；符号链接先解析成真实路径再向上走。
+    static func enclosingGitRepository(for url: URL) -> URL? {
+        var current = url.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent()
+        let fileManager = FileManager.default
+        while true {
+            if fileManager.fileExists(atPath: current.appendingPathComponent(".git").path) {
+                return current
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path || current.path == "/" { return nil }
+            current = parent
         }
     }
 
@@ -350,28 +373,82 @@ public struct ProjectStore {
     }
 
     /// 执行 git 子命令；返回 nil 表示成功，否则返回错误描述。
-    private static func runGit(arguments: [String]) -> String? {
-        let gitPath = "/usr/bin/git"
-        guard FileManager.default.isExecutableFile(atPath: gitPath) else {
-            return "找不到 /usr/bin/git"
+    ///
+    /// internal（不是 private）是为了单测能直接调；实现在 `runProcess` 里。
+    static func runGit(arguments: [String]) -> String? {
+        runProcess(executable: "/usr/bin/git", arguments: arguments, missingMessage: "找不到 /usr/bin/git")
+    }
+
+    /// 执行外部命令并收集输出；返回 nil 表示退出码 0，否则返回「退出码 N：输出」。
+    ///
+    /// stdout / stderr 分开两根 `Pipe`，并且**在 `waitUntilExit()` 之前**各自在后台队列上读到底：
+    /// 管道缓冲区（约 64 KB）写满时子进程会阻塞在 write 上，如果先等退出再读输出就会互相等死。
+    /// 退出后用 `DispatchGroup.wait()` 等两根管道的读取线程收尾，再把 stderr / stdout 拼进错误描述。
+    static func runProcess(executable: String, arguments: [String], missingMessage: String? = nil) -> String? {
+        guard FileManager.default.isExecutableFile(atPath: executable) else {
+            return missingMessage ?? "找不到可执行文件 \(executable)"
         }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: gitPath)
+        process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        let stdoutBox = DataBox()
+        let stderrBox = DataBox()
+        let readers = DispatchGroup()
+        readers.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            stdoutBox.set(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
+            readers.leave()
+        }
+        readers.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            stderrBox.set(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+            readers.leave()
+        }
+
         do {
             try process.run()
         } catch {
+            // 子进程没起来：关掉写端让读取线程读到 EOF 退出，避免组一直等下去。
+            try? stdoutPipe.fileHandleForWriting.close()
+            try? stderrPipe.fileHandleForWriting.close()
+            readers.wait()
             return error.localizedDescription
         }
         process.waitUntilExit()
+        // 子进程退出后写端关闭，读取线程读到 EOF 返回；这里等它们把剩余数据读完。
+        readers.wait()
         guard process.terminationStatus == 0 else {
-            let output = pipe.fileHandleForReading.readDataToEndOfFile()
-            let text = String(data: output, encoding: .utf8) ?? ""
-            return "退出码 \(process.terminationStatus)：\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+            let stderrText = String(data: stderrBox.value, encoding: .utf8) ?? ""
+            let stdoutText = String(data: stdoutBox.value, encoding: .utf8) ?? ""
+            let combined = [stderrText, stdoutText]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            return "退出码 \(process.terminationStatus)：\(combined)"
         }
         return nil
+    }
+}
+
+/// 线程安全的小数据盒子（`runProcess` 的后台读取线程往里放数据，主线程在 `readers.wait()` 之后读）。
+private final class DataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
+
+    var value: Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func set(_ data: Data) {
+        lock.lock()
+        storage = data
+        lock.unlock()
     }
 }

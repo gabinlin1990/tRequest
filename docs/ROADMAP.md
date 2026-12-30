@@ -147,11 +147,11 @@
 
 | 问题 | 位置 | 现状（已核实） | 影响 / 优先级 |
 |---|---|---|---|
-| `HTTPResponse.displayText` 注释说「按 Content-Type 猜」，实现只 UTF-8 一次 + 替换非法字节 | `Sources/TRequestCore/HTTP/HTTPClient.swift:34` | 仍在；且显示路径已改走 `ResponseBodyDisplay`，全仓库只有定义处引用它 → 死代码 | 不崩；P2：删掉或按注释实现 |
-| `ProjectStore.runGit` 先 `waitUntilExit()` 再读管道，stdout+stderr 同一个 `Pipe` | `Sources/TRequestCore/Store/ProjectStore.swift:353` | 仍在 | 输出 >~64KB 会死锁；目前只用于 `git init --quiet`（输出极小）风险低，**做 Git 操作入口前必修**；P1 |
-| `KeyValueItem.isUsable` 只看 `enabled && key 非空`，不判解析后的空名 | `Models/KeyValueItem.swift:31`；调用处 `RequestPreparer.swift:174/183/284/288` | 仍在：`key` 全是 `{{var}}` 且解析为空时，仍会 `setHeader(name: "")` / 追加空名 query 参数 | 会发出空名头；P1 |
-| `initGitIfNeeded` 只查自己目录有没有 `.git` | `Sources/TRequestCore/Store/ProjectStore.swift:128` | 仍在 | 在已有仓库的子目录里建项目会形成嵌套仓库；P2 |
-| 重定向策略没有自动化测试 | `HTTPClient.swift` 的 `HTTPRedirectPolicy` | 仍在：`Tests/` 里没有任何 `redirect` 相关用例 | P1（和流式/请求级覆盖一起补） |
+| `HTTPResponse.displayText` 注释说「按 Content-Type 猜」，实现只 UTF-8 一次 + 替换非法字节 | `Sources/TRequestCore/HTTP/HTTPClient.swift:34` | **已清（`99cdf2b` `feat/response-streaming`）**：随响应体流式落盘改造一起删掉，全仓库无引用（只剩 `bodyText`） | 已修 |
+| `ProjectStore.runGit` 先 `waitUntilExit()` 再读管道，stdout+stderr 同一个 `Pipe` | `Sources/TRequestCore/Store/ProjectStore.swift:353` | **已修（`feat/upload-streaming`）**：`runProcess` stdout / stderr 分开两根 Pipe，后台队列并发读到 EOF，`waitUntilExit()` 后 `DispatchGroup.wait()`；`ProjectStoreTests.testRunProcessHandlesLargeStdoutAndStderrWithoutDeadlock`（200 KB stdout + 200 KB stderr）覆盖 | 已修 |
+| `KeyValueItem.isUsable` 只看 `enabled && key 非空`，不判解析后的空名 | `Models/KeyValueItem.swift:31`；调用处 `RequestPreparer.swift:174/183/284/288` | **已修（`feat/upload-streaming`）**：`RequestPreparer` 解析后 key 为空串的 header / query 条目直接跳过（`BodyEncoder.formURLEncodedString` 同样跳过），不报错不发空名头；`isUsable` 注释同步「只看原始 key」；`RequestPreparerTests.testResolvedEmptyHeaderKeyIsSkipped` / `testResolvedEmptyQueryKeyIsSkipped` 覆盖 | 已修 |
+| `initGitIfNeeded` 只查自己目录有没有 `.git` | `Sources/TRequestCore/Store/ProjectStore.swift:128` | **已修（`feat/upload-streaming`）**：`enclosingGitRepository(for:)` 向上找祖先 `.git`（目录或文件），找到就跳过 `git init` 并在 `warnings` 记说明；`ProjectStoreTests.testCreateProjectInsideExistingGitRepositoryDoesNotNestRepository` / `testCreateProjectInsideGitWorktreeFileDoesNotNestRepository` 覆盖 | 已修 |
+| 重定向策略没有自动化测试 | `HTTPClient.swift` 的 `HTTPRedirectPolicy` | **已修（`feat/upload-streaming`）**：`Tests/TRequestCoreTests/HTTPRedirectTests.swift` 5 项用本地真实 socket 服务测 302 + Location：`.follow`（含默认、实例策略、绝对 Location）与 `HTTPRedirectPolicy.none` | 已修 |
 
 ---
 

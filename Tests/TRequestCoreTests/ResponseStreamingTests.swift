@@ -149,10 +149,11 @@ final class ResponseStreamingTests: XCTestCase {
         let client = HTTPClient(configuration: .ephemeral, storageDirectory: directory, progressInterval: 0)
         let response = try await client.send(
             APIRequest(method: .get, url: server.baseURL + "/progress"),
-            timeout: 10
-        ) { received, expected in
-            updates.append(received: received, expected: expected)
-        }
+            timeout: 10,
+            progress: { received, expected in
+                updates.append(received: received, expected: expected)
+            }
+        )
         let collected = updates.snapshot()
 
         XCTAssertEqual(response.byteCount, total)
@@ -177,9 +178,9 @@ final class ResponseStreamingTests: XCTestCase {
         ))
         let updates = ProgressCollector()
         let client = makeClient(storageDirectory: directory, progressInterval: 10)
-        _ = try await client.send(APISendHelper.request("https://api.test/throttle"), timeout: 10) { received, expected in
+        _ = try await client.send(APISendHelper.request("https://api.test/throttle"), timeout: 10, progress: { received, expected in
             updates.append(received: received, expected: expected)
-        }
+        })
         let emitted = updates.snapshot().count
         XCTAssertEqual(emitted, 1, "间隔 10 秒时限流为只回调首次，不会每块都打")
     }

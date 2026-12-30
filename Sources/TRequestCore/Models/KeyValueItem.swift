@@ -27,7 +27,11 @@ public struct KeyValueItem: Codable, Identifiable, Hashable, Sendable {
         self.enabled = (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
     }
 
-    /// 已启用且 key 非空才参与发送。
+    /// 已启用且**原始** key 非空才参与发送。
+    ///
+    /// 只看请求里写的 key 本身（不去解析 `{{变量}}`）：key 全是占位符（如 `{{headerName}}`）时这里算可用，
+    /// 但解析后变成空串的条目由 `RequestPreparer` 在解析之后再丢掉——不发空名请求头 / 空名 query 参数，
+    /// `BodyEncoder.formURLEncodedString` 也跳过解析后 key 为空的行（不报错、不产生 `=value`）。
     public var isUsable: Bool {
         enabled && !key.trimmingCharacters(in: .whitespaces).isEmpty
     }
