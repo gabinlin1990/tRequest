@@ -271,6 +271,46 @@ final class AppModel: ObservableObject {
     /// 导出 OpenAPI sheet 的当前状态（nil = 不显示）。
     @Published var exportSheet: OpenAPIExportSheetState?
 
+    // MARK: - 批量运行（Collection Runner；实现在 AppModel+Runner.swift）
+
+    /// 批量运行状态机：idle / running(进度) / finished(报告) / cancelled(报告) / failed(说明)。
+    @Published var runnerState: RunnerRunState = .idle
+    /// 运行中的进度快照（done / total / 最近完成项名字；运行结束清空）。
+    @Published var runnerProgress: RunnerProgressSnapshot?
+    /// 最近一次批量运行报告（只在本次会话内存里，不写项目文件；取消的报告也在）。
+    @Published var runnerReport: RunnerReport?
+    /// 报告表格里选中的行（= `RunnerItemResult.index`，报告里的固定位置）。
+    @Published var runnerSelectedItemID: Int?
+    /// 配置草稿：选中的集合（nil = 未选）。
+    @Published var runnerSelectedCollectionID: UUID?
+    /// 配置草稿：勾选的请求 id（执行时按集合树顺序展开，SSE 请求由 Core 记跳过）。
+    @Published var runnerSelectedRequestIDs: Set<UUID> = []
+    /// 配置草稿：运行用环境 id（nil = 无环境；首次打开面板沿用当前选中环境）。
+    @Published var runnerEnvironmentID: UUID?
+    /// 配置草稿：并发数（1...32，默认 4）。
+    @Published var runnerConcurrency: Int = RunnerConfiguration.defaultConcurrency
+    /// 配置草稿：某一项失败后不再开始新项。
+    @Published var runnerStopOnFirstFailure: Bool = false
+    /// 配置草稿：数据源（nil = 单次迭代）。
+    @Published var runnerDataSource: RunnerDataSource?
+    /// 数据源文件名（界面显示用）。
+    @Published var runnerDataSourceFileName: String?
+    /// 数据源类型（CSV / JSON）。
+    @Published var runnerDataSourceKind: RunnerDataSourceKind?
+    /// 数据源加载错误（内联显示；非 nil 时不允许开始运行）。
+    @Published var runnerDataSourceError: String?
+    /// 批量运行面板的状态条消息（导出结果 / 数据源载入结果等）。
+    @Published var runnerStatusMessage: String?
+    /// 是否已请求停止（运行中；取消生效前显示「正在停止…」）。
+    @Published var runnerCancelRequested: Bool = false
+
+    /// 配置草稿是否已初始化（首次打开面板时用当前选区 / 环境预填）。实现在 AppModel+Runner.swift。
+    var runnerDraftInitialized = false
+    /// 当前批量运行任务（运行中才非 nil）。
+    var runnerTask: Task<Void, Never>?
+    /// 批量运行代次：每次开始 +1；迟到的进度 / 结果回调据此丢弃。
+    var runnerGeneration = 0
+
     // MARK: - 内部
 
     private(set) var store: ProjectStore?
@@ -373,6 +413,8 @@ final class AppModel: ObservableObject {
 
         // 换项目：在途请求直接作废（Q9：旧响应不写进新项目的界面）。
         abortInFlightSend()
+        // 换项目：批量运行状态 / 报告 / 配置草稿一起清掉（旧项目的报告不能挂在新项目上）。
+        resetRunnerForProjectChange()
         var working = incoming
         projectURL = incoming.rootURL
         warnings = []
@@ -2300,6 +2342,11 @@ final class AppModel: ObservableObject {
             transport: credentialHTTPTransport,
             clock: credentialClock
         )
+    }
+
+    /// 批量运行用的凭证缓存（一次运行一个；与单发一致：先刷新令牌，再逐项解密，N3）。
+    func makeRunnerCredentialCache() -> CredentialCache {
+        CredentialCache(credentialVault, tokenService: makeCredentialTokenService())
     }
 
     /// 保存令牌后的刷新（更新摘要 + 变量提示；不动 `message` 以外的状态）。

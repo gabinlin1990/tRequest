@@ -174,6 +174,7 @@ my-project/
 
 - 执行器：`TaskGroup` + 信号量限并发（默认 4，可配），只做集成测试定位（不追求压测吞吐）。
 - 指标：总数/成功数/成功率/状态码分布/平均/p70/p95；阈值规则（响应时间、状态码）写进报告模型，表格单元格据此着色。
+- App 接线（`feat/runner-ui`）：`AppModel+Runner.swift`（`runnerState` 状态机 idle / running(进度) / finished(报告) / cancelled(报告) / failed(说明)、`runnerProgress`、`runnerReport`、配置草稿与数据源；`Task.detached` 跑 `Runner.execute`、progress 回主线程、`runnerGeneration` 防迟到、可取消、运行中禁止重复启动；报告只在会话内存、不写项目文件，导出走 NSSavePanel + 后台原子写 UTF-8）、`RunnerSupport.swift`（纯逻辑：候选清单 / 子集按树顺序展开 / 并发夹取 / 格式化 / 数据源解析 / 阈值语义色）、`RunnerView.swift`（独立 NSWindow，`AuxiliaryWindowHost` 关窗即释放；配置区 + 请求勾选清单 + 进度 / 统计条 / `Table` 结果 + 行详情 + 导出；入口「运行 → 运行集合…」⇧⌘R 与侧栏集合右键「运行集合…」）。**未接**：`Runner.execute` 签名还没有集合 / 分组级变量 / 请求头 / 认证继承（`RequestInheritance`）与请求级超时覆盖，数据源错误时的运行也按预检拦下；报告不含脚本日志（Core 结果模型只有断言 / 错误 / context 变更）。
 
 ## 6. Git 集成
 
