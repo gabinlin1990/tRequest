@@ -79,13 +79,19 @@ struct RequestEditorView: View {
             .frame(width: 110)
             .help("HTTP：普通请求；SSE：Server-Sent Events 事件流（响应逐条显示、可随时停止；不发送请求体，一般用 GET）")
             Spacer()
-            Button {
-                model.copyDraftAsCurl()
+            Menu {
+                ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
+                    Button(language.displayName) {
+                        model.copyDraftAsCode(language: language)
+                    }
+                }
             } label: {
-                Label("复制为 cURL", systemImage: "doc.on.doc")
+                Label("复制为代码", systemImage: "doc.on.doc")
             }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
             .controlSize(.small)
-            .help("把当前请求（按当前环境解析变量）复制成 curl 命令，可直接粘贴到终端（⇧⌘C）")
+            .help("把当前请求（按当前环境解析变量）复制成代码：cURL / Swift / Python / JavaScript；编辑菜单的 ⇧⌘C 仍是复制为 cURL")
             .disabled(!model.draftIsPersisted)
             Text("已自动保存")
                 .font(.caption)

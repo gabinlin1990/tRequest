@@ -256,9 +256,16 @@ final class AppModel: ObservableObject {
     @Published var message: String?
     @Published var warnings: [String] = []
 
+    // MARK: - OpenAPI / Postman 导入导出（实现在 AppModel+ImportExport.swift）
+
+    /// 导入预览 sheet 的当前计划（nil = 不显示）。
+    @Published var importPlan: ImportPlan?
+    /// 导出 OpenAPI sheet 的当前状态（nil = 不显示）。
+    @Published var exportSheet: OpenAPIExportSheetState?
+
     // MARK: - 内部
 
-    private var store: ProjectStore?
+    private(set) var store: ProjectStore?
     private var historyStore: RequestHistoryStore?
     private var sendTask: Task<Void, Never>?
     private var autosaveTask: Task<Void, Never>?
@@ -489,7 +496,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 把还没落盘的草稿改动先写回集合树（静默），让接下来的撤销快照包含最新编辑。
-    private func flushDraftQuietly() {
+    func flushDraftQuietly() {
         guard store != nil, draftIsPersisted else { return }
         guard !draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let existing = request(withID: draftID), existing != draftRequest() else { return }
@@ -1457,7 +1464,7 @@ final class AppModel: ObservableObject {
         refreshVariableHintNow()
     }
 
-    private func findRequest(id: UUID) -> APIRequest? {
+    func findRequest(id: UUID) -> APIRequest? {
         for collection in collections {
             if let match = collection.request(withID: id) {
                 return match
@@ -2029,7 +2036,7 @@ final class AppModel: ObservableObject {
     /// 执行一次可撤销的集合树改动：改动成功后写盘、记录撤销快照（改动前的状态）、刷新侧栏。
     /// `body` 返回是否改了东西；改完和原来一样（比如原地移动）不算成功，不记撤销。
     @discardableResult
-    private func applyCollectionChange(named actionName: String, _ body: (inout [CollectionGroup]) -> Bool) -> Bool {
+    func applyCollectionChange(named actionName: String, _ body: (inout [CollectionGroup]) -> Bool) -> Bool {
         guard let store else {
             message = "请先新建或打开一个项目"
             return false
@@ -2068,6 +2075,13 @@ final class AppModel: ObservableObject {
                 try store.save(collection: collection)
             } catch {
                 writeError = describe(error)
+            }
+        }
+        // 快照里没有的集合（撤销「导入 OpenAPI / 导入 Postman」这类新增集合的操作）连文件一起删掉，
+        // 否则重新打开项目时 listCollections 又会把它读回来。写快照失败时不动磁盘，避免丢数据。
+        if writeError == nil {
+            for collection in collections where !snapshot.collections.contains(where: { $0.id == collection.id }) {
+                try? store.delete(collectionID: collection.id)
             }
         }
         collections = snapshot.collections

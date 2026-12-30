@@ -119,7 +119,11 @@ struct HelpView: View {
         ("打开项目", "⌘O"),
         ("新建请求", "⌘N"),
         ("导入 cURL…", "⇧⌘I"),
+        ("导入 OpenAPI…", "⇧⌘O"),
+        ("导入 Postman…", "⇧⌘P"),
+        ("导出 OpenAPI…", "⇧⌘E"),
         ("复制为 cURL", "⇧⌘C"),
+        ("复制为代码（cURL / Swift / Python / JS）", "编辑器按钮 ▾ / 编辑菜单"),
         ("显示历史…", "⇧⌘H"),
         ("凭证管理…", "⇧⌘K"),
         ("复制请求", "⌘D"),
@@ -152,6 +156,6 @@ struct HelpView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
-        .frame(width: 400, height: 340, alignment: .topLeading)
+        .frame(width: 440, height: 430, alignment: .topLeading)
     }
 }

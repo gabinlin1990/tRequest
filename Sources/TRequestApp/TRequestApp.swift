@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import TRequestCore
 
 /// 进程入口：先拦截 `--self-test`（无窗口、不激活 App），否则走正常 SwiftUI App。
 @main
@@ -72,6 +73,24 @@ struct TRequestApp: App {
             .keyboardShortcut("i", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil)
 
+            Button("导入 OpenAPI…") {
+                model.chooseOpenAPIImportFile()
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil)
+
+            Button("导入 Postman…") {
+                model.choosePostmanImportFile()
+            }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil)
+
+            Button("导出 OpenAPI…") {
+                model.beginOpenAPIExport()
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil)
+
             Button(model.selectedCount > 1 ? "制作 \(model.selectedCount) 项副本" : "制作副本") {
                 model.duplicateRequests(ids: model.selectedRequestIDs)
             }
@@ -128,6 +147,15 @@ struct TRequestApp: App {
                 model.copyDraftAsCurl()
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
+            .disabled(model.projectURL == nil || !model.draftIsPersisted)
+
+            Menu("复制为代码") {
+                ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
+                    Button(language.displayName) {
+                        model.copyDraftAsCode(language: language)
+                    }
+                }
+            }
             .disabled(model.projectURL == nil || !model.draftIsPersisted)
         }
 
