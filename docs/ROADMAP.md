@@ -57,8 +57,8 @@
 | **i18n**：App 层界面文案 zh-Hans + en 双语（`L10n.swift`：`L10n.t("中文", "English")` 调用点即表；`appLanguage` 设置 + 设置窗「语言」Picker：跟随系统 / 简体中文 / English；全 App 约 1250 处 `L10n.t`；`L10nTests` 21 项）；规则 / 英文术语表 / 未抽部分（Core 错误文案、AppUpdaterUI）见 `docs/I18N.md`、§ARCHITECTURE §15 | ✅ | P1 | 用户 · HIG |
 | **Cookie Jar + 响应 Cookie 查看**：Core `feat/cookie-jar` + App 接线 `feat/cookie-ui` 已落地（项目级 `.trequest/cookies.json`、自动管理 Cookie 开关（默认开）、设置里清空（带确认）、响应头 tab 顶部「Set-Cookie（N 条）」小节、HTTP / SSE / Runner / 历史重放都带 jar；见 §1）。仍缺「管理 Cookie…」窗口（逐条查看 / 删除） | ✅ / ⬜ | P2 | 竞品调研 |
 | 保存响应示例（响应快照 / example 存取） | ⬜ | P2 | 竞品调研 · PRD §7 |
-| CI：GitHub Actions（`scripts/test.sh` + 无窗口 bench） | ⬜ | P1 | 用户 · 工程化 |
-| 覆盖率统计（`llvm-cov`）+ 静态检查脚本（零依赖，放 `scripts/`） | ⬜ | P2 | 工程化 |
+| CI：GitHub Actions（`.github/workflows/ci.yml`：`test` job = `scripts/test.sh` + `scripts/lint.sh` + 非阻塞 `scripts/coverage.sh`；`app-build` job = `scripts/build-app.sh` + artifact；`docs/CI.md`） | ✅ / ⬜（仍缺无窗口 bench job、GitHub 上首次真跑验证） | P1 | 用户 · 工程化 |
+| 覆盖率统计（`scripts/coverage.sh`：`swift test --enable-code-coverage` + `llvm-cov`，基线行 57.21% / 区域 67.24% / 函数 60.02–60.06%）+ 静态检查脚本（`scripts/lint.sh`，零依赖，基线 0 失败 0 告警） | ✅ | P2 | 工程化 |
 | 记忆 / 性能收尾：P0-E 残留（binary 只存文件路径 + `schemaVersion` 迁移，去掉 base64 内嵌 JSON）、历史 / 撤销大 body 快照、辅助窗复用削峰、`AppModel` 拆分、行号尺 / tokenize 热点 | ⬜ | P1 | `docs/MEMORY.md` §6 |
 | 质量审计 P2 / P3 清理 + 无障碍完善（`accessibilityLabel` 全覆盖、表头排序、拖拽插入指示线、多选整组拖） | ⬜ | P1 / P2 | 审计 · HIG 调研 |
 | Developer ID 公证评估（公开放发前提；现 Apple Development + Hardened Runtime） | ⬜ | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
