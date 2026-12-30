@@ -270,20 +270,66 @@ struct RequestEditorView: View {
         model.draftBodyText = minified
     }
 
+    /// 认证 tab 的选项：本项目 `credentials/refs.json` 里的凭证，加上当前草稿引用但已不在列表里的 id（凭证已删除）。
+    private var authCredentialOptions: [AuthCredentialOption] {
+        var options: [AuthCredentialOption] = []
+        for ref in model.credentialRefs {
+            let summary = model.credentialSummary(id: ref.id)
+            let available = summary != nil
+            let name = summary?.name ?? ref.name
+            let displayName = name.isEmpty ? ref.id : name
+            let kindName = (summary?.kind ?? ref.kind).displayName
+            options.append(AuthCredentialOption(
+                id: ref.id,
+                title: available ? "\(displayName) · \(kindName)" : "\(displayName)（凭证已删除）"
+            ))
+        }
+        if let id = model.draftAuth.credentialID, !id.isEmpty,
+           !options.contains(where: { $0.id == id }) {
+            let name = model.credentialSummary(id: id)?.name ?? id
+            options.append(AuthCredentialOption(id: id, title: "\(name)（凭证已删除）"))
+        }
+        return options
+    }
+
     private var authEditor: some View {
         Form {
             Section("认证") {
-                Picker("类型", selection: authKindBinding) {
-                    Text("无").tag(0)
-                    Text("凭证引用").tag(1)
+                Picker("使用凭证", selection: authSelectionBinding) {
+                    Text("不使用认证").tag("")
+                    ForEach(authCredentialOptions) { option in
+                        Text(option.title).tag(option.id)
+                    }
                 }
-                if !model.draftAuth.isNone {
-                    TextField("凭证引用 ID", text: credentialIDBinding)
-                        .font(.system(.body, design: .monospaced))
+                if let id = model.draftAuth.credentialID, !id.isEmpty {
+                    if let summary = model.credentialSummary(id: id) {
+                        LabeledContent("名称", value: summary.name.isEmpty ? "—" : summary.name)
+                        LabeledContent("类型", value: summary.kind.displayName)
+                        LabeledContent("上次更新", value: summary.updatedAt.map { CredentialFormatting.timestamp($0) } ?? "—")
+                        Text(injectionHint(for: summary))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label(
+                            "凭证已删除，或本机凭证仓库里没有这个凭证（ID：\(id)）。请重新选择，或到「管理凭证…」里新建一条。",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button("新建凭证…") {
+                        model.requestNewCredential()
+                    }
+                    Button("管理凭证…") {
+                        CredentialManagerWindow.show(model: model)
+                    }
+                    Spacer()
                 }
             }
             Section {
-                Text("凭证真值只存在用户级凭证库里，项目文件里只记引用 ID（如 cred-xxx）。发送请求时附带认证会在 M2 凭证仓库上线后接通。")
+                Text("认证由本机凭证仓库注入：Basic → Authorization: Basic …；Bearer → Authorization: Bearer …；API Key → 自定义请求头或 query 参数。凭证真值加密存在本机（~/Library/Application Support/tRequest/vault/），项目里只记引用 ID；请求里手写了同名请求头 / 参数时以手写的为准。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -291,28 +337,37 @@ struct RequestEditorView: View {
         .formStyle(.grouped)
     }
 
-    private var authKindBinding: Binding<Int> {
-        Binding(
-            get: { model.draftAuth.isNone ? 0 : 1 },
-            set: { kind in
-                if kind == 0 {
-                    model.draftAuth = .none
-                } else {
-                    model.draftAuth = .credentialRef(model.draftAuth.credentialID ?? "")
-                }
+    private func injectionHint(for summary: CredentialSummary) -> String {
+        switch summary.kind {
+        case .basic:
+            return "发送时自动加请求头：Authorization: Basic <base64(用户名:密码)>"
+        case .bearer:
+            return "发送时自动加请求头：Authorization: Bearer <token>"
+        case .apiKey:
+            if let query = summary.queryParamName?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
+                return "发送时自动加 query 参数：\(query)=<key>"
             }
-        )
+            let header = (summary.headerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return "发送时自动加请求头：\(header.isEmpty ? AuthInjector.defaultAPIKeyHeaderName : header): <key>"
+        case .oauth2, .customHTTP:
+            return "这种凭证类型暂不支持自动注入"
+        }
     }
 
-    private var credentialIDBinding: Binding<String> {
+    private var authSelectionBinding: Binding<String> {
         Binding(
             get: { model.draftAuth.credentialID ?? "" },
-            set: { text in
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                model.draftAuth = trimmed.isEmpty ? .none : .credentialRef(trimmed)
+            set: { id in
+                model.draftAuth = id.isEmpty ? .none : .credentialRef(id)
             }
         )
     }
+}
+
+/// 认证 tab 下拉里的一项（引用 id + 显示标题）。
+private struct AuthCredentialOption: Identifiable, Hashable {
+    let id: String
+    let title: String
 }
 
 /// 请求体 JSON 编辑器的校验状态（小工具条上的那行提示）。

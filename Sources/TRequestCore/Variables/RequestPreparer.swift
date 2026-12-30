@@ -54,19 +54,23 @@ public struct RequestPreparation: Equatable, Sendable {
     public var body: Data?
     /// 没解析出来的占位符。
     public var unresolved: UnresolvedPlaceholders
+    /// 准备过程的提示（例如：请求里手写了同名请求头，认证注入被跳过）。
+    public var notes: [String]
 
     public init(
         method: HTTPMethod,
         url: URL,
         headers: [HeaderField] = [],
         body: Data? = nil,
-        unresolved: UnresolvedPlaceholders = UnresolvedPlaceholders()
+        unresolved: UnresolvedPlaceholders = UnresolvedPlaceholders(),
+        notes: [String] = []
     ) {
         self.method = method
         self.url = url
         self.headers = headers
         self.body = body
         self.unresolved = unresolved
+        self.notes = notes
     }
 
     public var unresolvedVariables: [String] { unresolved.variables }
@@ -104,20 +108,31 @@ public struct RequestPreparation: Equatable, Sendable {
 ///（优先级低于 `overrides`、高于环境变量），`VariableResolver` 与调用方都不用变。
 ///
 /// `{{cred:<id>}}` 属于凭证命名空间：不走普通变量，交给 `credentialProvider`
-///（M2 凭证仓库接入前为 nil，会原样保留并列进 `unresolved.credentials`）。
+///（没显式传时用 `credentials` 自动造一个，见 `CredentialPlaceholder`）；
+/// 凭证缺失 / 解不开时原样保留并列进 `unresolved.credentials`。
+///
+/// 认证注入（`APIAuthRef.credentialRef(id)`）在变量解析之后做，见 `AuthInjector`：
+/// 显式手写的同名请求头 / query 参数优先；凭证缺失记进 `unresolved.credentials`，不拦发送。
 public enum RequestPreparer {
 
     /// 用环境 + 覆盖变量准备请求。
+    ///
+    /// - Parameters:
+    ///   - credentialProvider: `{{cred:<id>}}` 占位符解析器（显式给了就用它，优先于 `credentials`）。
+    ///   - credentials: 凭证来源（`CredentialVault` / `CredentialTable`）；同时用于占位符和认证注入。
     public static func prepare(
         _ request: APIRequest,
         environment: APIEnvironment?,
         overrides: [String: String] = [:],
-        credentialProvider: VariableResolver.PlaceholderProvider? = nil
+        credentialProvider: VariableResolver.PlaceholderProvider? = nil,
+        credentials: CredentialProviding? = nil
     ) throws -> RequestPreparation {
-        try prepare(
+        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        return try prepare(
             request,
             resolver: VariableResolver(context: mergedContext(environment: environment, overrides: overrides),
-                                       extraProvider: credentialProvider)
+                                       extraProvider: placeholderProvider),
+            credentials: credentials
         )
     }
 
@@ -125,18 +140,25 @@ public enum RequestPreparer {
     public static func prepare(
         _ request: APIRequest,
         variables: [String: String],
-        credentialProvider: VariableResolver.PlaceholderProvider? = nil
+        credentialProvider: VariableResolver.PlaceholderProvider? = nil,
+        credentials: CredentialProviding? = nil
     ) throws -> RequestPreparation {
-        try prepare(
+        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        return try prepare(
             request,
-            resolver: VariableResolver(context: variables, extraProvider: credentialProvider)
+            resolver: VariableResolver(context: variables, extraProvider: placeholderProvider),
+            credentials: credentials
         )
     }
 
     /// 用现成的 `VariableResolver` 准备请求；解析过程中没解析出来的占位符会被收集起来。
+    ///
+    /// `credentials` 用来做认证注入（`request.auth` 引用的凭证按 id 取）；nil 时不注入，
+    /// 引用了凭证的请求会记进 `unresolved.credentials`。
     public static func prepare(
         _ request: APIRequest,
-        resolver base: VariableResolver
+        resolver base: VariableResolver,
+        credentials: CredentialProviding? = nil
     ) throws -> RequestPreparation {
         let diagnostics = VariableDiagnostics()
         var resolver = base
@@ -154,13 +176,6 @@ public enum RequestPreparer {
             let value = resolver.resolve(item.value)
             return URLQueryItem(name: key, value: value)
         }
-        if !extraQueryItems.isEmpty {
-            components.queryItems = (components.queryItems ?? []) + extraQueryItems
-        }
-
-        guard let url = components.url else {
-            throw HTTPClientError.invalidURL(rawURLString)
-        }
 
         // 请求头（后写的覆盖先写的，不区分大小写）。
         var headers: [HeaderField] = []
@@ -174,6 +189,24 @@ public enum RequestPreparer {
             setHeader(HeaderField(name: key, value: value), in: &headers)
         }
 
+        // 认证注入（在 URL / 请求头变量解析之后：比较的是最终名字；显式同名头 / 参数优先）。
+        let authOutcome = AuthInjector.inject(
+            auth: request.auth,
+            headers: headers,
+            queryItems: extraQueryItems,
+            credentials: credentials
+        )
+        headers = authOutcome.headers
+
+        let mergedQueryItems = (components.queryItems ?? []) + authOutcome.queryItems
+        if !mergedQueryItems.isEmpty {
+            components.queryItems = mergedQueryItems
+        }
+
+        guard let url = components.url else {
+            throw HTTPClientError.invalidURL(rawURLString)
+        }
+
         // 请求体（编码器内部也会走同一个 resolver，所以其中的未定义变量同样会被收集）。
         var bodyData: Data?
         if let encoded = try BodyEncoder.encode(request.body, resolver: resolver) {
@@ -183,6 +216,11 @@ public enum RequestPreparer {
             }
         }
 
+        var unresolvedCredentials = diagnostics.unresolvedCredentials
+        for id in authOutcome.unresolvedCredentials where !unresolvedCredentials.contains(id) {
+            unresolvedCredentials.append(id)
+        }
+
         return RequestPreparation(
             method: request.method,
             url: url,
@@ -190,25 +228,30 @@ public enum RequestPreparer {
             body: bodyData,
             unresolved: UnresolvedPlaceholders(
                 variables: diagnostics.unresolvedVariables,
-                credentials: diagnostics.unresolvedCredentials
-            )
+                credentials: unresolvedCredentials
+            ),
+            notes: authOutcome.notes
         )
     }
 
-    /// 只做占位符诊断：不编码请求体字节、不读 multipart 文件、不发请求。
+    /// 只做占位符诊断：不编码请求体字节、不读 multipart 文件、不发请求、不解密凭证以外的任何东西。
     ///
-    /// 给界面实时提示「未定义变量」用（例如当前草稿 + 当前环境）。扫描的字段与
-    /// `prepare` 一致：URL、启用的 query 的 key/value、启用的请求头 key/value、请求体里会被替换的文本。
+    /// 给界面实时提示「未定义变量 / 未解析凭证」用（例如当前草稿 + 当前环境）。扫描的字段与
+    /// `prepare` 一致：URL、启用的 query 的 key/value、启用的请求头 key/value、请求体里会被替换的文本，
+    /// 以及 `request.auth` 引用的凭证在不在。
     public static func diagnose(
         _ request: APIRequest,
         environment: APIEnvironment? = nil,
         overrides: [String: String] = [:],
-        credentialProvider: VariableResolver.PlaceholderProvider? = nil
+        credentialProvider: VariableResolver.PlaceholderProvider? = nil,
+        credentials: CredentialProviding? = nil
     ) -> UnresolvedPlaceholders {
-        diagnose(
+        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        return diagnose(
             request,
             resolver: VariableResolver(context: mergedContext(environment: environment, overrides: overrides),
-                                       extraProvider: credentialProvider)
+                                       extraProvider: placeholderProvider),
+            credentials: credentials
         )
     }
 
@@ -216,13 +259,23 @@ public enum RequestPreparer {
     public static func diagnose(
         _ request: APIRequest,
         variables: [String: String],
-        credentialProvider: VariableResolver.PlaceholderProvider? = nil
+        credentialProvider: VariableResolver.PlaceholderProvider? = nil,
+        credentials: CredentialProviding? = nil
     ) -> UnresolvedPlaceholders {
-        diagnose(request, resolver: VariableResolver(context: variables, extraProvider: credentialProvider))
+        let placeholderProvider = credentialProvider ?? CredentialPlaceholder.makeProvider(credentials: credentials)
+        return diagnose(
+            request,
+            resolver: VariableResolver(context: variables, extraProvider: placeholderProvider),
+            credentials: credentials
+        )
     }
 
     /// 用现成的 `VariableResolver` 做占位符诊断。
-    public static func diagnose(_ request: APIRequest, resolver: VariableResolver) -> UnresolvedPlaceholders {
+    public static func diagnose(
+        _ request: APIRequest,
+        resolver: VariableResolver,
+        credentials: CredentialProviding? = nil
+    ) -> UnresolvedPlaceholders {
         let diagnostics = VariableDiagnostics()
         var resolver = resolver
         resolver.diagnostics = diagnostics
@@ -238,9 +291,16 @@ public enum RequestPreparer {
         }
         scanBody(request.body, resolver: resolver)
 
+        // 认证引用：只看凭证在不在（不解密，不碰主密钥以外的东西）。
+        let auth = AuthInjector.inject(auth: request.auth, credentials: credentials)
+        var unresolvedCredentials = diagnostics.unresolvedCredentials
+        for id in auth.unresolvedCredentials where !unresolvedCredentials.contains(id) {
+            unresolvedCredentials.append(id)
+        }
+
         return UnresolvedPlaceholders(
             variables: diagnostics.unresolvedVariables,
-            credentials: diagnostics.unresolvedCredentials
+            credentials: unresolvedCredentials
         )
     }
 

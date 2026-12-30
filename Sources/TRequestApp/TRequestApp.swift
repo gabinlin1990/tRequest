@@ -159,6 +159,14 @@ struct TRequestApp: App {
                 EnvironmentManagerWindow.show(model: model)
             }
             .disabled(model.projectURL == nil)
+
+            Divider()
+
+            // 凭证仓库是用户级的（跨项目共享），不依赖打开项目。
+            Button("凭证管理…") {
+                CredentialManagerWindow.show(model: model)
+            }
+            .keyboardShortcut("k", modifiers: [.command, .shift])
         }
 
         // 显示 → 显示历史…（独立窗口：列表 / 搜索 / 详情 / 重新发送 / 载入到编辑器 / 清空）

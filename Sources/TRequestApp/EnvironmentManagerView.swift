@@ -184,7 +184,7 @@ struct EnvironmentManagerView: View {
                     valuePlaceholder: "值"
                 )
 
-                Text("请求（URL / 参数 / 请求头 / 请求体）里写 {{变量名}} 引用这里启用的变量。值为空也算已定义（替换成空串）；取消勾选就等于没定义。{{cred:id}} 留给凭证仓库（M2 接入），现在会原样保留并提示未解析。")
+                Text("请求（URL / 参数 / 请求头 / 请求体）里写 {{变量名}} 引用这里启用的变量。值为空也算已定义（替换成空串）；取消勾选就等于没定义。{{cred:id}} 由凭证仓库解析（环境 → 凭证管理…）。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

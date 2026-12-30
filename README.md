@@ -23,7 +23,13 @@
 
 ## 环境与变量
 
-请求里的 `{{变量名}}` 用当前环境的启用变量替换（URL / 参数 / 请求头 / 请求体）。环境在菜单「**环境 → 管理环境…**」里编辑，存项目的 `environments/<id>.json`（随 Git 走）；当前选哪个环境按项目记在 `.trequest/state.json`（不进 Git）。没定义的变量会在请求区顶部用一行小字提示、发送时原样保留；`{{cred:id}}` 留给凭证仓库（M2）。
+请求里的 `{{变量名}}` 用当前环境的启用变量替换（URL / 参数 / 请求头 / 请求体）。环境在菜单「**环境 → 管理环境…**」里编辑，存项目的 `environments/<id>.json`（随 Git 走）；当前选哪个环境按项目记在 `.trequest/state.json`（不进 Git）。没定义的变量会在请求区顶部用一行小字提示、发送时原样保留；`{{cred:id}}` 由凭证仓库解析（见下）。
+
+## 凭证仓库（M2 第一版）
+
+凭证真值只存在用户级加密仓库 `~/Library/Application Support/tRequest/vault/credentials.json`：Basic / Bearer / API Key 的 secret 用 AES-256-GCM 单独加密（nonce 每次随机，凭证 ID 作附加认证数据），主密钥 32 字节存系统钥匙串（service `io.github.gabinlin1990.trequest.vault`、account `master-key`）；项目 `credentials/refs.json` 只记 ID、名称、类型、注入位置这些元数据，**绝不含明文**，随 Git 走。
+
+菜单「**环境 → 凭证管理…**」（⇧⌘K）打开凭证窗口新建 / 编辑 / 删除凭证（默认遮罩，可切「显示明文」）；请求编辑区「**认证**」tab 用「使用凭证」下拉引用本项目里的凭证（或「新建凭证…」「管理凭证…」）。发送时自动注入：Basic → `Authorization: Basic base64(用户名:密码)`、Bearer → `Authorization: Bearer <token>`、API Key → 自定义请求头（默认 `X-API-Key`）或 query 参数；**请求里手写了同名请求头 / 参数时以手写的为准**（不覆盖，准备结果里记一条提示）。凭证被删或本机没有时，请求照常发（不带认证头），请求区顶部提示「未解析凭证：id」。`{{cred:<id>}}` 也能用：Bearer → token、API Key → key、Basic → `base64(用户名:密码)`。同一凭证按 ID 查，改一处（改名 / 换 token）所有引用它的请求下次发送就生效。OAuth2 PKCE 与自定义 HTTP 凭证提供者留到后续版本。
 
 ## 在 Xcode 里运行（推荐）
 

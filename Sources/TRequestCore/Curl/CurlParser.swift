@@ -237,7 +237,7 @@ public enum CurlParser {
             }
             let token = Data(pair.utf8).base64EncodedString()
             headers.append(KeyValueItem(key: "Authorization", value: "Basic \(token)"))
-            addWarning("-u 已转成 Authorization: Basic 请求头：base64 解码后就是明文账号密码，会随请求存进项目文件（项目约定凭证不落明文，建议导入后改成 {{变量}} 引用；M2 凭证仓库接入后改用凭证引用）")
+            addWarning("-u 已转成 Authorization: Basic 请求头：base64 解码后就是明文账号密码，会随请求存进项目文件（项目约定凭证不落明文，建议导入后改用凭证引用：认证 tab → 新建凭证）")
         }
 
         func applyMaxTime(_ value: String) {
