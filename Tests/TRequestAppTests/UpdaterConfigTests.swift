@@ -152,5 +152,23 @@ final class UpdaterConfigTests: XCTestCase {
         XCTAssertTrue(AppUpdaterSupport.prepareAutoCheckPreference(defaults: defaults))
         XCTAssertTrue(AppUpdaterSupport.isAutoCheckEnabled(defaults: defaults))
     }
+
+    /// 设置页「更新」区的文案跟随 app 内语言（#111 QA 第三轮：English 下不再残留「自动检查更新 / 检查更新… / 版本」）。
+    func testSettingsUpdaterStringsFollowAppLanguage() {
+        defer { L10n.setLanguageOverride(.simplifiedChinese) }
+        L10n.setLanguageOverride(.simplifiedChinese)
+        XCTAssertEqual(AppUpdaterSupport.settingsAutoCheckLabel, "自动检查更新")
+        XCTAssertEqual(AppUpdaterSupport.settingsCheckNowTitle, "检查更新…")
+        XCTAssertTrue(AppUpdaterSupport.settingsVersionText().hasPrefix("版本 "))
+
+        L10n.setLanguageOverride(.english)
+        let english = UpdaterStrings.english
+        XCTAssertEqual(AppUpdaterSupport.settingsAutoCheckLabel, english.settingsAutoCheckLabel)
+        XCTAssertEqual(AppUpdaterSupport.settingsCheckNowTitle, english.settingsCheckNowButton)
+        XCTAssertTrue(AppUpdaterSupport.settingsVersionText().hasPrefix("Version "))
+        for text in [AppUpdaterSupport.settingsAutoCheckLabel, AppUpdaterSupport.settingsCheckNowTitle, AppUpdaterSupport.settingsVersionText()] {
+            XCTAssertFalse(text.contains("更新") || text.contains("版本"), "英文界面不应残留中文：\(text)")
+        }
+    }
 }
 #endif

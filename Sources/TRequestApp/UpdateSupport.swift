@@ -115,12 +115,14 @@ enum AppUpdaterSupport {
     /// 设置页「更新」区的文案与版本文案（与原先 `UpdaterSettingsModel` 显示的一致）。
     ///
     /// `settings-helper` 子进程不能创建 `UpdaterController`（更新面板属于主进程）→ 只取纯文案 / 纯格式化：
-    /// 文案默认 `UpdaterStrings()`（简体中文，与原先一致），版本号读 `makeConfiguration()` 的当前版本 + Info.plist 构建号。
-    static var settingsAutoCheckLabel: String { UpdaterStrings().settingsAutoCheckLabel }
-    static var settingsCheckNowTitle: String { UpdaterStrings().settingsCheckNowButton }
+    /// 文案跟随 app 内语言（`L10n.isChinese`）：中文用 `UpdaterStrings()`，英文用 `UpdaterStrings.english`；
+    /// 版本号读 `makeConfiguration()` 的当前版本 + Info.plist 构建号。
+    static var settingsStrings: UpdaterStrings { L10n.isChinese ? UpdaterStrings() : .english }
+    static var settingsAutoCheckLabel: String { settingsStrings.settingsAutoCheckLabel }
+    static var settingsCheckNowTitle: String { settingsStrings.settingsCheckNowButton }
 
     static func settingsVersionText(bundle: Bundle = .main) -> String {
-        let strings = UpdaterStrings()
+        let strings = settingsStrings
         let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
         return strings.format(strings.settingsVersionFormat, [makeConfiguration().currentVersionProvider(), build])
     }
