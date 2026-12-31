@@ -20,7 +20,8 @@ enum AppUpdaterSupport {
     static let expectedTeamIdentifier = "47P7D42GZW"
     static let githubOwner = "gabinlin1990"
     static let githubRepo = "tRequest"
-    /// 启动后延迟多久做自动检查（秒）；「24 小时内最多自动查一次」由 AppUpdater 的时间戳 / 偏好管。
+    /// 启动后延迟多久做自动检查（秒，仅当用户打开了「自动检查更新」才会排这一枪）；
+    /// 「24 小时内最多自动查一次」由 AppUpdater 的时间戳 / 偏好管。
     static let autoCheckDelay: TimeInterval = 1.5
 
     /// 更新检查源：GitHub Releases（`releases/latest/download/appcast.json`）。Gitee 修复留待有镜像后再加。
@@ -55,11 +56,54 @@ enum AppUpdaterSupport {
     /// 懒加载：`--self-test` 在 App 启动前就 exit，不会碰到这里。
     static let shared: UpdaterController = UpdaterController(configuration: makeConfiguration())
 
-    /// 启动后延迟 1.5 秒自动检查（照 tShot）：距上次检查不足 24h 不查；设置里关了「自动检查更新」
-    /// 或点过「不再提醒」时跳过；没新版 / 失败都静默。手动「检查更新…」不受影响。
+    /// 启动时是否该自动检查更新（**默认关**，见 `prepareAutoCheckPreference`）。
+    ///
+    /// 为什么默认关（2026-12-31 基准 `93a9800`，docs/bench/REPORT-20261231.md §4.1）：
+    /// 启动后 1.5 s 的自动检查会让进程第一次初始化 CFNetwork / URLSession，带来约 **+30 MB**
+    /// 的驻留（实测冷启 43 MB → 74 MB，且请求走系统代理时会挂住十几秒不回落），冷启空载直接超 70 MB 硬线；
+    /// 而这只是一次检查更新的后台动作，不该由「启动」替用户发起。
+    ///
+    /// 现在改为**首次运行默认写入「不再提醒（= 不做自动检查）」偏好**、启动路径完全不联网；
+    /// 用户在设置里打开「自动检查更新」后照旧（延迟 `autoCheckDelay` 秒、24 小时内最多一次），
+    /// 菜单「检查更新…」随时可手动查。AppUpdater 每次抓取结束都会 `finishTasksAndInvalidate()`，
+    /// 这里不用再补 invalidate；CFNetwork 的 ~30 MB 是进程首次用网络的固定成本，延迟/收尾都还不回去。
+    ///
+    /// 返回值只给单测用：返回「确保默认偏好之后，是否允许启动自动检查」。
+    @discardableResult
+    static func prepareAutoCheckPreference(defaults: UserDefaults = .standard) -> Bool {
+        let configuration = makeConfiguration(defaults: defaults)
+        // 偏好快照还没落盘 = 首次运行 / 老版本升级上来 → 默认关闭自动检查。
+        if defaults.data(forKey: configuration.preferencesKey) == nil {
+            var preferences = UpdatePreferencesStore.load(defaults: defaults, key: configuration.preferencesKey)
+            preferences.autoRemindersDisabled = true
+            UpdatePreferencesStore.save(preferences, defaults: defaults, key: configuration.preferencesKey)
+        }
+        return !UpdatePreferencesStore.load(defaults: defaults, key: configuration.preferencesKey).autoRemindersDisabled
+    }
+
+    /// 设置页开关的当前值（= 自动检查更新是否打开；与 `prepareAutoCheckPreference` 同一份偏好）。
+    static func isAutoCheckEnabled(defaults: UserDefaults = .standard) -> Bool {
+        let configuration = makeConfiguration(defaults: defaults)
+        return !UpdatePreferencesStore.load(defaults: defaults, key: configuration.preferencesKey).autoRemindersDisabled
+    }
+
+    /// 设置页开关写入（同时更新 AppUpdater 的偏好：关掉 = 「不再提醒」，手动「检查更新…」仍可用）。
+    static func setAutoCheckEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        let configuration = makeConfiguration(defaults: defaults)
+        var preferences = UpdatePreferencesStore.load(defaults: defaults, key: configuration.preferencesKey)
+        preferences.autoRemindersDisabled = !enabled
+        UpdatePreferencesStore.save(preferences, defaults: defaults, key: configuration.preferencesKey)
+    }
+
+    /// 启动后延迟 `autoCheckDelay` 秒自动检查更新：仅当用户在设置里打开了「自动检查更新」才排这一枪
+    /// （默认关 → 冷启不联网，见 `prepareAutoCheckPreference`）。距上次检查不足 24h、点过「不再提醒」
+    /// 都由 AppUpdater 的 `autoCheckIfDue()` 再判一次；没新版 / 失败都静默。手动「检查更新…」不受影响。
     static func scheduleAutoCheckAfterLaunch() {
+        let enabled = prepareAutoCheckPreference()
+        guard enabled else { return }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(autoCheckDelay * 1_000_000_000))
+            guard isAutoCheckEnabled() else { return }
             shared.autoCheckIfDue()
         }
     }

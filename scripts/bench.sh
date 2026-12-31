@@ -595,22 +595,26 @@ run_gui_pretty() {
     "$HELPER" ax-wait-text "$APP_PID" "200" 12000 --exact --since-ns "$pressed" > "$TMP/status.json" || { stop_app; return 1; }
     [[ "$(jget "$TMP/status.json" 'd["matched"]')" == "True" ]] || { stop_app; return 1; }
     local raw_ns; raw_ns="$("$HELPER" now-ns)"
-    "$HELPER" ax-wait-textarea-minlen "$APP_PID" 100000 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_app; return 1; }
+    # 默认渲染上限 32,000 字符（ResponseTextRenderPolicy）：等文本区出现并填满（>= 20,000 字符）就算 Raw 渲染完成。
+    "$HELPER" ax-wait-textarea-minlen "$APP_PID" 20000 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_app; return 1; }
     [[ "$(jget "$TMP/rawload.json" 'd["matched"]')" == "True" ]] || { stop_app; return 1; }
     sleep 1
     "$HELPER" rusage "$APP_PID" > "$TMP/rawusage.json" || { stop_app; return 1; }
     local raw_fp raw_rss
     raw_fp="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(round(d["footprint_bytes"]/1048576.0,2))' "$TMP/rawusage.json")"
     raw_rss="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(round(d["rss_bytes"]/1048576.0,2))' "$TMP/rawusage.json")"
-    "$HELPER" ax-textarea-len "$APP_PID" > "$TMP/talen.json" || { stop_app; return 1; }
-    local raw_len; raw_len="$(jget "$TMP/talen.json" 'd["max_len"]')"
+    "$HELPER" ax-textarea-hash "$APP_PID" > "$TMP/talen.json" || { stop_app; return 1; }
+    local raw_len raw_hash
+    raw_len="$(jget "$TMP/talen.json" 'd["max_len"]')"
+    raw_hash="$(jget "$TMP/talen.json" 'd["hash"]')"
     "$HELPER" sample "$APP_PID" 4000 100 > "$TMP/pretty-sample.json" &
     local sample_job=$!
     if ! "$HELPER" ax-press "$APP_PID" "Pretty" > "$TMP/press.json"; then
       wait "$sample_job" || true; stop_app; return 1
     fi
     local ppressed; ppressed="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
-    if ! "$HELPER" ax-wait-textarea-change "$APP_PID" "$raw_len" 6000 --since-ns "$ppressed" > "$TMP/prettywait.json"; then
+    # Raw / Pretty 都按 32,000 字符渲染 → 长度可能相同，所以按「文本内容哈希变了」判断渲染完成。
+    if ! "$HELPER" ax-wait-textarea-hash-change "$APP_PID" "$raw_hash" 0 6000 --since-ns "$ppressed" > "$TMP/prettywait.json"; then
       wait "$sample_job" || true; stop_app; return 1
     fi
     local pmatched; pmatched="$(jget "$TMP/prettywait.json" 'd["matched"]')"
@@ -628,6 +632,19 @@ run_gui_pretty() {
     local cpu_d cpu_pk
     cpu_d="$(jget "$TMP/pretty-sample.json" 'd["cpu_delta_s"]')"
     cpu_pk="$(jget "$TMP/pretty-sample.json" 'd["cpu_peak_pct"]')"
+    # 可选：点「显示全部」渲染完整 Pretty 文本（默认上限之外的展开路径），量 opt-in 的峰值占用。
+    local expanded_fp="" expanded_len=0
+    "$HELPER" ax-press "$APP_PID" "显示全部" > "$TMP/expand.json" || { stop_app; return 1; }
+    if [[ "$(jget "$TMP/expand.json" 'd["pressed"]')" == "True" ]]; then
+      local expand_ns; expand_ns="$("$HELPER" now-ns)"
+      "$HELPER" ax-wait-textarea-minlen "$APP_PID" 100000 8000 --since-ns "$expand_ns" > "$TMP/expandwait.json" || { stop_app; return 1; }
+      if [[ "$(jget "$TMP/expandwait.json" 'd["matched"]')" == "True" ]]; then
+        sleep 1
+        "$HELPER" rusage "$APP_PID" > "$TMP/expandedusage.json" || { stop_app; return 1; }
+        expanded_fp="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(round(d["footprint_bytes"]/1048576.0,2))' "$TMP/expandedusage.json")"
+        expanded_len="$(jget "$TMP/expandwait.json" 'd["max_len"]')"
+      fi
+    fi
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
       rt_ms="$rt" \
@@ -639,13 +656,15 @@ run_gui_pretty() {
       raw_text_len="$raw_len" \
       pretty_text_len="$pretty_len" \
       peak_footprint_mb="$peak" \
+      expanded_footprint_mb="${expanded_fp:-0}" \
+      expanded_text_len="$expanded_len" \
       raw_delta_mb="$(sub "$raw_fp" "$base_fp")" \
       pretty_delta_mb="$(sub "$pretty_fp" "$raw_fp")" \
       peak_delta_mb="$(sub "$peak" "$raw_fp")" \
       cpu_s="$cpu_d" \
       cpu_peak_pct="$cpu_pk"
   done
-  write_scenario "$name" ok "本地 /big（200,070 字节紧凑 JSON）：默认 Raw 加载后记 raw_footprint；AXPress「Pretty」→ AXTextArea 文本变化为渲染完成；rt=按下→文本变化（30ms 轮询；高亮绘制在变化之后，峰值采样 100ms 覆盖 4s）"
+  write_scenario "$name" ok "本地 /big（200,070 字节紧凑 JSON）：默认 Raw 按渲染上限 32,000 字符显示（ResponseTextRenderPolicy）→ 记 raw_footprint；AXPress「Pretty」→ 文本内容哈希变化为渲染完成；rt=按下→内容变化（30ms 轮询，高亮绘制在其后，峰值采样 100ms 覆盖 4s）；点「显示全部」后 expanded_footprint=渲染完整 Pretty（290,914 字符）的 footprint"
 }
 
 run_gui_history() {

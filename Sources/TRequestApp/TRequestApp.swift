@@ -299,7 +299,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        // 启动后延迟 1.5 秒自动检查更新（24h 内最多一次；设置里可关；失败静默）——见 UpdateSupport.swift
+        // 更新：默认**不**在启动时自动检查（冷启不联网）；用户打开「自动检查更新」后才延迟 1.5 秒检查
+        //（24h 内最多一次；失败静默）。手动「检查更新…」随时可用——见 UpdateSupport.swift
         AppUpdaterSupport.scheduleAutoCheckAfterLaunch()
     }
 

@@ -17,9 +17,11 @@ struct SettingsView: View {
     @State private var showClearCookiesConfirm = false
     /// 网络区状态（代理 / 客户端证书 / TLS 选项；密码存 Keychain）。
     @StateObject private var networkModel = NetworkSettingsModel()
-    /// 更新区状态：自动检查开关读写 AppUpdater 的偏好（`tRequest.update.preferences.v1` 的
-    /// `autoRemindersDisabled` 反向）、版本号、手动检查入口。
+    /// 更新区状态：版本号、标签、手动检查入口（自动检查开关读写 AppUpdater 的偏好
+    /// `tRequest.update.preferences.v1` 的 `autoRemindersDisabled` 反向；默认关，见 `AppUpdaterSupport`）。
     @StateObject private var updater: UpdaterSettingsModel
+    /// 「自动检查更新」开关当前值（默认关：启动不联网检查，见 `AppUpdaterSupport.prepareAutoCheckPreference`）。
+    @State private var autoCheckEnabled = AppUpdaterSupport.isAutoCheckEnabled()
 
     init() {
         _updater = StateObject(wrappedValue: UpdaterSettingsModel(controller: AppUpdaterSupport.shared))
@@ -46,8 +48,17 @@ struct SettingsView: View {
             cookieSection
             NetworkSettingsSection(model: networkModel)
             Section(L10n.t("更新", "Updates")) {
-                Toggle(updater.autoCheckLabel, isOn: $updater.automaticallyChecksForUpdates)
-                Text(updater.hintText)
+                Toggle(updater.autoCheckLabel, isOn: Binding(
+                    get: { autoCheckEnabled },
+                    set: { newValue in
+                        autoCheckEnabled = newValue
+                        AppUpdaterSupport.setAutoCheckEnabled(newValue)
+                    }
+                ))
+                Text(L10n.t(
+                    "默认关闭：启动时不联网检查。打开后启动 1.5 秒后自动检查（24 小时内最多一次）；也可以随时用下面的「检查更新…」手动检查。",
+                    "Off by default, so launch makes no network calls. When on, checks shortly after launch (at most once every 24 hours). Use Check for Updates… below at any time."
+                ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {

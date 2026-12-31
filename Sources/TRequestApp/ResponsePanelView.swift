@@ -792,7 +792,7 @@ struct ResponsePanelView: View {
                 .disabled(text.isEmpty || mode == .tree)
                 .help(mode == .tree
                       ? L10n.t("树状视图下请用右键菜单复制路径 / 值，或双击叶子复制值", "In tree view, right-click to copy a path or value, or double-click a leaf to copy its value")
-                      : L10n.t("复制当前显示的文本", "Copy the text currently shown"))
+                      : L10n.t("复制当前显示方式的完整文本（Raw / Pretty / Text，最多 200,000 字符）", "Copy the full text for the current display mode (Raw / Pretty / Text, up to 200,000 characters)"))
 
                 Button {
                     saveResponseBody()
@@ -840,34 +840,37 @@ struct ResponsePanelView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                // 大响应默认只渲染前 32,000 个字符 + 「显示全部」（见 ResponseTextRenderPolicy）：
+                // 换响应 / 换显示方式时用 `.id` 重建，展开状态回到默认上限。
+                let renderIdentity = "\(response.body.fileURL.path)|\(mode.rawValue)|\(state.isPretty)"
                 switch mode {
                 case .pretty:
-                    CodeTextEditor(
-                        text: .constant(state.text),
+                    RenderedResponseText(
+                        text: state.text,
                         fontSize: editorFontSize,
-                        isEditable: false,
                         highlight: state.isPretty ? .json : .none,
                         showLineNumbers: showLineNumbers,
                         wrapsLines: false
                     )
+                    .id(renderIdentity)
                 case .raw:
-                    CodeTextEditor(
-                        text: .constant(state.text),
+                    RenderedResponseText(
+                        text: state.text,
                         fontSize: editorFontSize,
-                        isEditable: false,
                         highlight: .none,
                         showLineNumbers: showLineNumbers,
                         wrapsLines: false
                     )
+                    .id(renderIdentity)
                 case .text:
-                    CodeTextEditor(
-                        text: .constant(state.text),
+                    RenderedResponseText(
+                        text: state.text,
                         fontSize: editorFontSize,
-                        isEditable: false,
                         highlight: .none,
                         showLineNumbers: false,
                         wrapsLines: true
                     )
+                    .id(renderIdentity)
                 case .tree:
                     EmptyView()
                 }

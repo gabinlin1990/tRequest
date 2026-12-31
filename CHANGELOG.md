@@ -5,6 +5,36 @@
 
 ## [Unreleased]
 
+### 内存修复：冷启默认不自动检查更新 + 响应文本渲染上限 32k + 历史窗轻量文本（`perf/memory-fix`）
+
+按 2026-12-31 基准（`93a9800`，`docs/bench/REPORT-20261231.md`）的超预算项逐项修；复测见 `docs/bench/REPORT-20261231-r2.md` 与 `docs/bench/3f9a397-20261231.json`。
+
+**1. 冷启默认不在启动时自动检查更新（`Sources/TRequestApp/UpdateSupport.swift`、`AppWindows.swift`、`TRequestApp.swift`）**
+- 根因确认：冷启后 ~1.5 s 的自动检查（`UpdaterController.autoCheckIfDue`）让进程第一次初始化 CFNetwork/URLSession，实测驻留 +~30 MB 且请求走系统代理卡住时 30 s 都不还（`73.4 MB` 一直停着）。改成默认关，启动路径完全不联网。
+- 首次运行（`tRequest.update.preferences.v1` 快照不存在）写入 `autoRemindersDisabled = true`（= 不自动检查 / 不再提醒）；`scheduleAutoCheckAfterLaunch()` 只在用户打开「自动检查更新」时才延迟 1.5 s 调 `autoCheckIfDue()`（24h 内最多一次，仍由 AppUpdater 判）。
+- 设置（⌘,）→「更新」开关改绑 `AppUpdaterSupport.isAutoCheckEnabled / setAutoCheckEnabled`（读写同一份 AppUpdater 偏好），文案写明「默认关闭：启动时不联网检查；打开后启动 1.5 秒自动检查（24 小时内最多一次）；手动检查更新随时可用」。菜单「检查更新…」不受影响（`force = true` 不读这个偏好）。AppUpdater 0.1.0 每次 fetch 结束本就 `finishTasksAndInvalidate()`，无需另加。
+- 实测：冷启 12 s 稳态 **40.1–48.0 MB**（多次手动复测；修前 74.77）。⚠️ 另有一项与本改动无关的系统行为：AppKit 在窗口激活时激活输入法（TSM）上下文，约 1.5 s 后由 HIToolbox 为输入法安装菜单（栈 `ActivateTSMDocument_GetMenu_TimerHandler → IMKClient_Modern menuWithCompletionHandler → CreateMenuData`），会留 ~35 MB `Malloc Large (empty)`（旧构建同样复现）。本次 bench 全量复测 12 个进程都撞上它，绝对值因此整体 +~35 MB，见报告复测节。
+
+**2. 响应文本区渲染上限 32,000 字符 + 「显示全部 / 收起」（新 `Sources/TRequestApp/ResponseTextRenderPolicy.swift`、`ResponseTextView.swift`；改 `ResponsePanelView.swift`）**
+- 根因：响应文本走只读 `NSTextView`（TextKit 1）+ 行号尺，200 KB 紧凑 JSON（195,894 字符单行）的文本视图布局 + 绘制实测约 +46 MB（分段：读文本 +5.5、textStorage +1.4、`sizeToFit` 布局 +9.8、绘制 ~+30），不是解析（Core `prettyJSON` ~31 ms）。
+- 新 `RenderedResponseText` 把 Pretty / Raw / Text 三种模式统一包一层：默认只把前 **32,000 字符**交给 `CodeTextEditor`，超过时顶部提示条「响应较大：仅显示前 32,000 个字符（共 N 个字符）」+「显示全部」按钮（tooltip 给估算增量 MB），展开后变「已显示全部 N 个字符」+「收起」。小响应（≤32k）行为完全不变（无提示条）；Raw 仍默认不解析 JSON；「复制」仍取当前模式的完整文本（≤200,000 字符）；换响应 / 换显示方式用 `.id` 重建，展开状态自动回到默认上限。
+- 实测（bench `/big`）：Raw 增量 **+45.60 → +20.96 MB**（`raw_text_len` 195,894 → 32,000）；Pretty 再增 +26.94 → +21.86 MB（32k 字符的 Pretty ≈ 1,300 行仍会给 NSTextView 的文档层拉一块 ~22 MB 的 IOSurface，列为遗留）；点「显示全部」opt-in 渲染完整 290,914 字符 Pretty 的占用 169.27 MB（`expanded_*` 新指标）。
+
+**3. 历史窗详情不再用 NSTextView（`Sources/TRequestApp/HistoryView.swift`）**
+- 详情里两处 `CodeTextEditor`（请求体 / 响应预览，TextKit 1）换成轻量 SwiftUI 只读文本块 `HistoryTextBlock`（等宽、可选中、折行、滚动容器不变；侧栏 List 保持原样）。
+- 泄露排查：`leaks` 报 **0 leaks**；第二次开窗只 +0.7 MB；`malloc_zone_pressure_relief` 对关窗后的残留无效 → 残留是一次性 SwiftUI/AppKit 视图图缓存，不是可清引用。同一台机单独复测：开窗增量 +16.85 → +14.61 MB、关窗残留 +14.1 → +11.58 MB（全量 bench 流程下为 +17.47 / +14.56）。未达到「关窗回落 ≥ 2/3」。
+
+**4. 自动保存触发的版本快照改后台串行队列（`AppModel.swift`、`AppModel+VersionHistory.swift`）**
+- `captureVersionSnapshot(coalescable:)` 的自动保存类快照丢到专用串行队列（`VersionStoreBox` @unchecked Sendable 包一层），不再在发请求成功 / 编辑防抖的主线程回调里同步扫盘 + sha256 + 写 blob；完成后回主线程刷 `versionSnapshotCount` / `versionRevision`。显式动作（打开项目 / ⌘S / 删除前 / 撤销 / 恢复）仍在主线程同步拿结果，经同一队列 `sync` 与后台任务互斥。单测可 `versionSnapshotCapturesInBackground = false`（既有 `VersionHistoryAppModelTests` 用这个保持同步断言）。
+
+**5. bench 适配（`scripts/bench_helper.swift`、`scripts/bench.sh`）**
+- helper 新增 `ax-textarea-hash` / `ax-wait-textarea-hash-change`（Raw 与 Pretty 都按 32k 渲染时长度相同，按文本内容哈希判断「Pretty 渲染完成」）；`run_gui_pretty` 等 `>= 20,000` 字符即算 Raw 完成，并新增「显示全部」步骤记录 `expanded_footprint_mb` / `expanded_text_len`。
+- 2026-12-31 全量复测（`3f9a397`，屏幕已解锁，App 构建 `bash scripts/build-app.sh` 82.8 s，二进制 sha `d6733653…`，`bench.sh --skip-build` 跑 3 轮/场景）：10 场景全部 `ok`；`scripts/test.sh` **2037 tests / 0 fail**，`--self-test` 12/12（峰值 4.69 MB）。报告里的绝对值受上面说的输入法菜单事件影响整体 +~35 MB，逐场景增量才是同比口径 —— 详见 `docs/bench/REPORT-20261231-r2.md`。
+
+**测试**：App 511 → **524**（+13：`UpdaterConfigTests` +2 默认关 / 保留用户已有选择；新 `ResponseTextRenderPolicyTests` 9 项：小文本原样、恰好上限不截、超限取前缀、显示全部、小文本不标展开、自定义上限 / 0 上限、Character 计数不劈 emoji、估算 MB、千分位；`VersionHistoryAppModelTests` +2 后台自动保存快照完成刷新 / 显式保存仍同步）；Core 1513 不变；总数 2024 → **2037**。`bash scripts/test.sh` 全绿、`scripts/lint.sh` 0 严重 0 告警、`xcodebuild -scheme TRequestApp build` 0 warning。
+
+**文档**：本 CHANGELOG、`docs/bench/3f9a397-20261231.json` + `REPORT-20261231-r2.md`、`docs/MEMORY.md`（N2 / R9 / 场景定义 / §5.3 复测与前后对比）、`README.md` / `README.en.md`（更新器节：默认不自动检查）、`docs/ARCHITECTURE.md`（更新器接入 + 响应文本渲染上限段）、`docs/ROADMAP.md`（性能收尾行）。
+
 ### 体验修复：侧栏可见操作按钮 + 顶栏布局（`fix/ui-buttons-toolbar`）
 
 用户实机反馈（2026-12-31 09:16）三条：①「这也太依赖快捷键了吧，左侧对于集合、单个请求、分组的几乎没有什么 UI 上面的按钮」②「缩小了面板之后，上方的发送按钮直接给干没了」③「为什么要让项目的文件路径挤在那…一般文件路径不应该放在右侧检索栏那边吗」。三条都修，纯逻辑都有单测（界面本身只编译推断，未起 GUI）。
