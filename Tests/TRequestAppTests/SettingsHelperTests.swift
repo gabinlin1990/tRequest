@@ -1,7 +1,22 @@
 import XCTest
 import Foundation
+import AppHelper
+import AppWatchdog
 import TRequestCore
 @testable import TRequestApp
+
+/// 公共包 AppHelper 的 JSON Lines 编解码器（消息类型是 tRequest 的 `SettingsHelperMessage`）。
+private let settingsHelperCodec = JSONLineCodec<SettingsHelperMessage>()
+
+/// 编码成一行（JSON + `\n`）；失败时退化成空（测试里不该发生）。
+private func encodeLine(_ message: SettingsHelperMessage) -> Data {
+    settingsHelperCodec.encodeLine(message) ?? Data()
+}
+
+/// 去掉编码末尾的换行，方便直接喂 `decodeLine`。
+private func withoutNewline(_ data: Data) -> Data {
+    data.last == 0x0A ? data.dropLast() : data
+}
 
 // MARK: - 线协议（纯逻辑）
 
@@ -49,7 +64,7 @@ final class SettingsHelperProtocolTests: XCTestCase {
     // MARK: 消息编码
 
     func testWireRoundTripCommandShow() {
-        let decoded = SettingsHelperWire.decode(line: withoutNewline(SettingsHelperWire.encode(.init(command: .show))))
+        let decoded = settingsHelperCodec.decodeLine(withoutNewline(encodeLine(.init(command: .show))))
         XCTAssertEqual(decoded, SettingsHelperMessage(command: .show))
     }
 
@@ -58,35 +73,35 @@ final class SettingsHelperProtocolTests: XCTestCase {
                                         watchdogStatus: "enabled", watchdogDetail: nil,
                                         watchdogPausedRecovered: true)
         let message = SettingsHelperMessage(command: .state, state: state)
-        XCTAssertEqual(SettingsHelperWire.decode(line: withoutNewline(SettingsHelperWire.encode(message))), message)
+        XCTAssertEqual(settingsHelperCodec.decodeLine(withoutNewline(encodeLine(message))), message)
     }
 
     func testWireRoundTripSettingsChangedEvent() {
         let message = SettingsHelperMessage(event: .settingsChanged, keys: ["appLanguage", "editorFontSize"])
-        XCTAssertEqual(SettingsHelperWire.decode(line: withoutNewline(SettingsHelperWire.encode(message))), message)
+        XCTAssertEqual(settingsHelperCodec.decodeLine(withoutNewline(encodeLine(message))), message)
     }
 
     func testWireRoundTripRequestsWithRequestID() {
         let watchdog = SettingsHelperMessage(event: .setWatchdog, requestID: 7, enabled: false)
-        XCTAssertEqual(SettingsHelperWire.decode(line: withoutNewline(SettingsHelperWire.encode(watchdog))), watchdog)
+        XCTAssertEqual(settingsHelperCodec.decodeLine(withoutNewline(encodeLine(watchdog))), watchdog)
         let clear = SettingsHelperMessage(event: .clearCookies, requestID: 8)
-        XCTAssertEqual(SettingsHelperWire.decode(line: withoutNewline(SettingsHelperWire.encode(clear))), clear)
+        XCTAssertEqual(settingsHelperCodec.decodeLine(withoutNewline(encodeLine(clear))), clear)
         let reply = SettingsHelperMessage(command: .response, requestID: 8, ok: true, removedCookies: 3)
-        XCTAssertEqual(SettingsHelperWire.decode(line: withoutNewline(SettingsHelperWire.encode(reply))), reply)
+        XCTAssertEqual(settingsHelperCodec.decodeLine(withoutNewline(encodeLine(reply))), reply)
         let ready = SettingsHelperMessage(event: .ready, pid: 1234)
-        XCTAssertEqual(SettingsHelperWire.decode(line: withoutNewline(SettingsHelperWire.encode(ready))), ready)
+        XCTAssertEqual(settingsHelperCodec.decodeLine(withoutNewline(encodeLine(ready))), ready)
     }
 
     func testWireDecodeRejectsEmptyAndGarbage() {
-        XCTAssertNil(SettingsHelperWire.decode(line: Data()))
-        XCTAssertNil(SettingsHelperWire.decode(line: Data("not json".utf8)))
-        XCTAssertNil(SettingsHelperWire.decode(line: Data("{\"command\":\"bogus\"}".utf8)), "未知 command 解不出")
-        XCTAssertNil(SettingsHelperWire.decode(line: Data("[1,2,3]".utf8)))
+        XCTAssertNil(settingsHelperCodec.decodeLine(Data()))
+        XCTAssertNil(settingsHelperCodec.decodeLine(Data("not json".utf8)))
+        XCTAssertNil(settingsHelperCodec.decodeLine(Data("{\"command\":\"bogus\"}".utf8)), "未知 command 解不出")
+        XCTAssertNil(settingsHelperCodec.decodeLine(Data("[1,2,3]".utf8)))
     }
 
     func testWireDecodeToleratesUnknownFields() {
         let line = Data("{\"command\":\"show\",\"futureField\":42,\"nested\":{\"a\":1}}".utf8)
-        XCTAssertEqual(SettingsHelperWire.decode(line: line), SettingsHelperMessage(command: .show))
+        XCTAssertEqual(settingsHelperCodec.decodeLine(line), SettingsHelperMessage(command: .show))
     }
 
     func testResponseHelperRequiresRequestIDAndCopiesFields() {
@@ -106,9 +121,9 @@ final class SettingsHelperProtocolTests: XCTestCase {
     // MARK: 分帧
 
     func testLineBufferHandlesPartialAndMultipleLines() {
-        var buffer = SettingsHelperLineBuffer()
-        let first = SettingsHelperWire.encode(SettingsHelperMessage(command: .show))
-        let second = SettingsHelperWire.encode(SettingsHelperMessage(event: .closed))
+        var buffer = JSONLineBuffer<SettingsHelperMessage>()
+        let first = encodeLine(SettingsHelperMessage(command: .show))
+        let second = encodeLine(SettingsHelperMessage(event: .closed))
         var combined = Data()
         combined.append(first)
         combined.append(second)
@@ -117,18 +132,18 @@ final class SettingsHelperProtocolTests: XCTestCase {
         buffer.append(combined.prefix(split))
         XCTAssertEqual(buffer.nextMessage(), SettingsHelperMessage(command: .show))
         XCTAssertNil(buffer.nextMessage(), "半行还不成消息")
-        XCTAssertGreaterThan(buffer.pendingByteCount, 0)
+        XCTAssertGreaterThan(buffer.bufferedByteCount, 0)
         buffer.append(combined.suffix(from: split))
         XCTAssertEqual(buffer.nextMessage(), SettingsHelperMessage(event: .closed))
         XCTAssertNil(buffer.nextMessage())
-        XCTAssertEqual(buffer.pendingByteCount, 0)
+        XCTAssertEqual(buffer.bufferedByteCount, 0)
     }
 
     func testLineBufferDecodesByteByByte() {
-        var buffer = SettingsHelperLineBuffer()
+        var buffer = JSONLineBuffer<SettingsHelperMessage>()
         var decoded: [SettingsHelperMessage] = []
-        let data = SettingsHelperWire.encode(SettingsHelperMessage(event: .settingsChanged, keys: ["appLanguage"]))
-            + SettingsHelperWire.encode(SettingsHelperMessage(command: .quit))
+        let data = encodeLine(SettingsHelperMessage(event: .settingsChanged, keys: ["appLanguage"]))
+            + encodeLine(SettingsHelperMessage(command: .quit))
         for byte in data {
             buffer.append(Data([byte]))
             while let message = buffer.nextMessage() { decoded.append(message) }
@@ -140,25 +155,30 @@ final class SettingsHelperProtocolTests: XCTestCase {
     }
 
     func testLineBufferSkipsEmptyGarbageAndUnknownMessages() {
-        var buffer = SettingsHelperLineBuffer()
+        var buffer = JSONLineBuffer<SettingsHelperMessage>()
         var data = Data()
         data.append(Data("\n".utf8))
         data.append(Data("garbage\n".utf8))
-        data.append(Data("{\"foo\":1}\n".utf8))       // 合法 JSON 但既没 command 也没 event → 丢
+        data.append(Data("{\"foo\":1}\n".utf8))       // 合法 JSON 解成全空消息（收发两端都忽略：没有 command/event）
         data.append(Data("{\"command\":\"nope\"}\n".utf8)) // 未知 command → 解不出
-        data.append(SettingsHelperWire.encode(SettingsHelperMessage(command: .show)))
+        data.append(encodeLine(SettingsHelperMessage(command: .show)))
         data.append(Data("  \r\n".utf8))
         buffer.append(data)
+        XCTAssertEqual(buffer.nextMessage(), SettingsHelperMessage(), "空消息由调用方忽略")
         XCTAssertEqual(buffer.nextMessage(), SettingsHelperMessage(command: .show))
         XCTAssertNil(buffer.nextMessage())
     }
 
     func testLineBufferDropsOversizedLineWithoutNewline() {
-        var buffer = SettingsHelperLineBuffer()
-        buffer.append(Data(repeating: 0x41, count: SettingsHelperLineBuffer.maxLineBytes + 16))
-        XCTAssertEqual(buffer.pendingByteCount, 0, "没有换行的超长垃圾行直接丢掉，防止内存无限涨")
-        buffer.append(SettingsHelperWire.encode(SettingsHelperMessage(command: .show)))
+        // 包默认单行上限 8 MiB；这里用 64 字节的小上限测「超长行整行丢弃、不影响后续行」。
+        var buffer = JSONLineBuffer<SettingsHelperMessage>(maxLineBytes: 64)
+        buffer.append(Data(repeating: 0x41, count: 80))
+        XCTAssertNil(buffer.nextMessage(), "没有换行的超长垃圾行被整行丢弃")
+        XCTAssertEqual(buffer.bufferedByteCount, 0, "没有换行的超长垃圾行直接丢掉，防止内存无限涨")
+        buffer.append(Data("\n".utf8))
+        buffer.append(encodeLine(SettingsHelperMessage(command: .show)))
         XCTAssertEqual(buffer.nextMessage(), SettingsHelperMessage(command: .show))
+        XCTAssertEqual(LineSplitter.defaultMaxLineBytes, 8 * 1024 * 1024, "包默认单行上限")
     }
 
     // MARK: 键 / 效果
@@ -171,7 +191,7 @@ final class SettingsHelperProtocolTests: XCTestCase {
         )
         XCTAssertEqual(SettingsHelperKeys.watchdogEnabled, "crashWatchdogEnabled")
         #if !TREQUEST_STORE
-        XCTAssertEqual(SettingsHelperKeys.watchdogEnabled, WatchdogConstants.enabledDefaultsKey)
+        XCTAssertEqual(SettingsHelperKeys.watchdogEnabled, TRequestWatchdog.configuration.enabledDefaultsKey)
         #endif
     }
 
@@ -221,7 +241,7 @@ final class SettingsHelperProtocolTests: XCTestCase {
 
     #if !TREQUEST_STORE
     func testWatchdogStatusTextMatchesControllerStatusText() {
-        let cases: [(WatchdogController.Status, SettingsWatchdogStatus, String?)] = [
+        let cases: [(AppWatchdog.WatchdogController.Status, SettingsWatchdogStatus, String?)] = [
             (.unsupported, .unsupported, nil),
             (.disabled, .disabled, nil),
             (.enabled, .enabled, nil),
@@ -231,7 +251,7 @@ final class SettingsHelperProtocolTests: XCTestCase {
         ]
         for (status, wire, detail) in cases {
             XCTAssertEqual(
-                WatchdogController.statusText(for: status),
+                TRequestWatchdog.statusText(for: status),
                 SettingsWatchdogStatus.text(for: wire.rawValue, detail: detail),
                 "\(wire.rawValue) 两边文案一致"
             )
@@ -633,7 +653,7 @@ final class SettingsHelperCoordinatorTests: XCTestCase {
     }
 }
 
-// MARK: - 主进程侧 controller（真进程：/bin/sh 假 helper 脚本）
+// MARK: - 主进程侧 controller（真进程：/bin/sh 假 helper 脚本；骨架走公共包 AppHelper）
 
 @MainActor
 final class SettingsHelperControllerTests: XCTestCase {
@@ -651,21 +671,31 @@ final class SettingsHelperControllerTests: XCTestCase {
         super.tearDown()
     }
 
+    /// 写一个假 helper 脚本（`/bin/sh <script>`）；脚本开头自带「每次启动往 `<script>.launches` 追加一行」。
     private func writeScript(_ body: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("trequest-settings-helper-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         tempDirectories.append(dir)
         let url = dir.appendingPathComponent("fake-helper.sh")
-        try body.write(to: url, atomically: true, encoding: .utf8)
+        let full = "#!/bin/sh\nprintf 'x\\n' >> \"$0.launches\"\n" + body
+        try full.write(to: url, atomically: true, encoding: .utf8)
         return url
     }
 
-    private func makeProcess(script: URL) -> Process {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [script.path]
-        return process
+    /// 假 helper 被启动了几次（脚本每次启动都追加一行）。
+    private func launchCount(_ script: URL) -> Int {
+        let text = (try? String(contentsOf: URL(fileURLWithPath: script.path + ".launches"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").count
+    }
+
+    /// 指向假 helper 脚本的启动配置（等价于 `HelperLauncher.defaultConfiguration` 把可执行文件换成 `/bin/sh`）。
+    private func launchConfiguration(script: URL) -> HelperLaunchConfiguration {
+        HelperLaunchConfiguration(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: [script.path],
+            environment: ProcessInfo.processInfo.environment
+        )
     }
 
     private func waitUntil(timeout: TimeInterval = 5, _ condition: @escaping () -> Bool) async -> Bool {
@@ -691,7 +721,6 @@ final class SettingsHelperControllerTests: XCTestCase {
 
     func testShowLaunchesHelperAndReceivesReady() async throws {
         let script = try writeScript(Self.echoHelper)
-        var launches = 0
         var stateCalls = 0
         let coordinator = SettingsHelperCoordinator(dependencies: .init(
             state: { stateCalls += 1; return SettingsHelperState(cookieCount: 1) },
@@ -699,25 +728,27 @@ final class SettingsHelperControllerTests: XCTestCase {
             clearCookies: { 0 },
             requestQuit: {}
         ))
-        let controller = SettingsHelperController(coordinator: coordinator) { launches += 1; return self.makeProcess(script: script) }
+        let controller = SettingsHelperController(coordinator: coordinator,
+                                                  launchConfiguration: launchConfiguration(script: script))
         let exited = expectation(description: "helper 退出")
-        controller.onExit = { exited.fulfill() }
+        controller.onExit = { _ in exited.fulfill() }
 
         XCTAssertFalse(controller.isRunning)
         controller.show()
         XCTAssertTrue(controller.isRunning, "show() 拉起 helper")
         let ready = await waitUntil { stateCalls >= 1 }
         XCTAssertTrue(ready, "helper 的 ready 事件 → coordinator 推 state")
-        XCTAssertEqual(launches, 1)
+        XCTAssertEqual(launchCount(script), 1)
 
         controller.shutdown()
         await fulfillment(of: [exited], timeout: 5)
         XCTAssertFalse(controller.isRunning, "helper 退出后清状态")
+        XCTAssertEqual(controller.lastExitStatus?.reason, .exited)
+        XCTAssertEqual(controller.lastExitStatus?.shutdownRequested, true, "主进程主动 shutdown() 关的 stdin")
     }
 
     func testShowWhileRunningDoesNotLaunchTwice() async throws {
         let script = try writeScript(Self.echoHelper)
-        var launches = 0
         var stateCalls = 0
         let coordinator = SettingsHelperCoordinator(dependencies: .init(
             state: { stateCalls += 1; return .empty },
@@ -725,7 +756,8 @@ final class SettingsHelperControllerTests: XCTestCase {
             clearCookies: { 0 },
             requestQuit: {}
         ))
-        let controller = SettingsHelperController(coordinator: coordinator) { launches += 1; return self.makeProcess(script: script) }
+        let controller = SettingsHelperController(coordinator: coordinator,
+                                                  launchConfiguration: launchConfiguration(script: script))
         controller.show()
         let firstReady = await waitUntil { stateCalls >= 1 }
         XCTAssertTrue(firstReady)
@@ -733,7 +765,7 @@ final class SettingsHelperControllerTests: XCTestCase {
         controller.show()
         let secondReady = await waitUntil { stateCalls >= 2 }
         XCTAssertTrue(secondReady, "已在跑 → 再发 show（helper 回 ready），不重新拉起")
-        XCTAssertEqual(launches, 1, "只拉起一次")
+        XCTAssertEqual(launchCount(script), 1, "只拉起一次")
         controller.shutdown()
     }
 
@@ -744,7 +776,6 @@ final class SettingsHelperControllerTests: XCTestCase {
         printf '{"event":"ready","pid":1}\\n'
         exit 0
         """)
-        var launches = 0
         var stateCalls = 0
         let coordinator = SettingsHelperCoordinator(dependencies: .init(
             state: { stateCalls += 1; return .empty },
@@ -752,19 +783,24 @@ final class SettingsHelperControllerTests: XCTestCase {
             clearCookies: { 0 },
             requestQuit: {}
         ))
-        let controller = SettingsHelperController(coordinator: coordinator) { launches += 1; return self.makeProcess(script: script) }
+        let controller = SettingsHelperController(coordinator: coordinator,
+                                                  launchConfiguration: launchConfiguration(script: script))
         let firstExit = expectation(description: "第一次退出")
-        controller.onExit = { firstExit.fulfill() }
+        controller.onExit = { _ in firstExit.fulfill() }
         controller.show()
         await fulfillment(of: [firstExit], timeout: 5)
         XCTAssertFalse(controller.isRunning)
+        XCTAssertEqual(controller.lastExitStatus?.reason, .exited)
+        XCTAssertEqual(controller.lastExitStatus?.code, 0)
+        XCTAssertEqual(controller.lastExitStatus?.shutdownRequested, false)
 
         let secondExit = expectation(description: "第二次退出")
-        controller.onExit = { secondExit.fulfill() }
+        controller.onExit = { _ in secondExit.fulfill() }
         controller.show()
-        XCTAssertEqual(launches, 2, "helper 退出后下一次 show 重新拉起")
         await fulfillment(of: [secondExit], timeout: 5)
+        XCTAssertEqual(launchCount(script), 2, "helper 退出后下一次 show 重新拉起")
         XCTAssertEqual(stateCalls, 2)
+        XCTAssertEqual(controller.lastExitStatus?.code, 0)
     }
 
     func testEventsDispatchToCoordinatorAndRepliesFlow() async throws {
@@ -793,7 +829,8 @@ final class SettingsHelperControllerTests: XCTestCase {
             checkForUpdates: { updates += 1 },
             requestQuit: { quits += 1 }
         ))
-        let controller = SettingsHelperController(coordinator: coordinator) { self.makeProcess(script: script) }
+        let controller = SettingsHelperController(coordinator: coordinator,
+                                                  launchConfiguration: launchConfiguration(script: script))
         controller.show()
         let done = await waitUntil { quits >= 1 && changed.count >= 1 && watchdogCalls.count >= 1 && cleared >= 1 && updates >= 1 }
         XCTAssertTrue(done, "所有事件都送到了 coordinator")
@@ -803,41 +840,105 @@ final class SettingsHelperControllerTests: XCTestCase {
         controller.shutdown()
     }
 
+    func testGarbageLinesAreSkippedWithoutBreakingDispatch() async throws {
+        let script = try writeScript("""
+        IFS= read -r line
+        printf '\\n'
+        printf 'not json\\n'
+        printf '{"command":"bogus"}\\n'
+        printf '{"unknownField":1}\\n'
+        printf '[1,2,3]\\n'
+        printf '{"event":"ready","pid":1}\\n'
+        while IFS= read -r line; do :; done
+        exit 0
+        """)
+        var stateCalls = 0
+        let coordinator = SettingsHelperCoordinator(dependencies: .init(
+            state: { stateCalls += 1; return .empty },
+            applySettingsChange: { _ in },
+            clearCookies: { 0 },
+            requestQuit: {}
+        ))
+        let controller = SettingsHelperController(coordinator: coordinator,
+                                                  launchConfiguration: launchConfiguration(script: script))
+        controller.show()
+        let ready = await waitUntil { stateCalls >= 1 }
+        XCTAssertTrue(ready, "坏行 / 空行 / 未知消息按 AppHelper 的 JSONLineBuffer 跳过，后续合法消息照常处理")
+        XCTAssertEqual(stateCalls, 1, "全空消息 `{\"unknownField\":1}` 不触发任何事件")
+        controller.shutdown()
+    }
+
     func testLaunchFailureDoesNotCrashAndClearsState() async {
+        let missing = URL(fileURLWithPath: "/nonexistent/trequest-settings-helper-\(UUID().uuidString)")
         var exits = 0
         let coordinator = SettingsHelperCoordinator(dependencies: .init(
             state: { .empty }, applySettingsChange: { _ in }, clearCookies: { 0 }, requestQuit: {}
         ))
-        let controller = SettingsHelperController(coordinator: coordinator) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/nonexistent/trequest-settings-helper-\(UUID().uuidString)")
-            return process
-        }
+        let configuration = HelperLaunchConfiguration(executableURL: missing, arguments: ["--settings-helper"], environment: [:])
+        let controller = SettingsHelperController(coordinator: coordinator, launchConfiguration: configuration)
         let exited = expectation(description: "启动失败回调")
-        controller.onExit = { exits += 1; exited.fulfill() }
+        controller.onExit = { _ in exits += 1; exited.fulfill() }
         controller.show()
         await fulfillment(of: [exited], timeout: 5)
         XCTAssertEqual(exits, 1)
+        XCTAssertEqual(controller.lastExitStatus?.reason, .launchFailed)
         XCTAssertFalse(controller.isRunning)
+    }
+
+    func testSignalExitIsReportedAsUncaughtSignal() async throws {
+        // 假 helper：收到 show 后自杀（kill -9）→ 包客户端归为 uncaughtSignal；下一次 show 照样能重拉。
+        let script = try writeScript("""
+        IFS= read -r line
+        printf '{"event":"ready","pid":1}\\n'
+        kill -9 $$
+        """)
+        var stateCalls = 0
+        let coordinator = SettingsHelperCoordinator(dependencies: .init(
+            state: { stateCalls += 1; return .empty },
+            applySettingsChange: { _ in },
+            clearCookies: { 0 },
+            requestQuit: {}
+        ))
+        let controller = SettingsHelperController(coordinator: coordinator,
+                                                  launchConfiguration: launchConfiguration(script: script))
+        let exited = expectation(description: "helper 被信号杀")
+        let secondExit = expectation(description: "重拉后又被信号杀")
+        var exits = 0
+        controller.onExit = { _ in
+            exits += 1
+            if exits == 1 { exited.fulfill() } else if exits == 2 { secondExit.fulfill() }
+        }
+        controller.show()
+        await fulfillment(of: [exited], timeout: 5)
+        XCTAssertEqual(controller.lastExitStatus?.reason, .uncaughtSignal)
+        XCTAssertEqual(controller.lastExitStatus?.signal, 9)
+        XCTAssertEqual(controller.lastExitStatus?.shutdownRequested, false)
+        XCTAssertFalse(controller.isRunning)
+
+        controller.show()
+        await fulfillment(of: [secondExit], timeout: 5)
+        XCTAssertEqual(launchCount(script), 2, "崩溃 / 被杀后下一次 show 重新拉起")
+        XCTAssertGreaterThanOrEqual(stateCalls, 2)
     }
 
     func testShutdownPreventsFurtherLaunches() async throws {
         let script = try writeScript(Self.echoHelper)
-        var launches = 0
         let coordinator = SettingsHelperCoordinator(dependencies: .init(
             state: { .empty }, applySettingsChange: { _ in }, clearCookies: { 0 }, requestQuit: {}
         ))
-        let controller = SettingsHelperController(coordinator: coordinator) { launches += 1; return self.makeProcess(script: script) }
+        let controller = SettingsHelperController(coordinator: coordinator,
+                                                  launchConfiguration: launchConfiguration(script: script))
         controller.shutdown()
         controller.show()
         XCTAssertFalse(controller.isRunning, "shutdown 后不再拉起")
-        XCTAssertEqual(launches, 0)
+        XCTAssertEqual(launchCount(script), 0)
     }
 
-    // MARK: 默认进程配置 / 环境
+    // MARK: 默认启动配置 / 环境（AppHelper 的 HelperEndpoint + HelperLauncher）
 
-    func testDefaultProcessArgumentsAndEnvironmentSanitization() {
+    func testDefaultLaunchConfigurationArgumentsAndEnvironmentSanitization() {
         XCTAssertEqual(SettingsHelperController.processArguments(), ["--settings-helper"])
+        XCTAssertEqual(SettingsHelperProtocol.endpoint.launchArguments(), ["--settings-helper"])
         #if !TREQUEST_STORE
         let sanitized = SettingsHelperController.sanitizedEnvironment([
             "TREQUEST_WATCHDOG_AGENT": "1",
@@ -846,7 +947,7 @@ final class SettingsHelperControllerTests: XCTestCase {
         XCTAssertNil(sanitized["TREQUEST_WATCHDOG_AGENT"], "helper 不能继承 watchdog agent 标记")
         XCTAssertEqual(sanitized["TREQUEST_SETTINGS_HELPER"], "1")
         XCTAssertEqual(sanitized["PATH"], "/usr/bin")
-        XCTAssertEqual(WatchdogEnvironment.agentKeyName, WatchdogConstants.agentEnvironmentKey)
+        XCTAssertEqual(WatchdogEnvironment.agentKeyName, TRequestWatchdog.configuration.agentEnvironmentKey)
         XCTAssertEqual(WatchdogEnvironment.agentKeyName, "TREQUEST_WATCHDOG_AGENT")
         #else
         let sanitized = SettingsHelperController.sanitizedEnvironment(["PATH": "/usr/bin"])
@@ -857,6 +958,22 @@ final class SettingsHelperControllerTests: XCTestCase {
         XCTAssertTrue(SettingsHelperProtocol.shouldRun(
             arguments: ["tRequest"] + SettingsHelperController.processArguments(),
             environment: sanitized
+        ))
+
+        let configuration = SettingsHelperController.defaultLaunchConfiguration(
+            baseEnvironment: ["TREQUEST_WATCHDOG_AGENT": "1", "PATH": "/usr/bin"]
+        )
+        XCTAssertEqual(configuration.arguments, ["--settings-helper"])
+        XCTAssertEqual(configuration.environment["TREQUEST_SETTINGS_HELPER"], "1")
+        XCTAssertEqual(configuration.environment["PATH"], "/usr/bin")
+        #if !TREQUEST_STORE
+        XCTAssertNil(configuration.environment["TREQUEST_WATCHDOG_AGENT"])
+        #endif
+        XCTAssertNotNil(configuration.executableURL)
+        XCTAssertEqual(configuration.executableURL, HelperLauncher.currentExecutableURL ?? configuration.executableURL)
+        XCTAssertTrue(HelperEndpoint(flag: "--settings-helper", envKey: "TREQUEST_SETTINGS_HELPER").shouldRun(
+            arguments: [configuration.executableURL.path] + configuration.arguments,
+            environment: configuration.environment
         ))
     }
 }
@@ -971,7 +1088,7 @@ final class SettingsHelperAppIntegrationTests: XCTestCase {
         XCTAssertLessThan(helperIndex.lowerBound, migrateIndex.lowerBound)
         XCTAssertTrue(app.contains("SettingsHelper.runAsHelperAndExit()"))
         #if !TREQUEST_STORE
-        let agentIndex = try XCTUnwrap(app.range(of: "WatchdogAgent.shouldRun()"))
+        let agentIndex = try XCTUnwrap(app.range(of: "TRequestWatchdog.agentShouldRun()"))
         XCTAssertLessThan(helperIndex.lowerBound, agentIndex.lowerBound, "helper 入口在 watchdog 判定之前")
         #endif
     }
@@ -1010,86 +1127,30 @@ final class SettingsHelperAppIntegrationTests: XCTestCase {
         XCTAssertFalse(model.contains("AppUpdaterSupport.shared"), "helper 不创建更新器控制器（检查更新回主进程）")
     }
 
-    #if !TREQUEST_STORE
-    func testWatchdogIgnoresSettingsHelperProcesses() {
-        XCTAssertFalse(WatchdogProcessProbe.isMainProcessCandidate(
-            path: "/A/tRequest.app/Contents/MacOS/tRequest",
-            expectedPath: "/A/tRequest.app/Contents/MacOS/tRequest",
-            arguments: ["/A/tRequest.app/Contents/MacOS/tRequest", "--settings-helper"],
-            ignoringArgumentsContaining: "--settings-helper"
-        ), "带 --settings-helper 的进程不是主进程")
-        XCTAssertTrue(WatchdogProcessProbe.isMainProcessCandidate(
-            path: "/A/tRequest.app/Contents/MacOS/tRequest",
-            expectedPath: "/A/tRequest.app/Contents/MacOS/tRequest",
-            arguments: ["/A/tRequest.app/Contents/MacOS/tRequest"],
-            ignoringArgumentsContaining: "--settings-helper"
-        ))
-        XCTAssertTrue(WatchdogProcessProbe.isMainProcessCandidate(
-            path: "/A/tRequest.app/Contents/MacOS/tRequest",
-            expectedPath: "/A/tRequest.app/Contents/MacOS/tRequest",
-            arguments: nil,
-            ignoringArgumentsContaining: "--settings-helper"
-        ), "读不到参数时按主进程算（保守）")
-        XCTAssertTrue(WatchdogProcessProbe.isMainProcessCandidate(
-            path: "/A/tRequest.app/Contents/MacOS/tRequest",
-            expectedPath: "/A/tRequest.app/Contents/MacOS/tRequest",
-            arguments: ["/A/tRequest.app/Contents/MacOS/tRequest", "--settings-helper"],
-            ignoringArgumentsContaining: nil
-        ), "不传忽略标志时与旧行为一致")
-        XCTAssertFalse(WatchdogProcessProbe.isMainProcessCandidate(
-            path: "/B/tRequest.app/Contents/MacOS/tRequest",
-            expectedPath: "/A/tRequest.app/Contents/MacOS/tRequest",
-            arguments: nil,
-            ignoringArgumentsContaining: "--settings-helper"
-        ), "路径不同不算")
+    func testSettingsHelperIPCUsesAppHelperPackage() throws {
+        // IPC / 生命周期骨架由公共包 AppHelper 提供；#99 自写的写通道 / 切行 / Process 管理已删除。
+        let protocolFile = try readRepoFile("Sources/TRequestApp/SettingsHelperProtocol.swift")
+        XCTAssertTrue(protocolFile.contains("import AppHelper"))
+        XCTAssertTrue(protocolFile.contains("HelperEndpoint(flag: \"--settings-helper\", envKey: \"TREQUEST_SETTINGS_HELPER\")"),
+                      "入口约定走包 HelperEndpoint")
+        XCTAssertFalse(protocolFile.contains("SettingsHelperWire"), "自写 JSON Lines 编解码已删（改用包 JSONLineCodec）")
+        XCTAssertFalse(protocolFile.contains("SettingsHelperLineBuffer"), "自写切行已删（改用包 JSONLineBuffer / LineSplitter）")
+        let controller = try readRepoFile("Sources/TRequestApp/SettingsHelperController.swift")
+        XCTAssertTrue(controller.contains("HelperProcessClient<SettingsHelperMessage>"), "进程管理走包 HelperProcessClient")
+        XCTAssertTrue(controller.contains("HelperLauncher.defaultConfiguration"), "启动配置走包 HelperLauncher")
+        XCTAssertTrue(controller.contains("endpoint.launchingEnvironment"), "环境令牌走包 HelperEndpoint")
+        XCTAssertFalse(controller.contains("SettingsHelperWriteChannel"), "自写 stdin 写通道已删（改用包 HelperStdinChannel / HelperWriteChannel）")
+        XCTAssertFalse(controller.contains("SettingsHelperStdinChannel"))
+        XCTAssertFalse(controller.contains("SettingsHelperLineReader"))
+        XCTAssertFalse(controller.contains("Process()"), "自写 Process 拉起已删")
+        let window = try readRepoFile("Sources/TRequestApp/SettingsHelperWindow.swift")
+        XCTAssertTrue(window.contains("HelperHost<SettingsHelperMessage>"), "helper 侧读 stdin / 写 stdout 走包 HelperHost")
+        XCTAssertFalse(window.contains("DispatchSource.makeReadSource"), "自写 stdin 读源已删")
+        XCTAssertFalse(window.contains("SettingsHelperWire"), "自写 stdout 写通道已删")
+        XCTAssertFalse(window.contains("lineBuffer"), "自写切行缓冲已删")
+        let bridge = try readRepoFile("Sources/TRequestApp/SettingsHelperBridge.swift")
+        XCTAssertTrue(bridge.contains("TRequestWatchdogController.shared"), "设置开关 → 主进程守护控制器的接线保留")
     }
 
-    func testWatchdogProbeReadsOwnArguments() {
-        let args = WatchdogProcessProbe.arguments(of: getpid())
-        XCTAssertNotNil(args, "同进程可以读自己的 argv")
-        XCTAssertNotNil(WatchdogProcessProbe.executablePath(of: getpid()))
-        if let args {
-            XCTAssertFalse(args.isEmpty)
-            XCTAssertTrue(args.contains { $0.contains("xctest") || $0.contains("TRequest") || $0.contains("swift") || !$0.isEmpty })
-        }
-    }
-
-    func testWatchdogProbeExcludesHelperLikeProcessWithSameExecutablePath() throws {
-        // 复制一份 /bin/sh 到临时目录（可执行路径唯一），带 --settings-helper 起一个「像 helper 的进程」。
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("trequest-watchdog-helper-probe-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        let executable = dir.appendingPathComponent("fake-trequest")
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sh"), to: executable)
-
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["-c", "sleep 30", "--settings-helper"]
-        try process.run()
-        addTeardownBlock { if process.isRunning { process.terminate() } }
-
-        let path = try XCTUnwrap(WatchdogProcessProbe.executablePath(of: process.processIdentifier))
-        XCTAssertEqual(path, "/private" + executable.path, "proc_pidpath 给的是解析符号链接后的 /private/var/...")
-        let args = WatchdogProcessProbe.arguments(of: process.processIdentifier)
-        XCTAssertEqual(args?.contains("--settings-helper"), true, "能读到子进程命令行参数")
-
-        XCTAssertFalse(
-            WatchdogProcessProbe.isRunning(executablePath: path, excluding: getpid(),
-                                           hintPid: process.processIdentifier,
-                                           ignoringArgumentsContaining: "--settings-helper"),
-            "同一可执行路径的 --settings-helper 进程不算主进程在跑"
-        )
-        XCTAssertTrue(
-            WatchdogProcessProbe.isRunning(executablePath: path, excluding: getpid(),
-                                           hintPid: process.processIdentifier),
-            "不传忽略标志时与旧行为一致（同路径进程算主进程在跑）"
-        )
-    }
-    #endif
 }
 
-/// 去掉 wire 编码末尾的换行，方便直接喂 `decode(line:)`。
-private func withoutNewline(_ data: Data) -> Data {
-    data.last == 0x0A ? data.dropLast() : data
-}

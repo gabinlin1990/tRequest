@@ -40,7 +40,7 @@ public enum AppVariant: String, CaseIterable, Sendable {
 
     /// 进程守护（主进程异常退出后自动恢复，LaunchAgent + 同二进制 watchdog 模式）是否启用：
     /// 只有 direct 变体保留；store 变体编译期整块裁剪（无守护代码、无 LaunchAgent plist、无设置项）。
-    /// 详见 `docs/WATCHDOG.md` 与 `TRequestCore/App/ProcessWatchdog.swift`。
+    /// 详见 `docs/WATCHDOG.md` 与 `Sources/TRequestApp/TRequestWatchdog.swift`（核心在公共包 AppWatchdog）。
     public static func supportsProcessWatchdog(for variant: AppVariant) -> Bool {
         variant == .direct
     }

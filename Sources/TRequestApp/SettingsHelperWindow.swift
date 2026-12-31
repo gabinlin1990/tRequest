@@ -1,8 +1,8 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
 import os
+import AppHelper
 import TRequestCore
 
 /// settings-helper 子进程入口：`TRequestLauncher.main()` 在 watchdog / CLI / `--self-test` 之前拦截
@@ -41,47 +41,62 @@ enum SettingsHelper {
 
 /// helper 侧服务端：读主进程命令（stdin）→ 开 / 关设置窗；窗口动作 / 偏好改动以 `event` 写回 stdout。
 ///
-/// 生命周期（见 `docs/SETTINGS-HELPER.md`）：
+/// IPC 骨架由公共包 AppHelper 提供：
+/// - `HelperHost<SettingsHelperMessage>`：stdin 增量切行（`LineSplitter` / `JSONLineBuffer`）、坏行跳过、
+///   消息投到主队列（AppKit 只在主线程碰）、`send` 走串行写通道（stdout，EPIPE 不炸 SIGPIPE）；
+///   **stdin EOF（主进程退出 / 关了管道）默认在读队列直接 `exit(0)`**（不留孤儿，哪怕主线程卡在模态面板里）；
+/// - 业务留在本文件：窗口开 / 关、主菜单、语言变化、`SettingsWindowModel`。
+///
+/// 生命周期（与 #99 自写实现等价，见 `docs/SETTINGS-HELPER.md`）：
 /// - 启动后等主进程的 `show` 命令 → 建窗口（`state` 可能先到：先记下，建窗口时模型里已经有值）；
 /// - 已开窗再收到 `show` → 把窗口带到前面（`NSApp.activate(ignoringOtherApps: true)`）；
-/// - **窗口关闭 → 发 `closed`（同步写完）→ 退出**；
-/// - **stdin EOF（主进程退出 / 关了管道）→ 立即退出**（哪怕主线程卡在模态面板里：直接从读队列 `exit(0)`）；
-/// - `quit` 命令 → 关窗退出。
-///
-/// 不是 `@MainActor` 类（与 tShot `UIHelperServer` 一致）：stdin 读在 `readQueue`，其余（窗口 / 模型）全在主线程，
-/// 碰主线程对象的入口都显式 `MainActor.assumeIsolated`。
-/// `@unchecked Sendable`：手动保证线程约定 —— AppKit / 模型只在主线程碰，`lineBuffer` 只在 `readQueue` 上碰。
+/// - **窗口关闭 → 发 `closed`（flush 写完）→ 退出**；
+/// - `quit` 命令 → 发 `closed`（写完）→ 退出。
 final class SettingsHelperServer: NSObject, NSWindowDelegate, @unchecked Sendable {
     /// 窗口标识（与主进程窗口列表核对用）。
     static let windowIdentifier = "tRequest.settings"
 
     let model: SettingsWindowModel
     private(set) var window: NSWindow?
+    /// 包提供的 stdin/stdout 宿主（启动后一直读 stdin）。
+    let host: HelperHost<SettingsHelperMessage>
 
-    /// 串行写 stdout（窗口动作在主线程、stdin 命令处理也在主线程，统一排队写整行）。
-    private let writeQueue = DispatchQueue(label: "tRequest.SettingsHelper.write")
-    /// 串行读 stdin（增量切行的缓冲区只在这条队列上动）。
-    private let readQueue = DispatchQueue(label: "tRequest.SettingsHelper.read")
-    private var lineBuffer = SettingsHelperLineBuffer()
-    private let readBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 64 * 1024)
-    /// stdin 读源（必须强引用保留：局部变量出了函数作用域就会被释放 / 取消，读事件再也不来）。
-    private var readSource: DispatchSourceRead?
     private var observers: [NSObjectProtocol] = []
     private var quitMenuItem: NSMenuItem?
 
+    /// 闭包 → self 的中转（`HelperHost` 的 onMessage 在构造时就要给，不能直接捕获尚未初始化的 self）。
+    private final class Relay: @unchecked Sendable {
+        weak var owner: SettingsHelperServer?
+    }
+    private let relay: Relay
+
     override init() {
-        self.model = MainActor.assumeIsolated { SettingsWindowModel() }
+        let model = MainActor.assumeIsolated { SettingsWindowModel() }
+        self.model = model
+        let relay = Relay()
+        self.relay = relay
+        var configuration = HelperHost<SettingsHelperMessage>.Configuration()
+        configuration.queueLabel = "tRequest.SettingsHelper"
+        configuration.deliveryQueue = .main
+        configuration.onDroppedLine = { reason in
+            SettingsHelper.logger.debug("忽略坏行（\(String(describing: reason), privacy: .public)）")
+        }
+        self.host = HelperHost(configuration: configuration, onMessage: { message in
+            // 投递队列是主队列（见 configuration.deliveryQueue）→ 主线程序列处理 AppKit / 模型。
+            MainActor.assumeIsolated { relay.owner?.handle(message) }
+        })
         super.init()
+        relay.owner = self
         MainActor.assumeIsolated {
             model.send = { [weak self] message in self?.send(message) }
             setupMainMenu()
             observeLanguageChanges()
         }
-        startReadingStdin()
+        host.start()
     }
 
     deinit {
-        readBuffer.deallocate()
+        host.stop()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -210,71 +225,14 @@ final class SettingsHelperServer: NSObject, NSWindowDelegate, @unchecked Sendabl
         observers.append(token)
     }
 
-    // MARK: - stdin（主进程命令）
-
-    /// 从 stdin 读命令；**读到 EOF（主进程退出 / 主动关管道）直接 exit(0)**，绝不留孤儿进程。
-    ///
-    /// 事件处理跑在 `readQueue` 上：切行用的 `lineBuffer` 只在这条队列上动。
-    private func startReadingStdin() {
-        let source = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: readQueue)
-        source.setEventHandler { [weak self] in
-            guard let self else { exit(0) }
-            let count = Darwin.read(STDIN_FILENO, self.readBuffer, 64 * 1024)
-            if count > 0 {
-                let data = Data(bytes: self.readBuffer, count: count)
-                self.consume(data)
-            } else if count == 0 {
-                SettingsHelper.logger.info("stdin EOF，settings-helper 退出")
-                exit(0)
-            } else if errno != EINTR && errno != EAGAIN {
-                SettingsHelper.logger.error("读 stdin 失败（errno \(errno, privacy: .public)），settings-helper 退出")
-                exit(0)
-            }
-        }
-        source.resume()
-        readSource = source
-    }
-
-    /// 切行（在 `readQueue` 上）→ 逐条丢回主线程处理（`handle` 只碰 AppKit / 模型，全在主线程）。
-    private func consume(_ data: Data) {
-        lineBuffer.append(data)
-        var messages: [SettingsHelperMessage] = []
-        while let message = lineBuffer.nextMessage() {
-            messages.append(message)
-        }
-        guard !messages.isEmpty else { return }
-        for message in messages {
-            DispatchQueue.main.async { [weak self] in
-                self?.handle(message)
-            }
-        }
-    }
-
     // MARK: - stdout（写回主进程）
 
-    /// 发一条消息给主进程（JSON Lines）。`synchronous` = 退出前必须写完（关窗 `closed`）。
+    /// 发一条消息给主进程（JSON Lines，包 `HelperHost` 串行写通道）。
+    /// `synchronous` = 等这条（以及之前排队的写）写完再返回（关窗 `closed` / `quit` 退出前用）。
     func send(_ message: SettingsHelperMessage, synchronous: Bool = false) {
-        let data = SettingsHelperWire.encode(message)
-        let write = { () -> Void in
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var offset = 0
-                while offset < raw.count {
-                    let written = Darwin.write(STDOUT_FILENO, base + offset, raw.count - offset)
-                    if written > 0 {
-                        offset += written
-                    } else if written < 0, errno == EINTR {
-                        continue
-                    } else {
-                        return
-                    }
-                }
-            }
-        }
+        host.send(message)
         if synchronous {
-            writeQueue.sync(execute: write)
-        } else {
-            writeQueue.async(execute: write)
+            host.flush()
         }
     }
 }

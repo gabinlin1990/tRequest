@@ -128,8 +128,11 @@ jobs:
           if [ -e build/tRequest-store.app/Contents/Library/LaunchAgents ]; then
             echo "store 变体不应包含进程守护 LaunchAgent plist" >&2; exit 1
           fi
-          if nm build/tRequest-store.app/Contents/MacOS/tRequest | grep -qE 'WatchdogAgent|WatchdogController|WatchdogLoop'; then
+          if nm build/tRequest-store.app/Contents/MacOS/tRequest | grep -qE 'TRequestWatchdog'; then
             echo "store 变体不应含进程守护符号" >&2; exit 1
+          fi
+          if strings build/tRequest-store.app/Contents/MacOS/tRequest | grep -qE 'TREQUEST_WATCHDOG_AGENT|trequest\.watchdog'; then
+            echo "store 变体不应含进程守护字符串" >&2; exit 1
           fi
 
       - name: 上传 tRequest.app artifact（保留 7 天）

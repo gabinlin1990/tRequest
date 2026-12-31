@@ -319,7 +319,10 @@ Behavior guarantees:
 
 In-app updates use the self-maintained [AppUpdater](https://github.com/gabinlin1990/AppUpdater) package (separate repo; `AppUpdaterCore` pure logic + `AppUpdaterUI` AppKit panels, Apache-2.0) instead of Sparkle.
 
-- **How it's pulled in**: `Package.swift` uses a versioned URL dependency `.package(url: "https://github.com/gabinlin1990/AppUpdater.git", from: "0.1.0")`, pinned to an exact commit by the committed root `Package.resolved` (currently `0.1.0` / `a6d0a66`). After cloning this repo, plain `swift build` / `swift test` works — no local AppUpdater checkout needed.
+- **How it's pulled in**: `Package.swift` uses a versioned URL dependency `.package(url: "https://github.com/gabinlin1990/AppUpdater.git", exact: "0.2.0")`, pinned to an exact commit by the committed root `Package.resolved` (currently `0.2.0` / `8e89002`). After cloning this repo, plain `swift build` / `swift test` works — no local AppUpdater checkout needed.
+- **Other dependencies (same author, zero third-party runtime dependencies, pinned by `Package.resolved`)**:
+  - [AppWatchdog](https://github.com/gabinlin1990/AppWatchdog) `0.1.0` (`7cd2c62`): process watchdog (configuration / policy / state files / LaunchAgent registration / same-binary watchdog loop); AppUpdater `0.2.0` also depends on it (stops the watchdog before an update swap).
+  - [AppHelper](https://github.com/gabinlin1990/AppHelper) `0.1.0` (`11ab680`): entry / JSON Lines / lifecycle skeleton for the `--settings-helper` child process.
 - **Editing AppUpdater alongside tRequest**: don't change `Package.swift`; at the repo root run `swift package edit AppUpdater --path ../AppUpdater` to switch to local path edit mode, then `swift package unedit AppUpdater` to switch back — or temporarily point the dependency at `.package(path: "../AppUpdater")` (revert before committing).
 - **Configuration**: `Sources/TRequestApp/UpdateSupport.swift`. Its values must match the release scripts: signing domain tag `tRequest-appcast-v1` (`APPCAST_SIGNING_TAG` in `scripts/make-release.sh`), the Ed25519 public key (`scripts/appcast-public-key.txt`), the GitHub source `gabinlin1990/tRequest` (`REPO` in `scripts/release.conf`; Gitee is left empty for now) and Team `47P7D42GZW`. `Tests/TRequestAppTests/UpdaterConfigTests.swift` checks these against the script files.
 - **Entry points**:
@@ -342,7 +345,7 @@ tRequest is open source under the [Apache License 2.0](LICENSE); all core featur
 
 ### Acknowledgements
 
-- In-app updates use the separate open-source project [AppUpdater](https://github.com/gabinlin1990/AppUpdater) (Apache-2.0); apart from that there are no third-party runtime libraries — networking, scripting, cryptography, and Git all go through system frameworks and `/usr/bin/git`.
+- In-app updates, the process watchdog, and the settings helper use the separate open-source projects [AppUpdater](https://github.com/gabinlin1990/AppUpdater), [AppWatchdog](https://github.com/gabinlin1990/AppWatchdog), and [AppHelper](https://github.com/gabinlin1990/AppHelper) (all Apache-2.0, same author); apart from that there are no third-party runtime libraries — networking, scripting, cryptography, and Git all go through system frameworks and `/usr/bin/git`.
 - The app icon is drawn offscreen with CoreGraphics by `scripts/make-icon.swift` in this repo (`swift scripts/make-icon.swift` regenerates `Config/AppIcon.icns`).
 
 [Apache License 2.0](LICENSE) © 2026 gabinlin1990

@@ -1,15 +1,21 @@
 import Foundation
+import AppHelper
 
-/// `--settings-helper` 子进程的入口约定（纯逻辑，可单测；helper 与主进程客户端共用同一份常量）。
+/// `--settings-helper` 子进程的入口约定（隐藏参数 + 环境令牌由公共包 AppHelper 的 `HelperEndpoint` 提供；
+/// tRequest 只定自己的 flag / 令牌名）。
 ///
 /// 设置窗口（⌘,）搬进按需拉起的独立进程：主进程不再持有 SwiftUI `Settings` 场景 / 设置窗口，
 /// 关窗后 helper 退出，AppKit / SwiftUI 的内存随进程归还。机制见 `docs/SETTINGS-HELPER.md`。
 enum SettingsHelperProtocol {
-    /// 隐藏子进程入口参数（同一个可执行文件 + 这个参数 + 环境变量）。
-    static let flag = "--settings-helper"
-    /// 子进程环境标记：只有主进程用 `Process` 拉起时才会带上，防用户手动敲 `tRequest --settings-helper` 误触。
-    static let envKey = "TREQUEST_SETTINGS_HELPER"
-    static let envValue = "1"
+    /// 入口约定：隐藏参数 `--settings-helper` + 环境令牌 `TREQUEST_SETTINGS_HELPER=1`
+    /// （只有主进程用 `Process` 拉起时才会带上，防用户手动敲 `tRequest --settings-helper` 误触）。
+    static let endpoint = HelperEndpoint(flag: "--settings-helper", envKey: "TREQUEST_SETTINGS_HELPER")
+
+    /// 隐藏子进程入口参数。
+    static var flag: String { endpoint.flag }
+    /// 子进程环境标记键。
+    static var envKey: String { endpoint.envKey }
+    static var envValue: String { endpoint.envValue }
     /// 主进程 → helper 的命令里，主进程期望 helper 在多久内回 `ready`（只用于状态诊断，不阻塞 UI）。
     static let readyTimeout: TimeInterval = 5.0
 
@@ -18,7 +24,7 @@ enum SettingsHelperProtocol {
         arguments: [String] = CommandLine.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        arguments.contains(flag) && environment[envKey] == envValue
+        endpoint.shouldRun(arguments: arguments, environment: environment)
     }
 }
 
@@ -176,7 +182,7 @@ enum SettingsHelperKeys {
     /// 网络设置（`NetworkSettingsStore.defaultsKey`）；helper 保存网络设置后也报这个键。
     static let networkSettings = "networkSettings.v1"
     /// 守护开关的键：helper **不直接写**（主进程的守护控制器要登记 / 注销 agent），
-    /// 只用于文档 / 测试对照（`WatchdogConstants.enabledDefaultsKey`）。
+    /// 只用于文档 / 测试对照（与 AppWatchdog 包的默认键、tRequest 的守护配置一致）。
     static let watchdogEnabled = "crashWatchdogEnabled"
 
     /// helper 写偏好后该报给主进程的键：排除守护键（守护只能经 `setWatchdog` 事件由主进程改）。
@@ -196,53 +202,13 @@ struct SettingsHelperChangeEffects: Equatable {
     }
 }
 
-/// JSON Lines 线协议：一条消息一行（UTF-8 JSON + `\n`），两边共用同一套编解码。
-enum SettingsHelperWire {
-    /// 编码成一行（JSON + `\n`）；编码失败时退化成空行（对端解码得到 nil，直接丢掉）。
-    static func encode(_ message: SettingsHelperMessage) -> Data {
-        var out = (try? JSONEncoder().encode(message)) ?? Data()
-        out.append(0x0A)
-        return out
-    }
-
-    /// 解码一行（空行 / 坏 JSON / 未知字段容忍 → 缺 command/event 的消息也照样解码，由调用方按 nil 处理）。
-    static func decode(line: Data) -> SettingsHelperMessage? {
-        guard !line.isEmpty else { return nil }
-        return try? JSONDecoder().decode(SettingsHelperMessage.self, from: line)
-    }
-}
-
-/// 按字节流切行的增量解析器：管道读到的数据任意切分（半行、多行、一行拆两次），
-/// `append` 喂进去，`nextMessage` 每次吐出一条完整消息。
+/// JSON Lines 编解码 / 分帧由公共包 AppHelper 提供（`JSONLineCodec<SettingsHelperMessage>` /
+/// `JSONLineBuffer<SettingsHelperMessage>` / `LineSplitter`）；这里只留 tRequest 的线协议约定说明：
 ///
-/// 容错：空行 / 坏 JSON / 未知 command/event 的那一行直接丢掉，继续找下一行；
-/// 一行没有换行符就超过 `maxLineBytes`（坏对端 / 垃圾数据）时把缓冲区清掉，防止内存无限涨。
-struct SettingsHelperLineBuffer {
-    /// 单行上限（字节）：协议消息都很小，超过这个数一定是坏数据。
-    static let maxLineBytes = 1 << 20
-
-    private var buffer = Data()
-
-    /// 喂进一段新读到的字节。
-    mutating func append(_ data: Data) {
-        buffer.append(data)
-        if buffer.count > Self.maxLineBytes, buffer.firstIndex(of: 0x0A) == nil {
-            buffer.removeAll(keepingCapacity: false)
-        }
-    }
-
-    /// 取出下一条完整消息；还没凑够一行 / 这一行解不出来（直接丢掉继续找）→ nil。
-    mutating func nextMessage() -> SettingsHelperMessage? {
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            let line = Data(buffer[..<newline])
-            buffer = Data(buffer[buffer.index(after: newline)...])
-            if let message = SettingsHelperWire.decode(line: line), message.command != nil || message.event != nil {
-                return message
-            }
-        }
-        return nil
-    }
-
-    /// 还没凑够一行的剩余字节数（测试用）。
-    var pendingByteCount: Int { buffer.count }
-}
+/// - 一条消息 = 一行 UTF-8 JSON + `\n`；
+/// - 编码失败 → 丢弃（`JSONLineDropReason.encodeFailed`）；空行 / 坏 JSON / 未知 command/event → 解码失败丢弃，
+///   不中断整条流；
+/// - 单行上限 8 MiB（`LineSplitter.defaultMaxLineBytes`，协议消息都很小，超长行按坏行整行丢弃）；
+/// - 消息本身（`SettingsHelperMessage`）是 tRequest 的业务模型，留在本文件。
+///
+/// 解出来的「两个字段都为空」的消息（如对端发 `{}`）由收发两端忽略（`dispatch` / `handle` 只认 event / command）。

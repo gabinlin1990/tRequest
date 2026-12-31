@@ -3,9 +3,18 @@
 > 全局规范（2026-12-31，用户）：**设置页面由独立进程维护、关闭后释放内存**。
 > tShot 用 `--ui-helper`（设置 / 历史 / 引导 / OCR 面板）承载；tRequest 照同一套思路，把**主设置窗口（⌘,）**
 > 搬进按需拉起的 `--settings-helper` 子进程（同一个可执行文件 + 隐藏参数 + 环境令牌 + JSON Lines IPC）。
-> 代码：`SettingsHelperProtocol.swift` / `SettingsHelperController.swift` / `SettingsHelperWindow.swift` /
+> **2026-12-31 起 IPC / 生命周期骨架改由公共包 [AppHelper](https://github.com/gabinlin1990/AppHelper) `0.1.0` 提供**
+>（`Package.swift`：`.package(url: "https://github.com/gabinlin1990/AppHelper.git", from: "0.1.0")`，`Package.resolved` 锁 `11ab680`）：
+> `HelperEndpoint`（隐藏参数 + 环境令牌）、`JSONLineCodec` / `JSONLineBuffer` / `LineSplitter`（JSON Lines，单行上限 8 MiB）、
+> `HelperHost`（helper 侧 stdin/stdout）、`HelperProcessClient`（主进程侧拉起 / 收发 / 退出监测）、`HelperExitStatus`；
+> #99 自写的 `SettingsHelperWire` / `SettingsHelperLineBuffer` / `SettingsHelperWriteChannel` / `SettingsHelperStdinChannel` /
+> `SettingsHelperLineReader` / 自写 `Process` 拉起 / 自写 stdin 读源全部删除。
+>
+> tRequest 只留自己的业务：`SettingsHelperProtocol.swift`（`HelperEndpoint` 常量 + `SettingsHelperMessage` / 状态 / 键 / 效果）、
+> `SettingsHelperController.swift`（`SettingsHelperCoordinator` + 薄客户端 `SettingsHelperController`）、
+> `SettingsHelperWindow.swift`（入口 `SettingsHelper` + 窗口服务端 `SettingsHelperServer`，用 `HelperHost`）、
 > `SettingsWindowModel.swift` / `SettingsView.swift` / `SettingsHelperBridge.swift`；
-> 测试：`Tests/TRequestAppTests/SettingsHelperTests.swift`（63 项）；实测记录见本文件 §11。
+> 测试：`Tests/TRequestAppTests/SettingsHelperTests.swift`；实测记录见本文件 §11。
 
 ## 1. 前后对比
 
@@ -39,9 +48,11 @@
 ## 3. IPC（JSON Lines，NDJSON）
 
 主进程 ↔ helper 各一条管道：helper 的 stdin = 主进程 → helper 的命令；helper 的 stdout = helper → 主进程的事件。
-一条消息一行 UTF-8 JSON（`SettingsHelperWire.encode/decode`）；`SettingsHelperLineBuffer` 增量切行
-（任意切分 / 半行 / 一次多行 / 空行 / 坏 JSON / 未知 command-event 都丢行继续；单行 > 1 MB 且无换行直接清缓冲）。
-未知字段容忍（`JSONDecoder` 默认忽略），`schemaVersion` 不入协议（内部同二进制两进程，版本永远一致）。
+一条消息一行 UTF-8 JSON（包 `JSONLineCodec<SettingsHelperMessage>`；编码失败丢弃、坏行跳过不中断）；
+包 `JSONLineBuffer<SettingsHelperMessage>` / `LineSplitter` 增量切行（任意切分 / 半行 / 一次多行 / 空行 / 坏 JSON /
+未知 command-event 都丢行继续；单行上限 **8 MiB**，超长行整行丢弃直到下一个换行，不会吃爆内存）。
+未知字段容忍（`JSONDecoder` 默认忽略），`schemaVersion` 不入协议（内部同二进制两进程，版本永远一致）；
+解出的「command / event 都为空」的消息（如对端发 `{}`）由收发两端忽略（`dispatch` / `handle` 只认 event / command）。
 
 `SettingsHelperMessage`（一个扁平 Codable 结构，可选字段）：
 
@@ -60,8 +71,9 @@
 | helper → 主 | `event: requestQuit` | helper 窗口里按 ⌘Q → 主进程 `NSApp.terminate(nil)`（正常退出：清 watchdog 标记 / 注销 agent） |
 
 主进程侧事件处理在 `SettingsHelperCoordinator`（依赖全是闭包，可单测，不碰 AppKit / `Process`）；
-主进程通信在 `SettingsHelperController`（`Process` 拉起、stdin 写通道、stdout 读队列切行、`terminationHandler` 清状态）；
-`SettingsHelperBridge` 是 App 层唯一单例接线（真实 `AppModel` / `WatchdogController` / `AppUpdaterSupport` / `NSApp`）。
+主进程通信在 `SettingsHelperController`（薄封装包 `HelperProcessClient<SettingsHelperMessage>`：`HelperLauncher.defaultConfiguration(endpoint:)` 拉起、
+`start()` / `send(_:)` / `stop()` / `onMessage` / `onExit(HelperExitStatus)`，`deliveryQueue = .main`）；
+`SettingsHelperBridge` 是 App 层唯一单例接线（真实 `AppModel` / `TRequestWatchdogController` / `AppUpdaterSupport` / `NSApp`）。
 
 ## 4. 持久化：单一事实源
 
@@ -76,7 +88,7 @@
 | 自动管理 Cookie | `cookieJarEnabled` | 写偏好 | `AppModel.cookieJarEnabled` 是 computed（每次现读） |
 | 网络设置（代理 / 客户端证书 / TLS） | `networkSettings.v1`（+ Keychain 密码） | helper 自己走 `NetworkSettingsModel` / `NetworkSettingsStore.save`（与原先同一份） | 主进程 `networkSettingsProvider = { NetworkSettingsStore().load() }` 每次发送现读；`settingsChanged(["networkSettings.v1"])` 只作观测 |
 | 自动检查更新（direct） | `tRequest.update.preferences.v1` | `AppUpdaterSupport.setAutoCheckEnabled(_:defaults:)`（纯偏好写入，不创建 `UpdaterController`） | 主进程 `AppUpdaterSupport.isAutoCheckEnabled()` 现读（下次启动 / 定时器触发时生效，与原先一致） |
-| 进程守护（direct） | `crashWatchdogEnabled` | **不直接写**：发 `setWatchdog` 事件，等主进程 `WatchdogController.setEnabled` + 新 `state`（乐观翻转开关） | 主进程 `setEnabled`：写偏好、写 / 删 running 标记、登记 / 注销 LaunchAgent、刷新状态；随后把新 `state` 推回 helper |
+| 进程守护（direct） | `crashWatchdogEnabled` | **不直接写**：发 `setWatchdog` 事件，等主进程 `TRequestWatchdogController.setEnabled`（包 `WatchdogController`）+ 新 `state`（乐观翻转开关） | 主进程 `setEnabled`：写偏好、写 / 删 running 标记、登记 / 注销 LaunchAgent、刷新状态；随后把新 `state` 推回 helper |
 | 清空 Cookie | —（项目 `.trequest/cookies.json` + 内存 jar） | 发 `clearCookies` 事件 | 主进程 `AppModel.clearCookies()` → 回 `removedCookies` + 新 `state`（条数变 0） |
 | 检查更新（direct） | — | 发 `checkForUpdates` 事件 | 主进程 `AppUpdaterSupport.shared.checkForUpdates()`（更新面板在它那儿弹） |
 | 版本号 / 文案（direct） | — | `AppUpdaterSupport.settingsVersionText()` / `settingsAutoCheckLabel` / `settingsCheckNowTitle`（纯文案，`UpdaterStrings()` 与原先一致） | — |
@@ -94,7 +106,7 @@
   `networkModel.save(announce: false)`（与原先 `onDisappear` 的「关窗顺手落盘」语义一致）。
 - Cookie 区：`state.cookieCount` / `state.hasProject` → `cookieScopeText` / `cookieButtonTitle`；清空走 `requestClearCookies()`。
 - 守护区（direct）：`state.watchdogEnabled` / `watchdogStatus` / `watchdogDetail` / `watchdogPausedRecovered` → 开关 + 状态文案
-  （`SettingsWatchdogStatus.text(for:detail:)`，与 `WatchdogController.statusText(for:)` 文案一致，单测对照）。
+  （`SettingsWatchdogStatus.text(for:detail:)`，与 `TRequestWatchdog.statusText(for:)` 文案一致，单测对照）。
 - 更新区（direct）：`autoCheckEnabled` / `updaterVersionText` / 文案；「检查更新…」发 `checkForUpdates`。
 - 关于区：读 `Bundle.main` / `AppVariant.current`。
 
@@ -105,40 +117,44 @@
 ## 6. 生命周期 / 退出 / 孤儿防护
 
 ```
-主进程                                   helper
-  show() ──(没跑) launch: Process(自身可执行文件, --settings-helper, TREQUEST_SETTINGS_HELPER=1)
-             ── stdin pipe(写端, F_SETNOSIGPIPE) ──＞  stdin 读源(DispatchSourceRead)
-             ── send {"command":"show"} ────────────＞  showWindow() → ready{pid}
-             ＜── {"event":"ready"} ────────────────  建窗 + 激活
-             ── send {"command":"state", state} ────＞  model.apply(state)
-  show()（已在跑）── send {"command":"show"} ──────＞  makeKeyAndOrderFront + activate
-  用户关窗（红点 / ⌘W / ⌘Q 走 requestQuit）            windowWillClose → 落盘网络设置 → send closed(同步写)
-             ＜── {"event":"closed"} ────────────────  DispatchQueue.main.async { exit(0) }
-  terminationHandler → cleanUp（清 Process / 管道 / 行缓冲）→ isRunning=false；下次 show() 重新拉起
-  主进程正常退出 applicationWillTerminate → shutdown() → 关 stdin 写端（同步）→ helper 读 EOF → exit(0)
-  helper 崩了 / 被杀 → terminationHandler → cleanUp（主进程不受影响，下次 show() 重新拉起）
+主进程（HelperProcessClient<SettingsHelperMessage>）       helper（HelperHost<SettingsHelperMessage>）
+  show() ──(没跑) HelperProcessClient.start()
+             HelperLauncher.defaultConfiguration(endpoint) → 自身可执行文件, --settings-helper, TREQUEST_SETTINGS_HELPER=1
+             stdin = HelperStdinChannel（dup 写端 CLOEXEC + HelperWriteChannel F_SETNOSIGPIPE）
+             send {"command":"show"} ──────────────────────────＞  HelperHost 读 stdin → LineSplitter → 主队列 handle
+                                                                   showWindow() → ready{pid}
+             ＜────────────────────────── {"event":"ready"} ───  HelperHost.send（HelperWriteChannel 串行写 stdout）
+             send {"command":"state", state} ──────────────────＞  model.apply(state)
+  show()（已在跑）── client.isRunning → send {"command":"show"} ＞  makeKeyAndOrderFront + activate
+  用户关窗（红点 / ⌘W / ⌘Q 走 requestQuit）                     windowWillClose → 落盘网络设置 → host.send(closed); host.flush()
+             ＜────────────────────────── {"event":"closed"} ──  DispatchQueue.main.async { exit(0) }
+  onExit(HelperExitStatus) → 清 lastExitStatus / 客户端 session 已清 → isRunning=false；下次 show() 重新拉起
+  主进程正常退出 applicationWillTerminate → shutdown() → client.stop() 关 stdin 写端 → helper 读 EOF
+             helper：HelperHost 默认 onInputClosed = nil → 在读队列直接 exit(0)
+  helper 崩了 / 被杀 / 启动失败 → onExit(HelperExitStatus)（reason .uncaughtSignal / .exited / .launchFailed；主进程不受影响，下次 show() 重新拉起）
 ```
 
-- 进程引用 / 管道 / 行缓冲都在 `SettingsHelperController`；`handleTermination` 只认当前这一代 `Process`（`finished === process`）。
-- `SettingsHelperWriteChannel`（照 tShot `HelperWriteChannel`）：裸 POSIX fd、`F_SETNOSIGPIPE`（helper 没了时写失败只是丢一条，
-  不把主进程带走）、写和关闭一条串行队列（`send` 完才 `close`）；`SettingsHelperStdinChannel` dup 写端 + `CLOEXEC`
-  （防 helper 继承自己的写端导致关管道后读不到 EOF）。`shutdown()` 用 `close(synchronous: true)` 保证 EOF 立刻发出。
-- helper 侧 stdin 读源 `readSource` 必须强引用保留（`DispatchSourceRead` 局部变量出作用域即取消 —— 实测踩过一次，窗口不出来）。
-- **孤儿防护**：helper 读 stdin 读到 EOF（主进程退出 / 关了管道）→ 在**读队列**直接 `exit(0)`（哪怕主线程卡在模态面板里）。
+- 进程管理 / 管道 / 读队列 / 行缓冲 / 退出归类全在包 `HelperProcessClient` 与 `HelperHost`；`HelperProcessClient` 在进程终止时先把 stdout
+  剩余字节读完、投递完消息再投递 `onExit` ——「写完最后一条就退」不丢尾。`onMessage` / `onExit` 在 `deliveryQueue = .main` 上回调。
+- 主进程侧 `SettingsHelperController` 只做：`show()`（没跑 `start()` 后发 `show`；已在跑只发 `show`）、`shutdown()`（`stop()`）、
+  `dispatch(_:)`（事件 → coordinator → 必要时回 `response` / 推 `state`）。单实例 / 不重拉就是 `client.isRunning` 判断。
+- **孤儿防护**：helper 读 stdin 读到 EOF（主进程退出 / 关了管道）→ 包 `HelperHost` 默认 `onInputClosed = nil` 时在读队列直接 `exit(0)`
+  （哪怕主线程卡在模态面板里）。
+- 关窗 / `quit` 命令：`host.send(closed)` 后 `host.flush()`（等排在前面的写全部写完）再 `exit(0)`。
 - helper 不做空闲超时退出：窗口生命周期 = 这次 helper 生命周期（关窗即退，没有「开着窗口空转」的常驻）。
-- helper 不做 watchdog：不写 running 标记、不登记 LaunchAgent、不碰 `WatchdogController`（源码断言 + 二进制断言都查）。
-- 拉起 helper 的环境会剔掉 `TREQUEST_WATCHDOG_AGENT`（`sanitizedEnvironment`）：即便主进程被守护拉起，helper 也不会误进守护模式。
-  且 `TRequestLauncher.main()` 把 settings-helper 判定放在 watchdog 判定**之前**，双保险。
+- helper 不做 watchdog：不写 running 标记、不登记 LaunchAgent、不碰 `TRequestWatchdogController` / 包 `WatchdogController` / `SMAppService`（源码断言 + 二进制断言都查）。
+- 拉起 helper 的环境会剔掉 `TREQUEST_WATCHDOG_AGENT`（`SettingsHelperController.sanitizedEnvironment` → `WatchdogEnvironment.agentKeyName`，
+  store 变体为空串）：即便主进程被守护拉起，helper 也不会误进守护模式。且 `TRequestLauncher.main()` 把 settings-helper 判定放在 watchdog 判定**之前**，双保险。
 - helper 崩溃循环不设上限：它不是被守护拉起的（`Process` 直起，非 LaunchServices），主进程只在用户按 ⌘, 时才拉起。
 
 ## 7. 与进程守护 / 安装脚本的交互
 
 - **watchdog 不守护 helper**：LaunchAgent（`SMAppService.agent`）只看主进程 running 标记与「同可执行路径的主进程在不在跑」。
-  helper 与主进程是同一个二进制、同一个可执行路径 → `WatchdogProcessProbe.isRunning` 新增
-  `ignoringArgumentsContaining: SettingsHelperProtocol.flag`：**命令行参数含 `--settings-helper` 的进程不算主进程在跑**
-  （`sysctl KERN_PROCARGS2` 读 argv；读不到参数时保守按主进程算）。这样「主进程崩了但设置窗还开着」不会被误判成主进程还在而永不拉起。
+  helper 与主进程是同一个二进制、同一个可执行路径 → tRequest 注入给包的进程探测（`TRequestWatchdog.probe` →
+  `TRequestWatchdogProbe.isMainProcessRunning(…, helperFlag: SettingsHelperProtocol.flag)`）用 `sysctl KERN_PROCARGS2` 读 argv，
+  **命令行参数含 `--settings-helper` 的进程不算主进程在跑**（读不到参数时保守按主进程算）。这样「主进程崩了但设置窗还开着」不会被误判成主进程还在而永不拉起。
   实际场景里主进程一死 helper 的 stdin 就 EOF 退出（毫秒级），这是双保险。
-- `WatchdogController.applicationWillTerminate` 的更新交接判断不变（看 running 标记里的另一个主进程 pid）。
+- `TRequestWatchdogController.applicationWillTerminate`（包 `WatchdogController`）的更新交接判断不变（看 running 标记里的另一个主进程 pid）。
 - **`scripts/install.sh`**：`target_pids` 用 `pgrep -x tRequest` + `ps -comm` 按目标路径匹配结束旧进程 —— helper 可执行路径与主进程相同，
   **会连 helper 一起 SIGTERM**。无害：helper 没有状态（偏好已实时写入）、被杀不影响主进程、主进程被 SIGTERM 后它的 stdin 写端
   关闭 helper 也自然退出；等待循环（最多 10 秒）照样等两者都退出后再替换。install.sh 不用改。
@@ -151,7 +167,7 @@
   这两个区、不发 `setWatchdog` / `checkForUpdates`；`SettingsHelperCoordinator.Dependencies.setWatchdogEnabled = nil` /
   `checkForUpdates = nil`；`SettingsHelperBridge.setWatchdogEnabled` 返回 false；`WatchdogEnvironment.agentKeyName` 在 store 是空串
   （环境变量名字面量不进 store 二进制，`build-app.sh` 的 store 断言照旧通过）。
-- `build-app.sh --variant store` 的断言（无 Watchdog 符号 / 无 `TREQUEST_WATCHDOG_AGENT` 字符串 / 无 `AppUpdaterSupport`）全部保留并通过。
+- `build-app.sh --variant store` 的断言（无 `Contents/Library/LaunchAgents`、无 `TRequestWatchdog*` 符号 / 无 `TREQUEST_WATCHDOG_AGENT` / `trequest.watchdog` 字符串 / 无 `AppUpdaterSupport`）全部保留并通过。
 
 ## 9. 保留在主进程的窗口（评估结论）
 
@@ -165,28 +181,31 @@
 
 ## 10. 测试
 
-`Tests/TRequestAppTests/SettingsHelperTests.swift` **63 项**（不依赖真实 GUI；真进程部分用 `/bin/sh` 假 helper 脚本）：
+`Tests/TRequestAppTests/SettingsHelperTests.swift`（不依赖真实 GUI；真进程部分用 `/bin/sh` 假 helper 脚本 + 包 `HelperProcessClient`）：
 
-- `SettingsHelperProtocolTests`（19）：入口判定（flag + 环境令牌）、全部消息编解码往返、容错（空行 / 坏 JSON / 未知 command / 未知字段）、
-  `response` 需 requestID、行缓冲（半行 / 多行 / 逐字节 / 丢弃坏行 / 超长行 / CRLF 空白）、键集合（守护键不进 `settingsChanged`、
-  键与真实 defaults key 一致）、`ChangeEffects`、状态文案双语 + 与 `WatchdogController.statusText` 一致。
-- `SettingsWindowModelTests`（15）：默认值加载 / 已存值加载 / 字号加载夹取、每个 setter 的持久化 + `settingsChanged` + 去重 + 非法忽略、
+- `SettingsHelperProtocolTests`：入口判定（`HelperEndpoint` 的 flag + 环境令牌双条件）、全部消息编解码往返（包 `JSONLineCodec`）、
+  容错（空行 / 坏 JSON / 未知 command / 全空消息 / 未知字段）、`response` 需 requestID、行缓冲（包 `JSONLineBuffer`：半行 / 多行 / 逐字节 /
+  丢弃坏行 / 超长行整行丢弃 / CRLF 空白）、键集合（守护键不进 `settingsChanged`、键与真实 defaults key 一致）、`ChangeEffects`、
+  状态文案双语 + 与 `TRequestWatchdog.statusText` 一致。
+- `SettingsWindowModelTests`：默认值加载 / 已存值加载 / 字号加载夹取、每个 setter 的持久化 + `settingsChanged` + 去重 + 非法忽略、
   语言（suite 与标准偏好两条路：L10n 缓存失效 + 通知）、网络保存键、状态 → Cookie 文案、清空请求 requestID 递增、
   守护文案、守护开关乐观翻转 / 无状态不发、更新器开关写偏好 + 键、检查更新发事件。
-- `SettingsHelperCoordinatorTests`（11）：ready 推 state、closed 无操作、settingsChanged 转发、setWatchdog（成功 / 失败 / store 无 handler）、
+- `SettingsHelperCoordinatorTests`：ready 推 state、closed 无操作、settingsChanged 转发、setWatchdog（成功 / 失败 / store 无 handler）、
   clearCookies（removed + 新 state）、checkForUpdates（有 / 无 handler）、requestQuit、无 event 消息忽略。
-- `SettingsHelperControllerTests`（7）：`show()` 拉起 + 收到 `ready` → state、已在跑再 show 不重复拉起、helper 退出清状态 + 下次重新拉起、
-  事件全部派发到 coordinator（settingsChanged / setWatchdog / clearCookies / checkForUpdates / requestQuit）、
-  启动失败不崩 + 回调、shutdown 后不再拉起、默认进程参数 / 环境净化。
-- `SettingsHelperAppIntegrationTests`（11）：`AppModel.applyExternalSettingsChange` 语言生效 / 非语言只 bump revision、
+- `SettingsHelperControllerTests`（真进程，`HelperProcessClient`）：`show()` 拉起 + `ready` → state、已在跑再 show 不重复拉起（脚本启动计数 1）、
+  helper 退出清状态 + 下次重新拉起（启动计数 2）、事件全部派发到 coordinator、坏行跳过不打断后续消息（空行 / 非 JSON / 未知 command / 非对象 / 未知字段）、
+  启动失败不崩 + `lastExitStatus.reason == .launchFailed`、信号退出 `uncaughtSignal`（signal 9）+ 可重拉、shutdown 后不再拉起、
+  默认启动配置（`HelperEndpoint.launchArguments` / `launchingEnvironment` / `HelperLauncher` 当前可执行文件 / 环境净化）。
+- `SettingsHelperAppIntegrationTests`：`AppModel.applyExternalSettingsChange` 语言生效 / 非语言只 bump revision、
   `L10n.externalChangeNotification`、`SettingsHelperBridge` 状态快照 + 应用变更；源码接线（入口在 watchdog / CLI / 自检 / 迁移之前、
   主进程无 `Settings` 场景与 `SettingsView()`、⌘, 转发、willTerminate 关 helper、`SettingsView` 不依赖 `AppModel`、
-  helper 不碰 `WatchdogController` / `SMAppService` / 不发 `NSApp.terminate`、激活策略 accessory、windowWillClose）；
-  watchdog 探针忽略 `--settings-helper`（纯函数 + 真进程：临时目录复制 `/bin/sh` 起带 flag 的进程验证 `isRunning` 忽略 / 不忽略两种结果、
-  `arguments(of:)` 可读）。
+  helper 不碰 `TRequestWatchdogController` / `SMAppService` / 不发 `NSApp.terminate`、激活策略 accessory、windowWillClose、
+  IPC 骨架确实走 AppHelper：`HelperEndpoint` / `HelperProcessClient` / `HelperHost` / `HelperLauncher`，自写 Wire / LineBuffer /
+  WriteChannel / StdinChannel / LineReader / `Process()` / `DispatchSource.makeReadSource` 均已删除）。
 
-既有测试更新：`WatchdogSupportTests`（设置「进程守护」区位置从 `AppWindows.swift` 改到 `SettingsView.swift` / `SettingsWindowModel.swift`）、
-`AppVariantSupportTests`（更新区位置同上 + 主进程不再 `import AppUpdaterUI`）。其余既有测试不变（rebase 到 main 后全量 2304 = Core 1582 + App 722）。
+守护探针（排除 `--settings-helper`）用例在 `WatchdogSupportTests`（见 `docs/WATCHDOG.md` §11）。
+既有测试更新：`WatchdogSupportTests`（迁到 AppWatchdog 包）、`InstallScriptTests`（label / 路径对照 `TRequestWatchdog.configuration`）、
+`UpdaterConfigTests`（0.2.0 的 `preparesWatchdogForReplacement` / `restoreWatchdogAfterFailedReplacement` + `Package.resolved` 0.2.0）。
 
 ## 11. 实测（2026-12-31 16:34–16:50，Asia/Shanghai，屏幕解锁，Apple M1 Max / macOS 27.3.1，worktree `feat/settings-helper` 的 `build-app.sh` 产物）
 
@@ -234,6 +253,7 @@ e2e 用的 worktree 构建、`/tmp/tr-sh-*` 临时工具已删；测试完重新
 - 守护登记失败（如未被系统允许 / 非 /Applications 构建）时状态为「登记失败：…」—— 与之前主进程内显示一致（`WatchdogController` 行为未改）。
 - `osascript tell application id … to quit` 若命中的是 helper（同 bundle id、当时是它在前台）只会关掉 helper 的设置窗；主进程继续跑。
   正常路径是主进程菜单 ⌘Q / helper 里按 ⌘Q（`requestQuit` → 主进程正常退出）。
-- IPC / 生命周期层是照 tShot `--ui-helper` 语义自写的（`SettingsHelperProtocol` / `SettingsHelperController` / `SettingsHelperWindow`）。
-  之后可以换成公共 SwiftPM 包 **AppHelper**（`HelperEndpoint` / JSON Lines / `HelperHost` / `HelperProcessClient` / `IdleExitScheduler`）：
-  `Package.swift` 加 URL 依赖 + `Package.resolved`，消息 Codable / 设置 UI / L10n / 数据源仍留 app（另开线程做，不在本轮）。
+- **2026-12-31 已换成公共包 AppHelper 0.1.0**（见开头说明）：`HelperEndpoint` / JSON Lines / `HelperHost` / `HelperProcessClient`；
+  消息 Codable / 设置 UI / L10n / 数据源仍留 app。迁移后真机复验（直连 AppHelper 版 helper）：⌘, 拉起 `--settings-helper`（ppid 主进程）、
+  语言 English ↔ 简体中文 helper 与主窗口即时切换且 `appLanguage` 落盘、关窗 helper 消失、3 轮开关循环无残留 / 主进程 RSS 不涨
+  （123.3–123.5 MB）、已开再点不重拉；store 变体同样拉起 helper 且无「进程守护 / 更新」区（记录见 `docs/WATCHDOG.md` §12.1）。

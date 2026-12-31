@@ -319,7 +319,10 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
 
 应用内更新走自研更新器包 [AppUpdater](https://github.com/gabinlin1990/AppUpdater)（独立仓库，`AppUpdaterCore` 纯逻辑 + `AppUpdaterUI` AppKit 面板，Apache-2.0），不引入 Sparkle。
 
-- **依赖方式**：`Package.swift` 用版本化 URL 依赖 `.package(url: "https://github.com/gabinlin1990/AppUpdater.git", from: "0.1.0")`，解析到哪个提交由根目录 `Package.resolved` 锁定（当前 `0.1.0` / `a6d0a66`，已入库）。clone 本仓库后直接 `swift build` / `swift test` 即可，不需要本地先放一份 AppUpdater。
+- **依赖方式**：`Package.swift` 用版本化 URL 依赖 `.package(url: "https://github.com/gabinlin1990/AppUpdater.git", exact: "0.2.0")`，解析到哪个提交由根目录 `Package.resolved` 锁定（当前 `0.2.0` / `8e89002`，已入库）。clone 本仓库后直接 `swift build` / `swift test` 即可，不需要本地先放一份 AppUpdater。
+- **同仓库其它依赖（都是同一作者、零第三方依赖、`Package.resolved` 锁定）**：
+  - [AppWatchdog](https://github.com/gabinlin1990/AppWatchdog) `0.1.0`（`7cd2c62`）：进程守护（配置 / 判定 / 状态文件 / LaunchAgent 登记 / 同二进制 watchdog 循环）；AppUpdater `0.2.0` 也依赖它（更新替换前停守护）。
+  - [AppHelper](https://github.com/gabinlin1990/AppHelper) `0.1.0`（`11ab680`）：`--settings-helper` 子进程的入口 / JSON Lines / 生命周期骨架。
 - **本地同时改 AppUpdater**：不用改 `Package.swift`，在仓库根执行 `swift package edit AppUpdater --path ../AppUpdater` 切成本地路径编辑模式，改完 `swift package unedit AppUpdater` 还原；或临时把依赖改回 `.package(path: "../AppUpdater")`（提交前改回来）。
 - **配置位置**：`Sources/TRequestApp/UpdateSupport.swift`。值必须和发版脚本一致：签名域标签 `tRequest-appcast-v1`（`scripts/make-release.sh` 的 `APPCAST_SIGNING_TAG`）、Ed25519 公钥（`scripts/appcast-public-key.txt`）、GitHub 源 `gabinlin1990/tRequest`（`scripts/release.conf` 的 `REPO`；Gitee 暂时留空不启用）、签名 Team `47P7D42GZW`。`Tests/TRequestAppTests/UpdaterConfigTests.swift` 会对照这些脚本文件校验。
 - **入口**：
@@ -342,7 +345,7 @@ tRequest 以 [Apache License 2.0](LICENSE) 开源，核心功能全部开源免�
 
 ### 致谢
 
-- 应用内更新使用独立开源项目 [AppUpdater](https://github.com/gabinlin1990/AppUpdater)（Apache-2.0）；除此之外不依赖任何第三方运行时库，网络、脚本、加密、Git 都走系统自带框架与 `/usr/bin/git`。
+- 应用内更新、进程守护、设置 helper 分别使用独立开源项目 [AppUpdater](https://github.com/gabinlin1990/AppUpdater)、[AppWatchdog](https://github.com/gabinlin1990/AppWatchdog)、[AppHelper](https://github.com/gabinlin1990/AppHelper)（均 Apache-2.0，同一作者）；除此之外不依赖任何第三方运行时库，网络、脚本、加密、Git 都走系统自带框架与 `/usr/bin/git`。
 - App 图标由仓库里的 `scripts/make-icon.swift` 用 CoreGraphics 离屏绘制生成（`swift scripts/make-icon.swift` 可重新生成 `Config/AppIcon.icns`）。
 
 [Apache License 2.0](LICENSE) © 2026 gabinlin1990
