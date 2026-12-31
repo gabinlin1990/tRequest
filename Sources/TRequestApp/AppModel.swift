@@ -678,6 +678,20 @@ final class AppModel: ObservableObject {
         refreshUndoState()
     }
 
+    /// `settings-helper` 子进程改了偏好（`settingsChanged(keys:)`）后主进程调用：
+    /// - 语言键 → 清 `L10n` 生效语言缓存 + 发通知（`appLanguage` / 占位标题 / 撤销菜单标题跟着重算）；
+    /// - 任何键 → `externalSettingsRevision` +1，让观察本模型的视图重新求值（重读 `@AppStorage` 里的
+    ///   超时 / 字号 / 行号 / Cookie 开关等 —— 跨进程改的 UserDefaults 值）。
+    @Published private(set) var externalSettingsRevision: Int = 0
+
+    func applyExternalSettingsChange(keys: [String]) {
+        let effects = SettingsHelperChangeEffects.effects(for: keys)
+        if effects.reloadLanguage {
+            L10n.externalChangeNotification()
+        }
+        externalSettingsRevision += 1
+    }
+
     /// 打开已有项目；目录还是空的就新建（不弹面板）。
     func openOrCreateProject(at url: URL) {
         do {

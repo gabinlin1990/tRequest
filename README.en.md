@@ -332,6 +332,8 @@ In-app updates use the self-maintained [AppUpdater](https://github.com/gabinlin1
 
 ## Process watchdog (direct variant)
 
+**The Settings window runs in a separate process** (Settings… ⌘, lazily launches a `--settings-helper` child that exits when the window closes): the main process never owns a settings window, and that memory is returned on close. Settings still live in local preferences, so changes such as the interface language take effect immediately (see `docs/SETTINGS-HELPER.md`).
+
 The direct build turns on **"reopen automatically after an unexpected exit"** by default (Settings → Process Watchdog to turn it off): after a crash or a force-quit (including `kill -9`), a lightweight watchdog registered with the system `launchd` (`SMAppService.agent`, same binary in watchdog mode, no UI initialised) cold-starts the app again. **A normal quit (⌘Q), an update hand-off, and shutdown/logout never trigger it.** Three abnormal exits within 60 seconds pause auto-recovery until the next manual launch. Reopening is a plain cold start: unfinished requests, drafts, and connections are not restored. The store variant has no watchdog and no such setting. See [`docs/WATCHDOG.md`](docs/WATCHDOG.md) for the mechanism, file locations, and how to turn it off.
 
 ## Open source and license

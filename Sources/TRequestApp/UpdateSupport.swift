@@ -98,6 +98,24 @@ enum AppUpdaterSupport {
         UpdatePreferencesStore.save(preferences, defaults: defaults, key: configuration.preferencesKey)
     }
 
+    /// 自动检查开关在 UserDefaults 里的键（`settings-helper` 改完后随 `settingsChanged` 报给主进程）。
+    static func autoCheckPreferencesKey(defaults: UserDefaults = .standard) -> String {
+        makeConfiguration(defaults: defaults).preferencesKey
+    }
+
+    /// 设置页「更新」区的文案与版本文案（与原先 `UpdaterSettingsModel` 显示的一致）。
+    ///
+    /// `settings-helper` 子进程不能创建 `UpdaterController`（更新面板属于主进程）→ 只取纯文案 / 纯格式化：
+    /// 文案默认 `UpdaterStrings()`（简体中文，与原先一致），版本号读 `makeConfiguration()` 的当前版本 + Info.plist 构建号。
+    static var settingsAutoCheckLabel: String { UpdaterStrings().settingsAutoCheckLabel }
+    static var settingsCheckNowTitle: String { UpdaterStrings().settingsCheckNowButton }
+
+    static func settingsVersionText(bundle: Bundle = .main) -> String {
+        let strings = UpdaterStrings()
+        let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
+        return strings.format(strings.settingsVersionFormat, [makeConfiguration().currentVersionProvider(), build])
+    }
+
     /// 启动后延迟 `autoCheckDelay` 秒自动检查更新：仅当用户在设置里打开了「自动检查更新」才排这一枪
     /// （默认关 → 冷启不联网，见 `prepareAutoCheckPreference`）。距上次检查不足 24h、点过「不再提醒」
     /// 都由 AppUpdater 的 `autoCheckIfDue()` 再判一次；没新版 / 失败都静默。手动「检查更新…」不受影响。

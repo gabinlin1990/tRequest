@@ -206,6 +206,24 @@ final class WatchdogController: ObservableObject {
         }
     }
 
+    /// 设置窗（跑在 `--settings-helper` 子进程里）用的线上形态。
+    var wireStatus: SettingsWatchdogStatus {
+        switch status {
+        case .unsupported: return .unsupported
+        case .disabled: return .disabled
+        case .enabled: return .enabled
+        case .requiresApproval: return .requiresApproval
+        case .notRegistered: return .notRegistered
+        case .failed: return .failed
+        }
+    }
+
+    /// `.failed` 的失败详情（其它状态 nil）。
+    var wireStatusDetail: String? {
+        if case .failed(let message) = status { return message }
+        return nil
+    }
+
     static func bundleVersion(bundle: Bundle = .main) -> String {
         let short = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"

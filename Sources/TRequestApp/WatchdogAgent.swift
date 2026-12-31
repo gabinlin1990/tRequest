@@ -82,10 +82,13 @@ final class WatchdogLoop {
     func tick(now: Double = Date().timeIntervalSince1970, absentSince: inout Double?) {
         let state = WatchdogStore.readState(in: directory)
         let marker = WatchdogStore.readMarker(in: directory)
+        // 主进程在跑 = 同可执行路径、且**不是** settings-helper 子进程（helper 与主进程同一个二进制、
+        // 同一个可执行路径：不排除它的话「主进程崩了但设置窗还开着」会被误判成主进程还在）。
         let mainRunning = WatchdogProcessProbe.isRunning(
             executablePath: mainExecutablePath,
             excluding: ownPid,
-            hintPid: marker?.pid
+            hintPid: marker?.pid,
+            ignoringArgumentsContaining: SettingsHelperProtocol.flag
         )
         let evaluation = WatchdogPolicy.evaluate(
             now: now,
@@ -165,15 +168,70 @@ enum WatchdogProcessProbe {
         return String(cString: buffer)
     }
 
-    /// 是否有另一个「同可执行路径」的进程在跑（= 主进程自己的另一个实例）。
+    /// 候选进程是不是「主进程」：可执行路径相同，且命令行参数里**没有** helper 标志
+    /// （`--settings-helper` 的进程是 settings-helper 子进程，不算主进程）。
+    ///
+    /// `arguments` 读不到（nil）时按主进程算（保守：宁可这次不拉起，也不在 helper 刚起的瞬间重复拉起）。
+    static func isMainProcessCandidate(
+        path: String?,
+        expectedPath: String,
+        arguments: [String]?,
+        ignoringArgumentsContaining helperFlag: String?
+    ) -> Bool {
+        guard !expectedPath.isEmpty, path == expectedPath else { return false }
+        if let helperFlag, let arguments, arguments.contains(helperFlag) { return false }
+        return true
+    }
+
+    /// 进程的命令行参数（`sysctl KERN_PROCARGS2`）：同用户进程可读；读不到返回 nil。
+    static func arguments(of pid: pid_t) -> [String]? {
+        guard pid > 0 else { return nil }
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size >= 4 else { return nil }
+        var argc: Int32 = 0
+        memcpy(&argc, buffer, 4)
+        var index = 4
+        // 跳过可执行路径（以 NUL 结尾），再跳过多余的 NUL。
+        while index < size && buffer[index] != 0 { index += 1 }
+        while index < size && buffer[index] == 0 { index += 1 }
+        var out: [String] = []
+        let count = Int(argc)
+        guard count > 0, count < 4096 else { return out }
+        for _ in 0..<count {
+            let start = index
+            while index < size && buffer[index] != 0 { index += 1 }
+            if start < index, let arg = String(bytes: buffer[start..<index], encoding: .utf8) {
+                out.append(arg)
+            }
+            index += 1
+        }
+        return out
+    }
+
+    /// 是否有另一个「同可执行路径」的**主进程**在跑（= 主进程自己的另一个实例）。
     /// 守护与主进程是同一个二进制、同一个路径 → 必须排除自己（`excludedPid`）；
     /// 调用方要判「另一个**主进程**」时用 `hintPid`（running 标记里的主进程 pid，先查那一个）——
     /// 见 `WatchdogController.applicationWillTerminate` 的更新交接判断。
     /// `hintPid` 让绝大多数跳只做 1 次 `proc_pidpath` 就能确认，避免每秒扫全进程表。
-    static func isRunning(executablePath: String, excluding excludedPid: pid_t, hintPid: Int32? = nil) -> Bool {
+    ///
+    /// `ignoringArgumentsContaining`：命令行参数含这个字符串的进程不算主进程（`--settings-helper` 子进程与
+    /// 主进程同一个二进制、同一个可执行路径；不排除它的话，主进程崩了而设置窗还开着时守护会以为主进程在跑）。
+    static func isRunning(
+        executablePath: String,
+        excluding excludedPid: pid_t,
+        hintPid: Int32? = nil,
+        ignoringArgumentsContaining helperFlag: String? = nil
+    ) -> Bool {
         guard !executablePath.isEmpty else { return false }
         if let hintPid, hintPid > 0, hintPid != excludedPid, Self.executablePath(of: hintPid) == executablePath {
-            return true
+            let hintArguments = helperFlag == nil ? nil : Self.arguments(of: hintPid)
+            if Self.isMainProcessCandidate(path: executablePath, expectedPath: executablePath,
+                                           arguments: hintArguments, ignoringArgumentsContaining: helperFlag) {
+                return true
+            }
         }
         var capacity = 1024
         while capacity <= 65_536 {
@@ -181,7 +239,17 @@ enum WatchdogProcessProbe {
             let returned = proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.size))
             guard returned > 0 else { return false }
             for pid in pids where pid > 0 && pid != excludedPid {
-                if Self.executablePath(of: pid) == executablePath { return true }
+                let path = Self.executablePath(of: pid)
+                guard path == executablePath else { continue }
+                if helperFlag != nil {
+                    if Self.isMainProcessCandidate(path: path, expectedPath: executablePath,
+                                                   arguments: Self.arguments(of: pid),
+                                                   ignoringArgumentsContaining: helperFlag) {
+                        return true
+                    }
+                } else {
+                    return true
+                }
             }
             // 返回值等于缓冲容量 → 可能被截断，翻倍重扫。
             if returned < capacity { return false }

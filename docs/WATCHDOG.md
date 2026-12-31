@@ -107,7 +107,7 @@ tRequest 的实现照 tShot #135 的调研结论（`~/alma/scratch/resident-watc
 ## 7. 明确不做 / 局限
 
 - **不恢复进行中的操作**：重启就是普通冷启动（主窗口、已持久化的偏好 / 项目 / 最近项目 / 打开过的项目状态是磁盘上的，跟手动重开一样）；未保存的草稿、正在发送的请求、SSE / WebSocket 连接、Runner 运行等**不恢复、不重放**。
-- **不做 helper / 子进程级守护**：tRequest 没有常驻 helper；CLI / `--self-test` 在入口直接退出（不写标记、不登记、不走守护）。
+- **不做 helper / 子进程级守护**：tRequest 没有常驻 helper；CLI / `--self-test` 在入口直接退出（不写标记、不登记、不走守护）。设置窗的 `--settings-helper` 子进程也**不守护**：它不写 running 标记、不登记 LaunchAgent，主进程一死它就读到 stdin EOF 退出；反过来 `WatchdogProcessProbe.isRunning` 用 argv（`KERN_PROCARGS2`）排除带 `--settings-helper` 的进程（同二进制同可执行路径，不算「主进程在跑」），所以「主进程崩了但设置窗还开着」不会被误判成主进程在跑。详见 `docs/SETTINGS-HELPER.md` §7。
 - **`kill -9` / 活动监视器「强制退出」会被当成异常退出**并拉起（这是设计定义内）；不想被拉起：菜单退出（⌘Q），或设置里关掉「异常退出后自动重新打开」。
 - **只 direct 变体**：store 变体没有守护、没有 LaunchAgent、没有设置项（`#if !TREQUEST_STORE` 编译期裁剪；打包脚本断言 store 包无 `Library/LaunchAgents`、无 `WatchdogAgent` / `WatchdogController` / `WatchdogLoop` 符号、无 `TREQUEST_WATCHDOG_AGENT` / `trequest.watchdog` 字符串）。
 - **会话级**：登记只在「本次运行」期间有效（正常退出会注销）；不开机自启也不会跨登录残留。主进程在启动极早期就崩（`applicationDidFinishLaunching` 写标记之前）不会触发拉起（没有标记 = 视为干净状态），这是留白。
@@ -116,7 +116,7 @@ tRequest 的实现照 tShot #135 的调研结论（`~/alma/scratch/resident-watc
 
 ## 8. 设置项
 
-设置（⌘,）→ **进程守护**（direct 变体才有）：
+设置（⌘,）→ **进程守护**（direct 变体才有；设置窗跑在 `--settings-helper` 子进程里，开关注的是 `setWatchdog` 事件 → 主进程 `WatchdogController.setEnabled` 登记 / 注销 → 推回状态，见 `docs/SETTINGS-HELPER.md` §4）：
 
 - Toggle：**异常退出后自动重新打开**（`Reopen automatically after an unexpected exit`），默认开（`UserDefaults` 键 `crashWatchdogEnabled`，缺键 / 脏值按开）。
 - 说明：开启后由系统后台（launchd）看守：应用崩溃或被强制退出时自动重新打开；正常退出（⌘Q）、更新替换与关机 / 注销不会触发。重新打开只做普通冷启动，不恢复未完成的请求。
@@ -142,6 +142,7 @@ tRequest 的实现照 tShot #135 的调研结论（`~/alma/scratch/resident-watc
 - App 接线 / 脚本一致性：`Tests/TRequestAppTests/WatchdogSupportTests.swift`（20 项）——守护入口在 CLI / self-test 之前且 store 裁剪、两份溯源 + Core 溯源 store 守卫、所有引用守护的 App 源码都带 `#if !TREQUEST_STORE`、`build-app.sh` / `make-release.sh` / `ci.yml` 的 plist 拷贝顺序与断言、`shouldRun` 环境变量判定（含 `--watchdog-relaunch` 不得再进守护）、拉起前去掉守护环境变量、测试 runner 里登记不支持、启动写标记、手动启动清零 + 暂停提示、守护拉起保留计数、关掉开关不写标记 / 清残留、开关切换、正常退出删标记并清崩溃状态、更新交接不删新版标记（`isHandoffToAnotherInstance`）、登记指纹（版本 + 可执行文件大小 / mtime）、状态文案双语。
 - 打包断言：`scripts/build-app.sh` / `scripts/make-release.sh`（direct 必须有 LaunchAgent plist 且 Label / BundleProgram 正确 + 二进制含 `TREQUEST_WATCHDOG_AGENT`；store 必须没有 `Library/LaunchAgents`、无守护符号、无守护字符串）。
 - 真机验收条目见 `docs/MANUAL-QA.md` 的「AA. 进程守护」一节。
+- 设置窗（helper）相关的守护用例在 `Tests/TRequestAppTests/SettingsHelperTests.swift`：`WatchdogProcessProbe.isMainProcessCandidate` / `arguments(of:)` / 真进程（临时复制 `/bin/sh` 带 `--settings-helper` 起进程）验证 `isRunning(…, ignoringArgumentsContaining:)` 忽略 helper、不传标志时行为不变；`SettingsWatchdogStatus.text` 与 `WatchdogController.statusText` 文案一致；helper 源码不引用 `WatchdogController` / `SMAppService`。
 
 ## 12. 实测记录（2026-12-31，Asia/Shanghai，屏幕解锁期间）
 

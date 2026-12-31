@@ -140,6 +140,14 @@ enum L10n {
         lock.unlock()
     }
 
+    /// 别的进程（`--settings-helper` 子进程）改了 `appLanguage` 偏好后，主进程收到
+    /// `settingsChanged(["appLanguage"])` 时调用：清缓存 + 发 `didChangeNotification`（`AppModel.appLanguage` /
+    /// 所有观察 AppModel 的视图跟着刷新）。和 `language` setter 的区别：**不写 UserDefaults**（值已经在偏好里了）。
+    static func externalChangeNotification() {
+        invalidateCache()
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+
     /// 按当前生效语言取文案：中文返回 `zh`，英文（及其它回退）返回 `en`。
     static func t(_ zh: String, _ en: String) -> String {
         effectiveLanguage == zhHansCode ? zh : en

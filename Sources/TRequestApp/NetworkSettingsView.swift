@@ -178,6 +178,8 @@ final class NetworkSettingsModel: ObservableObject {
 /// 设置窗里的「网络」区：代理 / 客户端证书 / TLS 安全选项。
 struct NetworkSettingsSection: View {
     @ObservedObject var model: NetworkSettingsModel
+    /// 保存成功后回调（设置窗据此报 `settingsChanged(["networkSettings.v1"])` 给主进程；可空）。
+    var onSaved: (() -> Void)? = nil
 
     var body: some View {
         Section(L10n.t("网络", "Network")) {
@@ -270,12 +272,14 @@ struct NetworkSettingsSection: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(L10n.t("保存网络设置", "Save Network Settings")) { model.save() }
+                Button(L10n.t("保存网络设置", "Save Network Settings")) {
+                    if model.save() { onSaved?() }
+                }
             }
         }
         .onDisappear {
             // 关设置窗时把合法改动顺手落盘（不弹提示）。
-            model.save(announce: false)
+            if model.save(announce: false) { onSaved?() }
         }
     }
 }

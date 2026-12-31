@@ -77,10 +77,17 @@ final class WatchdogSupportTests: XCTestCase {
             XCTAssertTrue(source.contains("#if !TREQUEST_STORE\n"), "\(path) 带 #if !TREQUEST_STORE")
             XCTAssertTrue(source.hasSuffix("#endif\n"), "\(path) 以 #endif 收尾")
         }
-        let windowSource = try readRepoFile("Sources/TRequestApp/AppWindows.swift")
-        XCTAssertTrue(windowSource.contains("#if !TREQUEST_STORE\n            watchdogSection"), "设置项只给 direct")
-        XCTAssertTrue(windowSource.contains("L10n.t(\"进程守护\", \"Process Watchdog\")"))
-        XCTAssertTrue(windowSource.contains("L10n.t(\"异常退出后自动重新打开\", \"Reopen automatically after an unexpected exit\")"))
+        // 设置窗（⌘,）已迁到 `--settings-helper` 子进程：设置「进程守护」区在 SettingsView.swift（设置视图）
+        // + SettingsWindowModel.swift（开关 / 状态），两处都得是 direct-only（store 整段不编译、不发 setWatchdog）。
+        let settingsView = try readRepoFile("Sources/TRequestApp/SettingsView.swift")
+        XCTAssertTrue(settingsView.contains("#if !TREQUEST_STORE\n            watchdogSection"), "设置项只给 direct")
+        XCTAssertTrue(settingsView.contains("L10n.t(\"进程守护\", \"Process Watchdog\")"))
+        XCTAssertTrue(settingsView.contains("L10n.t(\"异常退出后自动重新打开\", \"Reopen automatically after an unexpected exit\")"))
+        let settingsModel = try readRepoFile("Sources/TRequestApp/SettingsWindowModel.swift")
+        XCTAssertTrue(settingsModel.contains("#if !TREQUEST_STORE\n    /// 「自动检查更新」开关"), "更新区 / setWatchdogEnabled 只在 direct 编译")
+        XCTAssertTrue(settingsModel.contains("#if !TREQUEST_STORE\n        self.autoCheckEnabled"))
+        let windows = try readRepoFile("Sources/TRequestApp/AppWindows.swift")
+        XCTAssertFalse(windows.contains("watchdogSection"), "设置窗内容已不在 AppWindows.swift（主进程不再持有设置窗口）")
     }
 
     func testCoreWatchdogLogicAndTestsAreStoreGuarded() throws {
