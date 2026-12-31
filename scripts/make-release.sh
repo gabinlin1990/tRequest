@@ -494,6 +494,18 @@ if grep -qE '__APP_VERSION__|__ZIP_SHA256__|__GITHUB_REPO__|__GITEE_REPO__' buil
   exit 1
 fi
 bash -n build/release/install.sh || { echo "发布校验失败：build/release/install.sh 语法错误（bash -n 未通过）" >&2; exit 1; }
+# 进程守护兼容断言（替换前先停 agent + 同卷暂存 + 原子 mv 替换）：生成的 install.sh 必须带这几段，且 Label 与打包 plist 一致
+INSTALL_WATCHDOG_LABEL="$(sed -n 's/^WATCHDOG_LABEL="\(.*\)"$/\1/p' build/release/install.sh | head -1)"
+if [ "$INSTALL_WATCHDOG_LABEL" != "$WATCHDOG_LABEL" ]; then
+  echo "发布校验失败：install.sh 的 WATCHDOG_LABEL（${INSTALL_WATCHDOG_LABEL:-空}）与 LaunchAgent Label（${WATCHDOG_LABEL}）不一致" >&2
+  exit 1
+fi
+for expected in 'launchctl bootout "gui/${uid}/${WATCHDOG_LABEL}"' 'mktemp -d "${DEST_DIR}/.tRequest-install.XXXXXX"' 'mktemp -d "${DEST_DIR}/.tRequest-backup.XXXXXX"' 'mv "$STAGED_APP" "$TARGET"'; do
+  if ! grep -qF -- "$expected" build/release/install.sh; then
+    echo "发布校验失败：install.sh 缺少进程守护 / 原子替换必需片段：${expected}" >&2
+    exit 1
+  fi
+done
 INSTALL_SHA="$(sed -n 's/^ZIP_SHA256="\(.*\)"$/\1/p' build/release/install.sh | head -1)"
 if [ "$INSTALL_SHA" != "$SHA" ]; then
   echo "发布校验失败：install.sh 内嵌 ZIP_SHA256（${INSTALL_SHA:-空}）与 zip 实际 sha256（${SHA}）不一致" >&2
@@ -505,7 +517,7 @@ if [ "$INSTALL_VER" != "$VER" ]; then
   exit 1
 fi
 INSTALL_DRY_OUT="$(bash build/release/install.sh --dry-run)"
-for expected in "version:" "$VER" "$SHA" "$ZIP_URL"; do
+for expected in "version:" "$VER" "$SHA" "$ZIP_URL" "bootout process-watchdog agent" "atomic swap"; do
   if ! printf '%s\n' "$INSTALL_DRY_OUT" | grep -qF -- "$expected"; then
     echo "发布校验失败：install.sh --dry-run 输出缺少「${expected}」" >&2
     printf '%s\n' "$INSTALL_DRY_OUT" >&2
