@@ -204,3 +204,11 @@ tRequest 只留自己的配置值（`TRequestWatchdog`）、进程探测（排�
   - `kill -9 <主进程>` → **~4 秒**出现新主进程（`--watchdog-relaunch`，pid 变、parent launchd）；`state.json` `abnormalExits` +1、`relaunchCount` +1；守护仍是同一个 launchd job（不重启）；守护进程 **RSS 12.5–12.9 MB**（同二进制 watchdog 模式，无 AppKit）。
   - 正常退出（菜单「退出tRequest」）→ 6 秒内不再拉起，`launchctl list` 无 `watchdog` job，`~/Library/Application Support/tRequest/watchdog/` 清空（`running.json` / `state.json` 都没了），登记指纹清掉；随后 `open build/tRequest.app` 重新登记 → `state = running` 立即恢复。
   - worktree / `build/release` 副本（同一 bundle id 的另一份拷贝）登记仍会被 BTM 以 `Operation not permitted` 拒绝（多副本限制，见上）；main 路径这次验证说明：**干净单副本（或已有 BTM 记录的发布路径）上 `SMAppService.agent` → launchd 拉起整条链路正常**。
+
+### 12.2 BTM 残留用 resetbtm 清除后，发布包守护登记复验通过（2027-01-01，Asia/Shanghai）
+
+- 现象：`/Applications/tRequest.app`（0.1.1 build 2，Apple Development 签名 direct 发布包）的 `SMAppService.agent.register()` 被 BTM 拒（`Register error: 1`，BTM 日志 `validateRequirement … cdhash … status=-67050`）；`sfltool dumpbtm` 里 tRequest 有 2 条旧登记，URL 都指向早先 ad-hoc 开发包 `build/tRequest.app`（`2.io.github.gabinlin1990.trequest` + agent `8.io.github.gabinlin1990.trequest.watchdog`）。
+- 处理：管理员授权跑 `sfltool resetbtm`（重置本机**全部**后台项——同机 tShot 等其它 app 的登记也被清掉，它们下次启动会自己重新登记）；重置**立即生效，无需注销**。`sfltool dumpbtm` 里 tRequest 条目从 2 → 0。注：`osascript … with administrator privileges` 里直接跑 `sfltool resetbtm` 会报 `errAuthorizationInteractionNotAllowed`，要在 Terminal 里跑让它弹自己的授权框。
+- 复验（干净 BTM 上重开 `/Applications/tRequest.app`）：app 日志 `[com.apple.libxpc.SMAppService:all] Register (<private>) error: 0`；`launchctl print gui/$UID/io.github.gabinlin1990.trequest.watchdog` → `state = running`、`runs = 1`、`pid = <agent pid>`；agent 进程在（`Contents/MacOS/tRequest`，环境 `TREQUEST_WATCHDOG_AGENT=1`）；`dumpbtm` 新条目 `2.io.github.gabinlin1990.trequest`（`/Applications/tRequest.app`，Developer Name 嘉斌 林，Team 47P7D42GZW）+ agent `8.io.github.gabinlin1990.trequest.watchdog`（`Disposition: [enabled, allowed, not notified]`）；`running.json` pid = 主进程。
+- `kill -9 <主进程>` → **4.6 秒**拉起新主进程（`--watchdog-relaunch`，pid 变），窗口出现（1280×800），`running.json` 换新 pid。
+- 正常退出（`osascript -e 'tell application "tRequest" to quit'`）→ 9 秒内无新进程；`launchctl list` 无 job、agent 进程消失、`watchdog/` 目录清空（`running.json` 删除）。
