@@ -1,0 +1,619 @@
+{
+  "schemaVersion": 1,
+  "commit": "3f9a397714e8c9cadb1eb5637dc4c0ae7d701920",
+  "shortCommit": "3f9a397",
+  "branch": "perf/memory-fix",
+  "dirty": false,
+  "date": "2026-12-31",
+  "generatedAt": "2026-12-31T11:28:22+08:00",
+  "mode": "full",
+  "screenLockedAtStart": false,
+  "screenLockedAtGui": false,
+  "runsPerScenario": 3,
+  "axTrusted": true,
+  "buildSeconds": null,
+  "app": {
+    "path": "build/tRequest.app/Contents/MacOS/tRequest",
+    "binarySha256": "d67336539b378b1343de8eb176195f02b2433c3b1862c3edc341859141953bdf",
+    "binaryBytes": 16389088
+  },
+  "demoProject": "/Users/linjiabin/Projects/mac/tRequest-demo",
+  "host": {
+    "arch": "arm64",
+    "axTrusted": true,
+    "chip": "Apple M1 Max",
+    "memoryBytes": 34359738368,
+    "model": "Mac13,1",
+    "osVersion": "27.3.1",
+    "screenLocked": false,
+    "screens": 2,
+    "screenSizes": [
+      "1920x1080",
+      "2048x1152"
+    ]
+  },
+  "scenarios": {
+    "cold_idle": {
+      "status": "ok",
+      "note": "冷启空载（不设 TREQUEST_PROJECT_PATH）：rt=spawn→窗口出现；footprint_2s=窗口出现后 2s；footprint_mb=窗口出现后 ~10s 稳态（MEMORY §1 定义）",
+      "runs": 3,
+      "cpu_peak_pct": 0.61,
+      "cpu_s": 0.014,
+      "footprint_2s_mb": 76.24,
+      "footprint_mb": 76.09,
+      "peak_footprint_mb": 106.64,
+      "rss_mb": 131.58,
+      "rt_ms": 679,
+      "samples": [
+        {
+          "rt_ms": 792,
+          "footprint_mb": 75.56,
+          "footprint_2s_mb": 76.16,
+          "rss_mb": 125.83,
+          "cpu_s": 0.015,
+          "cpu_peak_pct": 0.76,
+          "peak_footprint_mb": 106.42
+        },
+        {
+          "rt_ms": 679,
+          "footprint_mb": 77.05,
+          "footprint_2s_mb": 77.22,
+          "rss_mb": 132.56,
+          "cpu_s": 0.014,
+          "cpu_peak_pct": 0.61,
+          "peak_footprint_mb": 108.11
+        },
+        {
+          "rt_ms": 668,
+          "footprint_mb": 76.09,
+          "footprint_2s_mb": 76.24,
+          "rss_mb": 131.58,
+          "cpu_s": 0.014,
+          "cpu_peak_pct": 0.56,
+          "peak_footprint_mb": 106.64
+        }
+      ]
+    },
+    "open_demo_project": {
+      "status": "ok",
+      "note": "打开演示项目（TREQUEST_PROJECT_PATH=演示项目副本，自动选中第一个请求）：footprint_mb=静置 ~10s → 基线 B；footprint_2s=2s 值；rt=启动→窗口",
+      "runs": 3,
+      "cpu_peak_pct": 1.39,
+      "cpu_s": 0.024,
+      "footprint_2s_mb": 96.41,
+      "footprint_mb": 96.27,
+      "rss_2s_mb": 155.39,
+      "rss_mb": 154.88,
+      "rt_ms": 1079,
+      "samples": [
+        {
+          "rt_ms": 1085,
+          "footprint_mb": 96.27,
+          "footprint_2s_mb": 96.41,
+          "rss_mb": 154.88,
+          "rss_2s_mb": 155.39,
+          "cpu_s": 0.023,
+          "cpu_peak_pct": 1.27
+        },
+        {
+          "rt_ms": 1079,
+          "footprint_mb": 95.53,
+          "footprint_2s_mb": 95.69,
+          "rss_mb": 154.05,
+          "rss_2s_mb": 154.48,
+          "cpu_s": 0.024,
+          "cpu_peak_pct": 1.39
+        },
+        {
+          "rt_ms": 1022,
+          "footprint_mb": 100.19,
+          "footprint_2s_mb": 100.33,
+          "rss_mb": 164.5,
+          "rss_2s_mb": 164.72,
+          "cpu_s": 0.028,
+          "cpu_peak_pct": 2.36
+        }
+      ]
+    },
+    "send_local_request": {
+      "status": "ok",
+      "note": "本地 127.0.0.1 服务 /small（~0.5 KB JSON）：AXPress 菜单「发送请求」→ 轮询 AXStaticText=200；rt=按下菜单→状态行出现（AX 20ms 轮询粒度）；100ms 采样 6s 取峰值",
+      "runs": 3,
+      "baseline_footprint_mb": 95.78,
+      "cpu_peak_pct": 2.47,
+      "cpu_s": 0.016,
+      "footprint_mb": 112.14,
+      "peak_delta_mb": 22.17,
+      "peak_footprint_mb": 117.94,
+      "rss_mb": 178.86,
+      "rt_ms": 602,
+      "samples": [
+        {
+          "rt_ms": 630,
+          "baseline_footprint_mb": 95.78,
+          "footprint_mb": 111.95,
+          "rss_mb": 179.45,
+          "peak_footprint_mb": 117.83,
+          "peak_delta_mb": 22.05,
+          "cpu_s": 0.016,
+          "cpu_peak_pct": 2.47
+        },
+        {
+          "rt_ms": 593,
+          "baseline_footprint_mb": 95.77,
+          "footprint_mb": 112.14,
+          "rss_mb": 177.66,
+          "peak_footprint_mb": 117.94,
+          "peak_delta_mb": 22.17,
+          "cpu_s": 0.016,
+          "cpu_peak_pct": 2.46
+        },
+        {
+          "rt_ms": 602,
+          "baseline_footprint_mb": 95.89,
+          "footprint_mb": 113.41,
+          "rss_mb": 178.86,
+          "peak_footprint_mb": 119.19,
+          "peak_delta_mb": 23.3,
+          "cpu_s": 0.016,
+          "cpu_peak_pct": 2.6
+        }
+      ]
+    },
+    "json_200kb_pretty": {
+      "status": "ok",
+      "note": "本地 /big（200,070 字节紧凑 JSON）：默认 Raw 按渲染上限 32,000 字符显示（ResponseTextRenderPolicy）→ 记 raw_footprint；AXPress「Pretty」→ 文本内容哈希变化为渲染完成；rt=按下→内容变化（30ms 轮询，高亮绘制在其后，峰值采样 100ms 覆盖 4s）；点「显示全部」后 expanded_footprint=渲染完整 Pretty（290,914 字符）的 footprint",
+      "runs": 3,
+      "baseline_footprint_mb": 99.28,
+      "cpu_peak_pct": 2.43,
+      "cpu_s": 0.016,
+      "expanded_footprint_mb": 169.27,
+      "expanded_text_len": 290914,
+      "footprint_mb": 141.78,
+      "peak_delta_mb": 69.27,
+      "peak_footprint_mb": 188,
+      "pretty_delta_mb": 21.86,
+      "pretty_text_len": 32000,
+      "raw_delta_mb": 20.96,
+      "raw_footprint_mb": 120.24,
+      "raw_rss_mb": 190.94,
+      "raw_text_len": 32000,
+      "rss_mb": 199.3,
+      "rt_ms": 676,
+      "samples": [
+        {
+          "rt_ms": 717,
+          "baseline_footprint_mb": 95.33,
+          "footprint_mb": 140.88,
+          "rss_mb": 198.25,
+          "raw_footprint_mb": 118.56,
+          "raw_rss_mb": 189.14,
+          "raw_text_len": 32000,
+          "pretty_text_len": 32000,
+          "peak_footprint_mb": 188,
+          "expanded_footprint_mb": 168.34,
+          "expanded_text_len": 290914,
+          "raw_delta_mb": 23.23,
+          "pretty_delta_mb": 22.32,
+          "peak_delta_mb": 69.44,
+          "cpu_s": 0.016,
+          "cpu_peak_pct": 2.42
+        },
+        {
+          "rt_ms": 667,
+          "baseline_footprint_mb": 99.28,
+          "footprint_mb": 141.78,
+          "rss_mb": 199.3,
+          "raw_footprint_mb": 120.24,
+          "raw_rss_mb": 190.94,
+          "raw_text_len": 32000,
+          "pretty_text_len": 32000,
+          "peak_footprint_mb": 184.47,
+          "expanded_footprint_mb": 169.27,
+          "expanded_text_len": 290914,
+          "raw_delta_mb": 20.96,
+          "pretty_delta_mb": 21.54,
+          "peak_delta_mb": 64.23,
+          "cpu_s": 0.016,
+          "cpu_peak_pct": 2.47
+        },
+        {
+          "rt_ms": 676,
+          "baseline_footprint_mb": 99.56,
+          "footprint_mb": 142.28,
+          "rss_mb": 199.89,
+          "raw_footprint_mb": 120.42,
+          "raw_rss_mb": 191.17,
+          "raw_text_len": 32000,
+          "pretty_text_len": 32000,
+          "peak_footprint_mb": 189.69,
+          "expanded_footprint_mb": 169.58,
+          "expanded_text_len": 290914,
+          "raw_delta_mb": 20.86,
+          "pretty_delta_mb": 21.86,
+          "peak_delta_mb": 69.27,
+          "cpu_s": 0.017,
+          "cpu_peak_pct": 2.43
+        }
+      ]
+    },
+    "history_window": {
+      "status": "ok",
+      "note": "200 条合成历史（responsePreview ~1.1 KB/条）：AXPress 菜单「显示历史…」→ 2s 后 footprint 增量；AXPress 关闭按钮（AXCloseButton）→ 2s 后看是否回落（验证 Q5 关窗释放）",
+      "runs": 3,
+      "baseline_footprint_mb": 97.13,
+      "delta_after_close_mb": 14.56,
+      "delta_open_mb": 17.47,
+      "footprint_after_close_mb": 111.92,
+      "footprint_mb": 114.97,
+      "history_entries": 200,
+      "peak_footprint_mb": 114.97,
+      "rt_ms": 466,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "samples": [
+        {
+          "rt_ms": 482,
+          "baseline_footprint_mb": 96.94,
+          "footprint_mb": 114.41,
+          "peak_footprint_mb": 114.41,
+          "delta_open_mb": 17.47,
+          "footprint_after_close_mb": 111.41,
+          "delta_after_close_mb": 14.47,
+          "window_closed": "True",
+          "history_entries": 200
+        },
+        {
+          "rt_ms": 440,
+          "baseline_footprint_mb": 97.13,
+          "footprint_mb": 114.97,
+          "peak_footprint_mb": 114.97,
+          "delta_open_mb": 17.84,
+          "footprint_after_close_mb": 111.92,
+          "delta_after_close_mb": 14.79,
+          "window_closed": "True",
+          "history_entries": 200
+        },
+        {
+          "rt_ms": 466,
+          "baseline_footprint_mb": 97.89,
+          "footprint_mb": 115.36,
+          "peak_footprint_mb": 115.36,
+          "delta_open_mb": 17.47,
+          "footprint_after_close_mb": 112.45,
+          "delta_after_close_mb": 14.56,
+          "window_closed": "True",
+          "history_entries": 200
+        }
+      ]
+    },
+    "idle_cpu_10s": {
+      "status": "ok",
+      "note": "打开演示项目静置 12s 后连续 10s 的进程 CPU 时间增量（proc_pid_rusage user+system），应 ≈0",
+      "runs": 3,
+      "cpu_peak_pct": 0.01,
+      "cpu_s": 0,
+      "footprint_mb": 95.22,
+      "rss_mb": 153.7,
+      "rt_ms": null,
+      "samples": [
+        {
+          "cpu_s": 0,
+          "cpu_peak_pct": 0.01,
+          "footprint_mb": 95.64,
+          "rss_mb": 154.13
+        },
+        {
+          "cpu_s": 0,
+          "cpu_peak_pct": 0.01,
+          "footprint_mb": 95.22,
+          "rss_mb": 153.7
+        },
+        {
+          "cpu_s": 0,
+          "cpu_peak_pct": 0.01,
+          "footprint_mb": 95,
+          "rss_mb": 153.5
+        }
+      ]
+    },
+    "image_preview_1200x800": {
+      "status": "ok",
+      "note": "本地 /image（1200×800 PNG，132 KB）：200 状态出现后等 2s 让缩略图解码，再采 1.5s；delta=预览后 vs 基线 B",
+      "runs": 3,
+      "baseline_footprint_mb": 95.28,
+      "delta_mb": 30.44,
+      "footprint_mb": 125.75,
+      "peak_delta_mb": 30.44,
+      "peak_footprint_mb": 125.75,
+      "rt_ms": 570,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "samples": [
+        {
+          "rt_ms": 570,
+          "baseline_footprint_mb": 95.28,
+          "footprint_mb": 125.75,
+          "peak_footprint_mb": 125.75,
+          "delta_mb": 30.47,
+          "peak_delta_mb": 30.47
+        },
+        {
+          "rt_ms": 552,
+          "baseline_footprint_mb": 95.59,
+          "footprint_mb": 126.03,
+          "peak_footprint_mb": 126.03,
+          "delta_mb": 30.44,
+          "peak_delta_mb": 30.44
+        },
+        {
+          "rt_ms": 670,
+          "baseline_footprint_mb": 94.78,
+          "footprint_mb": 125.14,
+          "peak_footprint_mb": 125.14,
+          "delta_mb": 30.36,
+          "peak_delta_mb": 30.36
+        }
+      ]
+    },
+    "test_suite": {
+      "status": "ok",
+      "note": "scripts/test.sh：swift build（debug）+ swift test 墙钟；tests=各 .xctest 汇总（Core+App）",
+      "runs": 1,
+      "duration_s": 81.5,
+      "exit_code": 0,
+      "failures": 0,
+      "suites": 2,
+      "tests": 2037,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": [
+        {
+          "duration_s": 81.5,
+          "exit_code": 0,
+          "tests": 2037,
+          "failures": 0,
+          "suites": 2
+        }
+      ]
+    },
+    "self_test": {
+      "status": "ok",
+      "note": "无窗口 --self-test（全新工作目录）：rt=进程墙钟；peak_footprint=5ms 轮询 proc_pid_rusage 峰值；passed/total 来自末行 self-test: N/N passed",
+      "runs": 3,
+      "cpu_s": 0.001,
+      "exit_code": 0,
+      "footprint_mb": 4.69,
+      "passed": 12,
+      "peak_footprint_mb": 4.69,
+      "peak_rss_mb": 18.64,
+      "rss_mb": 18.64,
+      "rt_ms": 44,
+      "total": 12,
+      "cpu_peak_pct": null,
+      "samples": [
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 759,
+          "peak_footprint_mb": 4.89,
+          "peak_rss_mb": 18.64,
+          "footprint_mb": 4.89,
+          "rss_mb": 18.64,
+          "cpu_s": 0.001,
+          "status": "ok"
+        },
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 40,
+          "peak_footprint_mb": 4.69,
+          "peak_rss_mb": 18.28,
+          "footprint_mb": 4.69,
+          "rss_mb": 18.28,
+          "cpu_s": 0.001,
+          "status": "ok"
+        },
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 44,
+          "peak_footprint_mb": 4.56,
+          "peak_rss_mb": 18.86,
+          "footprint_mb": 4.56,
+          "rss_mb": 18.86,
+          "cpu_s": 0.001,
+          "status": "ok"
+        }
+      ]
+    },
+    "core_json_200kb": {
+      "status": "ok",
+      "note": "bench_micro.swift 链接 .build/release/libTRequestCore.a；每个 run 内 15 次取中位，线性扫描确定性输入；json_bytes≈200 KB",
+      "runs": 3,
+      "iterations": 15,
+      "json_bytes": 200070,
+      "max_rss_mb": 24.53,
+      "minifyJSON_ms": 31.702,
+      "prettyJSON_ms": 32.526,
+      "prettyJSON_ms_min": 31.844,
+      "pretty_bytes": 295090,
+      "token_count": 35509,
+      "tokenizeRanges_ms": 10.055,
+      "tokenize_ms": 21.161,
+      "tokenize_ms_min": 20.332,
+      "validateJSON_ms": 25.626,
+      "footprint_mb": null,
+      "rss_mb": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rt_ms": null,
+      "samples": [
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 32.096,
+          "prettyJSON_ms_min": 31.844,
+          "tokenize_ms": 21.184,
+          "tokenize_ms_min": 20.21,
+          "tokenizeRanges_ms": 10.055,
+          "validateJSON_ms": 25.382,
+          "minifyJSON_ms": 31.925,
+          "max_rss_mb": 24.53,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 24.53,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 43.21,
+              "mean": 32.864,
+              "median": 31.925,
+              "min": 30.884
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 32.91,
+              "mean": 32.279,
+              "median": 32.096,
+              "min": 31.844
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 22.193,
+              "mean": 21.096,
+              "median": 21.184,
+              "min": 20.21
+            },
+            "tokenizeRanges_ms": {
+              "max": 10.37,
+              "mean": 10.083,
+              "median": 10.055,
+              "min": 9.831
+            },
+            "validateJSON_ms": {
+              "max": 26.045,
+              "mean": 25.392,
+              "median": 25.382,
+              "min": 25.037
+            }
+          }
+        },
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 32.62,
+          "prettyJSON_ms_min": 32.024,
+          "tokenize_ms": 21.161,
+          "tokenize_ms_min": 20.4,
+          "tokenizeRanges_ms": 10.28,
+          "validateJSON_ms": 25.626,
+          "minifyJSON_ms": 31.702,
+          "max_rss_mb": 24.39,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 24.39,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 32.288,
+              "mean": 31.514,
+              "median": 31.702,
+              "min": 30.428
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 33.451,
+              "mean": 32.636,
+              "median": 32.62,
+              "min": 32.024
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 24.464,
+              "mean": 21.428,
+              "median": 21.161,
+              "min": 20.4
+            },
+            "tokenizeRanges_ms": {
+              "max": 10.544,
+              "mean": 10.274,
+              "median": 10.28,
+              "min": 9.895
+            },
+            "validateJSON_ms": {
+              "max": 26.16,
+              "mean": 25.581,
+              "median": 25.626,
+              "min": 24.976
+            }
+          }
+        },
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 32.526,
+          "prettyJSON_ms_min": 31.795,
+          "tokenize_ms": 20.868,
+          "tokenize_ms_min": 20.332,
+          "tokenizeRanges_ms": 10.052,
+          "validateJSON_ms": 25.68,
+          "minifyJSON_ms": 31.634,
+          "max_rss_mb": 24.56,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 24.56,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 58.257,
+              "mean": 33.889,
+              "median": 31.634,
+              "min": 30.753
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 33.303,
+              "mean": 32.47,
+              "median": 32.526,
+              "min": 31.795
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 21.367,
+              "mean": 20.773,
+              "median": 20.868,
+              "min": 20.332
+            },
+            "tokenizeRanges_ms": {
+              "max": 10.393,
+              "mean": 10.079,
+              "median": 10.052,
+              "min": 9.718
+            },
+            "validateJSON_ms": {
+              "max": 27.263,
+              "mean": 25.879,
+              "median": 25.68,
+              "min": 25.364
+            }
+          }
+        }
+      ]
+    }
+  }
+}
