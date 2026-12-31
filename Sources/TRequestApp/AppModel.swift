@@ -69,6 +69,20 @@ struct ResponseTextViewState: Equatable {
     var prettyFailed: Bool
 }
 
+/// 响应体 JSON 树（「树状」显示模式）的加载状态。只有用户主动切「树状」才构建（默认 `.idle`，不解析）。
+enum ResponseTreeState: Equatable {
+    /// 还没请求构建（没切到树状 / 已切走 / 还没有响应）。
+    case idle
+    /// 后台读取 + 解析中。
+    case loading
+    /// 构建成功（`document.isLenient` = 走了宽松预处理）。
+    case ready(JSONTreeDocument)
+    /// 响应过大（原始字节 > `JSONTreeLimits.maxSourceBytes` 或文本超过字符上限）：不做树状解析。
+    case tooLarge(byteCount: Int)
+    /// 响应声明为 JSON 但不是合法 JSON（严格与宽松解析都失败）。
+    case invalid(line: Int, column: Int, message: String)
+}
+
 /// 界面状态（全部在 MainActor 上）。所有错误只提示，不崩。
 @MainActor
 final class AppModel: ObservableObject {
@@ -246,6 +260,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var responseDisplay: ResponseBodyDisplay?
     /// 当前显示的一份响应文本（Raw/Text 原文或 Pretty 结果；同一时间只留一份）。
     @Published private(set) var responseTextView: ResponseTextViewState?
+    /// 响应体 JSON 树的加载状态（「树状」显示模式专用；切到树状才懒解析，换响应 / 切回文本清空）。
+    @Published private(set) var responseTreeState: ResponseTreeState = .idle
+    /// 单测可注入的树构建器（默认 `AppModel.buildResponseTree`；用来模拟慢解析 / 竞态）。
+    var responseTreeBuilder: ((ResponseBody) -> ResponseTreeState)?
     /// 下载进度（`isSending` 时由进度回调驱动；完成 / 失败 / 取消清空）。
     @Published var downloadProgress: HTTPDownloadProgress?
     @Published var responseError: String?
@@ -259,6 +277,10 @@ final class AppModel: ObservableObject {
 
     /// 响应体分类缓存对应的响应体文件（换响应即失效）。
     private var responseDisplayForFile: URL?
+    /// 树状态对应的响应体文件（换响应即失效）。
+    private var responseTreeForFile: URL?
+    /// 树构建代次：换响应 / 切回文本 / 再次加载都 +1，迟到的后台解析结果据此丢弃。
+    private var responseTreeGeneration = 0
     /// 发送代次：每次开始 / 取消 / 结束 +1，迟到的进度回调据此丢弃（WebSocket 状态机在 AppModel+WebSocket.swift 也要读写）。
     var sendGeneration = 0
 
@@ -1554,6 +1576,14 @@ final class AppModel: ObservableObject {
         responseTextView = nil
         graphQLResponsePresentation = nil
         graphQLResponseForFile = nil
+        clearResponseTreeState()
+    }
+
+    /// 清掉 JSON 树状态并作废进行中的后台构建（换响应 / 切回文本 / 新发送时调）。
+    private func clearResponseTreeState() {
+        responseTreeGeneration &+= 1
+        responseTreeState = .idle
+        responseTreeForFile = nil
     }
 
     /// 按需解析当前 GraphQL 响应（响应体前缀 ≤ `bodyPreviewLimit` 字符，规则同 `ResponseBodyDisplay`；不整块读）。
@@ -1591,6 +1621,10 @@ final class AppModel: ObservableObject {
         guard let response else { return }
         let display = ensureDisplay(for: response)
         guard !display.isBinary, !display.isImage else { return }
+        // 切回 Pretty / Raw / Text：释放 JSON 树（同一时间只留一种展示数据），也作废进行中的树构建。
+        if responseTreeState != .idle || responseTreeForFile != nil {
+            clearResponseTreeState()
+        }
 
         if pretty {
             if let state = responseTextView, state.isPretty || state.prettyFailed { return }
@@ -1637,6 +1671,66 @@ final class AppModel: ObservableObject {
             totalByteCount: slice.totalByteCount,
             prettyFailed: false
         )
+    }
+
+    // MARK: - 响应体 JSON 树（「树状」显示模式，按需构建）
+
+    /// 按需构建当前响应的 JSON 树（只有用户切到「树状」才调用；默认不解析）。
+    /// - 非 JSON / 二进制 / 图片直接忽略；
+    /// - 原始字节 > `JSONTreeLimits.maxSourceBytes` 同步给 `.tooLarge`（不读文件）；
+    /// - 读取前缀 + 解析都在后台 `Task.detached`（不卡主线程），回主线程前核对代次 ——
+    ///   换响应 / 切回文本 / 再次加载都会让迟到的结果失效；
+    /// - 同一响应只构建一次（`.ready` / `.tooLarge` / `.invalid` 不重复解析）。
+    func loadResponseTree() {
+        guard let response else { return }
+        let display = ensureDisplay(for: response)
+        guard display.isJSON, !display.isBinary, !display.isImage else { return }
+        let fileURL = response.body.fileURL
+        if responseTreeForFile == fileURL, responseTreeState != .idle { return }
+        // 切到树状：丢掉当前文本那份（同一时间只留一种展示数据）。
+        responseTextView = nil
+        let generation = responseTreeGeneration &+ 1
+        responseTreeGeneration = generation
+        responseTreeForFile = fileURL
+        let body = response.body
+        if body.byteCount > JSONTreeLimits.maxSourceBytes {
+            responseTreeState = .tooLarge(byteCount: body.byteCount)
+            return
+        }
+        responseTreeState = .loading
+        let builder = responseTreeBuilder ?? AppModel.buildResponseTree
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let state = builder(body)
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.responseTreeGeneration == generation,
+                      self.responseTreeForFile == fileURL else { return }
+                self.responseTreeState = state
+            }
+        }
+    }
+
+    /// 后台构建（不碰 UI 状态，单测可直接断言）：先按字节上限拒绝，再读文本前缀（不超过字符上限），
+    /// 最后严格解析（失败时宽松预处理回退）。
+    nonisolated static func buildResponseTree(body: ResponseBody) -> ResponseTreeState {
+        guard body.byteCount <= JSONTreeLimits.maxSourceBytes else {
+            return .tooLarge(byteCount: body.byteCount)
+        }
+        let slice = ResponseTextSlice.read(from: body, characterLimit: JSONTreeLimits.maxSourceCharacters)
+        if slice.isTruncated {
+            return .tooLarge(byteCount: body.byteCount)
+        }
+        return parseResponseTree(slice.text)
+    }
+
+    /// 解析一段 JSON 文本成树（严格 RFC 8259；失败时宽松预处理回退）。
+    nonisolated static func parseResponseTree(_ text: String) -> ResponseTreeState {
+        switch JSONTreeParser.parse(text) {
+        case .success(let document):
+            return .ready(document)
+        case .failure(let error):
+            return .invalid(line: error.line, column: error.column, message: error.message)
+        }
     }
 
     // MARK: - 保存的响应示例（`APIRequest.examples`）

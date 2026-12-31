@@ -5,6 +5,48 @@
 
 ## [Unreleased]
 
+### 新功能：响应体 JSON 树状视图（`feat/json-tree`）
+
+响应体查看器给 JSON 响应加了「**树状**」显示模式：可点击展开 / 折叠、大数组分页、全部展开 / 折叠、搜索键名或值、右键复制路径 / 值、双击叶子复制值；默认仍 **Raw**（不解析），用户主动切「树状」才后台解析（懒解析 + 代次防竞态，照样守 `docs/MEMORY.md` 内存规则）。不引第三方库（零依赖硬约束）；解析器自写（App 层纯 Swift，可单测）。
+
+**显示模式（`ResponsePanelView.swift`）**
+- `ResponseBodyMode` 新增 `.tree`（`rawValue = "Tree"`，分段标题 `title` = 「树状」/「Tree」）：JSON 响应的分段是 **树状 | Pretty | Raw**（宽 200），非 JSON 仍是 **Text | Raw**（宽 140）；默认仍 Raw（`onChange(of: response)` 规则不变），换响应 / 换请求清空树状态。
+- 树状模式下：请求体内容区的 `.task(id: fileURL+mode)` 调 `model.loadResponseTree()`（不再调 `loadResponseText`）；隐藏「显示行号」开关；工具条「复制」禁用（提示改用右键 / 双击）；`bodyContent` 在 `mode == .tree` 时渲染 `responseTreeContent()`：`.loading`/`.idle` → `ProgressView`，`.ready` → `JSONTreeView(document:fontSize:).id(fileURL)`，`.tooLarge` / `.invalid` → 中文 / 英文提示占位（超大写明上限 2.00 MB 与 200,000 字符，非法 JSON 给行列与原因并建议切 Raw）。
+
+**解析器（`Sources/TRequestApp/JSONTreeSupport.swift`，`JSONTreeParser`）**
+- **严格 RFC 8259** 自写字节级递归下降（不用 `JSONSerialization`，避免它重排键序 / 改写数字）：键序与**重复键**保留（重复键按出现顺序都列出，节点 id 用下标路径区分）；数字原文逐字保留（`1.0` / `1e5` / 超长整数不丢精度）；字符串解码 `\uXXXX` 与代理对（未配对代理项报错）；允许前后空白与 UTF-8 BOM；嵌套上限 512 层（超出报「嵌套层级过深」，不爆栈）；错误带 1-based 行列（UTF-16 码元）与中文说明。
+- **非标 JSON 不静默接受**：严格解析失败 → `JSONTreeLenientPreprocessor` 做宽松预处理（去 `//` 行注释、`/* */` 块注释、去对象 / 数组尾随逗号；字符串字面量内原样保留；换行不动，行列号仍对得上原文）→ 再严格解析一次；成功则 `document.isLenient == true`，树顶部显示橙色提示条「非标准 JSON（已按宽松模式解析：忽略 // 与 /* */ 注释、尾随逗号）」；仍失败报宽松解析的错误位置（建议切 Raw）。单引号字符串 / 无引号键**不支持**（仍按非法 JSON 报错）。
+- **节点上限**：`JSONTreeLimits.maxNodes = 50_000`（含根）；超预算后只做语法检查并计省略节点数（`omittedNodeCount` / 容器 `omittedChildren`），树尾显示「…还有 N 项未显示（已到节点上限 50,000）」，页脚注明省略数量。
+- 其它上限：`maxSourceBytes = 2 MB`（原始字节超限直接 `.tooLarge`，不读文件）、`maxSourceCharacters = 200,000`（沿用响应显示前缀上限，读前缀后截断 → `.tooLarge`）、`arrayPageSize = 50`、`stringPreviewLimit = 200`、`searchMatchLimit = 2_000`、`maxDepth = 512`、`defaultExpandRootChildLimit = 20`。
+
+**树模型（`JSONTreeValue` / `JSONTreeDocument` / `JSONTreeRow` / `JSONTreeFormat`）**
+- `JSONTreeValue`：`kind`（object / array / string / number / bool / null）、`scalar`（字符串解码值 / 数字原文 / true·false·null）、`members`（保键序）、`items`、`omittedChildren`。
+- 行 id = 下标路径（根 `$`，子 `$/0`、`$/0/2`…，重复键也唯一；伪行后缀 `#more` / `#omitted`）；可复制 **key 路径** = `$.data.items[0].name`（非标识符键写 `$["a-b"]`，对象/数组根子项 `$[0]`）。
+- 行文本：容器 `{…} 3 keys` / `[…] 12 items`（空 `{}` / `[]` 无三角、不可展开）；叶子字符串预览带引号、转义、超 200 字符截断加 `…`；数字 / 布尔 / null 原样。文案全部 `L10n.t` 双语（`n 个键` / `n keys`、`n 项` / `n items`、`…还有 n 项`、节点上限、页脚、提示条）。
+- 复制值：字符串 = 解码后的原样文本；数字 / 布尔 / null 原文；对象 / 数组 = 紧凑 JSON（`JSONTreeFormat.compactJSON`，保键序 / 数字原文 / 重复键）；未做「复制格式化 JSON」（可选项）。
+
+**视图模型（`JSONTreeViewModel`，纯逻辑可单测）**
+- 默认展开：根展开；根的直接子项 ≤ 20 个时把第一层容器也默认展开（典型 REST 响应能一眼看到两层字段）；根子项多（大数组 / 很多顶层键）只展开根。
+- `toggle(id)`、`expandAll()`（整棵树 + 数组分页全展开，受节点上限约束）、`collapseAll()`（只剩根行）、`revealAll(moreRowID:)`、`setSearchQuery(_:)`、`value(forID:)` / `copyValue(forID:)`、`statusText` / `searchStatusText`、`refreshLocalizedRows()`（切语言重算行文字）。
+- 数组分页：展开数组先显示前 50 项 + 一行「…还有 N 项（点击展开全部）」；点它（单击 / 双击）显示全部；搜索模式下不分页。
+- 搜索：大小写不敏感匹配对象键名与标量值；只显示命中节点 + 祖先路径（路径上的容器强制展开）；命中数上限 2,000（超了提示只显示前 2,000 个）；清空恢复原树（保留用户展开状态）。
+- 页脚状态：「N 个节点 · 已展开 M」（+ 节点上限省略提示 / 非标准 JSON 标记；搜索时 + 「匹配 N 个」）+ 右侧操作提示「右键复制路径 / 值 · 双击叶子复制值」。
+
+**视图（`Sources/TRequestApp/JSONTreeViews.swift`）**
+- 选型：**SwiftUI `ScrollView([.vertical, .horizontal]) + LazyVStack` 渲染扁平化后的可见行**（未用 `NSOutlineView` / `OutlineGroup`）——理由：全部展开 / 折叠 / 搜索 / 数组分页 / 节点上限 / 复制逻辑都在纯逻辑的 `JSONTreeViewModel` 里，可单测且与 AppKit 状态不分裂；本轮没有 GUI 可验证，AppKit 包装（NSViewRepresentable + data source / delegate / 行复用 / 菜单同步）只靠编译推断风险更高；扁平行配合 `LazyVStack` 只创建可见行、50,000 节点上限内可用。代价：没有 NSOutlineView 自带的上下键键盘导航（遗留项）。
+- 工具条（全部展开 / 全部折叠 / 搜索框 + 清空按钮）、非标准 JSON 橙色提示条、行（三角旋转 90°、等宽字体跟随 `editorFontSize`、每层缩进 16px、颜色与 `CodePalette` JSON 高亮一致：键蓝 / 字符串红 / 数字紫 / 布尔橙 / null 青 / 标点次要色；数组下标与根 `$` 用标点色；搜索命中黄底、悬停淡底）、右键菜单（复制路径 / 复制值）、双击叶子复制值、`.help` 显示路径、页脚状态行。
+
+**AppModel（`AppModel.swift` 响应文本加载附近，最小改动）**
+- 新增 `ResponseTreeState`（`.idle` / `.loading` / `.ready(JSONTreeDocument)` / `.tooLarge(byteCount:)` / `.invalid(line:column:message:)`）、`@Published responseTreeState`、`responseTreeForFile`、`responseTreeGeneration`、单测注入 `responseTreeBuilder`。
+- `loadResponseTree()`：非 JSON / 二进制 / 图片忽略；同一响应只构建一次；切到树状先清掉 `responseTextView`（同一时间只留一种展示数据）；原始字节 > 2 MB 同步 `.tooLarge`（不读文件）；否则 `.loading` → `Task.detached` 里 `AppModel.buildResponseTree(body:)`（读前缀 ≤ 200,000 字符 → 严格解析 / 宽松回退）→ 回主线程核对代次与文件后才写状态（换响应 / 切回文本 / 再次加载让迟到结果失效）。
+- `loadResponseText(pretty:)` 进入时清树状态（切回 Pretty / Raw / Text 释放树并作废进行中的构建）；`clearResponseDerivedState()` 一并 `clearResponseTreeState()`（换响应清空）。
+
+**测试**：新 `Tests/TRequestAppTests/JSONTreeTests.swift` **35 项**（严格解析键序 / 类型 / 数字原文 / 空容器 / 标量根 / `\uXXXX` 与代理对 / 中文 / 未配对代理项 / BOM / 重复键；非法 JSON 行列与原因 / 深度 512 上限；宽松注释 + 尾随逗号 / 字符串内注释标记不误伤 / 不支持单引号与无引号键 / 非法时仍报位置；路径生成 / 200 字符预览转义截断 / 复制值与紧凑 JSON / 双语摘要与状态行；默认展开规则（小根两层 / 大根只根）/ toggle / 120 项数组 50 分页与展开全部 / 全部展开折叠 / 60,000 项节点上限截断与计数 / 搜索键名与值 + 祖先 + 上限截断 / 按 id 取值复制 / `ResponseBodyMode.title` 双语；AppModel 懒构建 / 非 JSON 二进制图片忽略 / 2 MB 字节上限不读文件 / 200k 字符上限 / 非法 JSON 状态 / 宽松 ready 标记 / 换响应清空 + 慢构建竞态丢弃 / 切回文本作废在途构建）。App 456 → **491**，总 1902 → **1937**。
+
+**文档**：本 CHANGELOG、`README.md` / `README.en.md`（功能总览 + JSON 编辑器与响应体查看器）、`docs/ARCHITECTURE.md` 新增 §17、`docs/ROADMAP.md`（0.3 清单 + §1 表 + 计数）、`docs/MANUAL-QA.md` 新增「X. 响应体 JSON 树（树状视图）」。
+
+**验证**：worktree `bash scripts/test.sh` 全绿（1937 项，Core 1446 + App 491）；`bash scripts/lint.sh` 0 失败 0 告警；xcodebuild `TRequestApp` BUILD SUCCEEDED 0 warning。**未启动 GUI、未真机点过**：树行渲染 / 三角动画 / 悬停与搜索高亮 / 右键菜单 / 剪贴板写入 / 剪贴板提示 / 横向滚动 / 树状分段宽度只从代码与单测推断（用户此刻正在跑 `build/tRequest.app`，按要求未动它）。
+
 ### 新功能：首次引导 + 欢迎页 + 最近项目（`feat/onboarding`）
 
 新用户打开 app 不再对着一块空状态：没有项目时的主区域换成欢迎页（定位一句 + 新建 / 打开项目 + 最近项目 + 页脚链接），首次启动自动弹一次 4 页入门引导（之后不再自动弹，帮助菜单 / 欢迎页可再开）；打开过的项目记进「最近项目」（只写本机 `UserDefaults`，不写项目目录）。
