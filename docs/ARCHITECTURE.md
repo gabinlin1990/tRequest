@@ -502,3 +502,36 @@ my-project/
 **OpenAPI 导出**：`OpenAPIExporter` 的 `responses` 在请求有示例时取**第一条** 2xx、未截断、`bodyKind` 为 `.json` 或 `.text` 且正文非空的示例，写成 `responses[<状态码>] = { description: <示例名>, content: { <application/json|text/plain>: { schema, example } } }`（JSON 示例解析后连同推导出的 schema 一起写，解析失败按字符串写）；其它情况（没有可导出示例 / 被截断 / 非 2xx / 二进制图片 / 空正文）保持原来的 `{"200": {"description": "OK"}}`。OpenAPI 导入器不读响应示例（只做导出展示）。
 
 **测试**：`Tests/TRequestCoreTests/ResponseExampleTests.swift`（20 项：构造 / 16 KB 截断不劈中文 / 只读前缀 / 二进制图片占位 / 敏感头剔除 + URL 脱敏 / 条数・总字节淘汰 / 正文收口 / 重名与撞 id / Codable 容错 / 旧 JSON 字节稳定 / ProjectStore 往返 / 历史剥离 / OpenAPI 导出）；`Tests/TRequestAppTests/ResponseExampleAppModelTests.swift`（19 项：保存成功落盘 + 重开 / 默认命名 / 无响应・发送中・失败・SSE・WebSocket・草稿不在集合 / 20 条淘汰 / 二进制占位 / GraphQL 可保存 / 删除・重命名・选中・撤销重做 / 换请求各自示例 / 展示模型与英文文案）。
+
+## 17. 响应体 JSON 树状视图（0.4，`feat/json-tree` 已落地）
+
+JSON 响应的响应体查看器在 Pretty / Raw 之外多一个「**树状**」显示模式（`ResponseBodyMode.tree`，`rawValue = "Tree"`，分段标题 `title` =「树状」/「Tree」）。JSON 响应的分段是 **树状 | Pretty | Raw**，非 JSON 仍是 Text | Raw；默认仍 **Raw**（不解析，见 §MEMORY 规则 R3），用户主动切「树状」才构建。实现在 App 层：纯逻辑 `Sources/TRequestApp/JSONTreeSupport.swift`、视图 `Sources/TRequestApp/JSONTreeViews.swift`、`AppModel.swift` 的「响应体 JSON 树」小节、`ResponsePanelView.swift` 的 `responseTreeContent()`；测试 `Tests/TRequestAppTests/JSONTreeTests.swift`。零第三方依赖。
+
+**解析器（`JSONTreeParser`，自写字节级递归下降；不用 `JSONSerialization`）**
+- **严格 RFC 8259**：键序保留；**重复键**保留（按出现顺序都列成兄弟行，节点 id 是下标路径所以不撞）；数字原文逐字保留（`1.0` / `1e5` / 超长整数不丢精度）；字符串解码 `\uXXXX` 与代理对（高代理后必须跟 `\u` 低代理，未配对报错）；只认 RFC 8259 的 4 种空白；忽略 UTF-8 BOM；嵌套上限 **512 层**（`JSONTreeLimits.maxDepth`，超出报「嵌套层级过深」不爆栈）；错误带 1-based 行列（UTF-16 码元）与说明。
+- **非标 JSON 不静默接受**：严格解析失败 → `JSONTreeLenientPreprocessor` 预处理（去 `//` 行注释、`/* */` 块注释、对象 / 数组尾随逗号；字符串字面量内原样保留；非换行字符替换成空格 → 行列号不变）→ 再严格解析一次。成功则 `JSONTreeDocument.isLenient = true`（树顶部显示提示条「非标准 JSON（已按宽松模式解析…）」）；仍失败报宽松解析的错误位置（Position 对得上原文），界面建议切 Raw。**不支持**单引号字符串与无引号键（仍按非法 JSON 报错）。
+- **节点预算**：`JSONTreeLimits.maxNodes = 50_000`（含根）。超预算后 `skipValue` 只做语法检查并把省略节点计入 `omittedNodeCount` / 容器 `omittedChildren`（树尾「…还有 N 项未显示（已到节点上限 50,000）」）。其他上限：`maxSourceBytes = 2 MB`、`maxSourceCharacters = 200_000`（沿用 `ResponseBodyDisplay.defaultCharacterLimit`）、`arrayPageSize = 50`、`stringPreviewLimit = 200`、`searchMatchLimit = 2_000`、`defaultExpandRootChildLimit = 20`。
+
+**树模型（`JSONTreeValue` / `JSONTreeDocument`）**
+- `JSONTreeValue`：`kind`（object / array / string / number / bool / null）、`scalar`（字符串解码值 / 数字原文 / true·false·null）、`members`（保键序）、`items`、`omittedChildren`。`JSONTreeDocument`：`root` / `nodeCount` / `omittedNodeCount` / `isLenient`。
+- 行 id = 下标路径（根 `$`；子 `$/0`、`$/0/2`…；伪行后缀 `#more` / `#omitted`）；可复制 **key 路径**：`$.data.items[0].name`，非标识符键（非 ASCII 字母 / 下划线开头，或不只字母数字下划线）写 `$["a-b"]` / `$["中文"]`，数组 `[i]`、根 `$`。
+- `JSONTreeFormat`：容器摘要 `{…} 3 keys` / `[…] 12 items`（空 `{}` / `[]` 不可展开）；叶子预览（字符串转义 + 引号 + 超 200 字符 `…`；数字 / 布尔 / null 原文）；复制值（字符串解码后原样 / 数字布尔 null 原文 / 容器 `compactJSON`：保键序、数字原文、重复键、字符串按 RFC 8259 转义）；双语文案全部 `L10n.t`。
+
+**视图模型（`JSONTreeViewModel`，`ObservableObject`，纯逻辑可单测）**
+- 状态：`expandedIDs`、`fullyRevealedArrayIDs`、`rows`（扁平化的可见行 `[JSONTreeRow]`）、`expandedNodeCount`、`searchQuery` / `searchResult`。
+- 默认展开：根展开；根直接子项 ≤ 20 个时把第一层容器子项也展开（`defaultExpandedIDs`）。
+- 操作：`toggle(id)`（容器行才生效）、`expandAll()`（全树 + 数组全展开，受节点上限）、`collapseAll()`（只剩根）、`revealAll(moreRowID:)`、`setSearchQuery(_:)`（去首尾空白，大小写不敏感匹配对象键名与标量值；只显示命中 + 祖先；路径上的容器强制展开；上限 2,000 命中，超了 `isTruncated`）、`value(forID:)` / `copyValue(forID:)`、`refreshLocalizedRows()`。
+- 数组分页：展开的数组在未「显示全部」且超过 50 项时只列前 50 项 + 一行 `.loadMore(remaining:)`（「…还有 N 项（点击展开全部）」）；搜索模式下不分页。节点上限省略的行用 `.truncated(remaining:)`。
+- 页脚：`statusText` =「N 个节点 · 已展开 M」（+ 节点上限省略 / 非标准 JSON 标记）；`searchStatusText`（「匹配 N 个」/ 上限提示）。
+
+**AppModel（懒构建 + 代次防竞态）**
+- `ResponseTreeState`（`.idle` / `.loading` / `.ready(JSONTreeDocument)` / `.tooLarge(byteCount:)` / `.invalid(line:column:message:)`）、`@Published responseTreeState`、`responseTreeForFile`、`responseTreeGeneration`、单测注入 `responseTreeBuilder`。
+- `loadResponseTree()`：非 JSON / 二进制 / 图片忽略；同响应只构建一次；先清 `responseTextView`；原始字节 > 2 MB 同步 `.tooLarge`（不读文件）；否则 `.loading` → `Task.detached` 里 `AppModel.buildResponseTree(body:)`（`ResponseTextSlice.read` 前缀 ≤ 200,000 字符，截断 → `.tooLarge`；解析走 `parseResponseTree`）→ 主线程核对代次与文件后才写回状态。`loadResponseText(pretty:)` 进入时清树状态；`clearResponseDerivedState()` 一并 `clearResponseTreeState()`（换响应清空）。同一时间只留文本或树之一（R8 同 spirit）。
+
+**UI（`JSONTreeViews.swift`）**
+- 选型：SwiftUI `ScrollView([.vertical, .horizontal]) + LazyVStack` 扁平可见行（不是 `NSOutlineView` / `OutlineGroup`）：逻辑全在可单测的视图模型里、不引依赖、本轮无 GUI 可验证，AppKit 包装只靠编译推断风险更高。代价：没有 NSOutlineView 的上下键键盘导航（遗留）。
+- `JSONTreeView(document:fontSize:)`：`.id(response.body.fileURL)` 重建视图模型（换响应即清空展开 / 搜索）；非标准 JSON 提示条 + 工具条（全部展开 / 全部折叠 / 搜索框 + 清空）+ 懒渲染行 + 页脚（状态 · 搜索状态 · 操作提示）。
+- 行：三角（`chevron.right` 旋转 90°）/ 16px 每层缩进 / 等宽字体跟随 `editorFontSize` / 颜色用 `CodePalette` 同色系统语义色（键蓝 / 字符串红 / 数字紫 / 布尔橙 / null 青 / 标点次要色；数组下标与根用标点色）/ 搜索命中黄底 / 悬停淡底；单击容器行切换展开，双击叶子复制值，右键复制路径 / 复制值；`.help` 显示路径；剪贴板写 `NSPasteboard.general` 并 `model.message` 提示。
+- `ResponsePanelView.responseTreeContent()`：`.ready` → 树；`.idle` / `.loading` → `ProgressView`；`.tooLarge` / `.invalid` → 提示占位（写上限 / 行列 + 建议 Pretty / Raw / Raw）。树状模式隐藏行号开关、禁用通用「复制」（提示用右键 / 双击）。
+
+**未做 / 遗留**：GraphQL 结果条下方的树直接用响应体全文（就是 HTTP JSON，故可用）；不与 GraphQL `data` 单独联动；无键盘上下导航 / 折叠手势；「复制格式化 JSON」未做；搜索是每次按键同步遍历（≤ 50,000 节点内）；未做节点级懒解析（整棵树解析时一次建好，按节点上限有界，仅在展开 / 搜索时扁平化行）。
