@@ -25,7 +25,7 @@ tRequest 只留自己的配置值（`TRequestWatchdog`）、进程探测（排�
 | 配置值（= #91 常量） | `TRequestWatchdog.configuration` | `bundleIdentifier: io.github.gabinlin1990.trequest`、`executableName: tRequest`、`applicationSupportSubdirectory: tRequest`（沿用旧目录名）、`relaunchGrace: 3.0`、`backoffSequence: []`（= 恒定 3 秒宽限，不启用 2/5/10/30 退避）→ 派生 `label = io.github.gabinlin1990.trequest.watchdog`、`plistName = <label>.plist`、`bundleProgramRelativePath = Contents/MacOS/tRequest`、`agentEnvironmentKey = TREQUEST_WATCHDOG_AGENT`（包按 bundle id 最后一段大写派生）、`enabledDefaultsKey = crashWatchdogEnabled`、`registeredFingerprintDefaultsKey = crashWatchdog.registeredBundleFingerprint`、`tickInterval = 1.0`、`crashWindow = 60`、`maxAbnormalExits = 3` |
 | LaunchAgent plist | `Config/io.github.gabinlin1990.trequest.watchdog.plist`（由 AppWatchdog 包的 `Scripts/render-watchdog-plist.sh` 按 `Templates/watchdog.plist.template` 渲染，**不要手改**） → 打包进 `tRequest.app/Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist` | `Label = io.github.gabinlin1990.trequest.watchdog`；`BundleProgram = Contents/MacOS/tRequest`；`EnvironmentVariables = { TREQUEST_WATCHDOG_AGENT = 1 }`（只有这一项）；`RunAtLoad` + `KeepAlive`；`ThrottleInterval = 10`；`LimitLoadToSessionType = Aqua`；`ProcessType = Background`；没有 `ProgramArguments` |
 | 守护（watchdog 模式） | 包 `WatchdogAgent` + `WatchdogLoop`；tRequest 入口在 `TRequestLauncher.main()` 最前面（`TRequestWatchdog.agentShouldRun()` → `runAgentAndExit()`） | 同一二进制 + 环境变量 `TREQUEST_WATCHDOG_AGENT=1` 进入，早于 CLI / `--self-test` / `AppDataMigration`；不建 `NSApplication`、不加载 SwiftUI；循环钩子注入 tRequest 的进程探测（排除 `--settings-helper`）与统一日志 `subsystem = io.github.gabinlin1990.trequest, category = Watchdog` |
-| 主进程接线 | `TRequestWatchdogController.shared`（薄包装包 `WatchdogController`；状态枚举映射双语文案 + `SettingsWatchdogStatus`） | 启动写 running 标记 + 登记 agent；正常退出删标记 + 注销 agent；设置开关即时生效；`app` 生命周期调用点不变（`AppDelegate.applicationDidFinishLaunching` / `applicationWillTerminate`） |
+| 主进程接线 | `TRequestWatchdogController.shared`（薄包装包 `WatchdogController`；状态枚举映射双语文案 + `SettingsWatchdogStatus`） | 启动分两段：`AppDelegate.applicationDidFinishLaunching` 同步**只写 running 标记**（`writeRunningMarkerBeforeFirstFrame()`，~1 ms），首帧之后（主窗口变 key 或 0.5 s 保底，`WatchdogRegistrationDeferral`）再跑 `finishLaunchingRegistration()`（= 包 `WatchdogController.applicationDidFinishLaunching`：清崩溃状态 + 登记 / 刷新 agent）；正常退出删标记 + 注销 agent；设置开关即时生效；`app` 生命周期调用点不变（`applicationDidFinishLaunching` / `applicationWillTerminate`） |
 | 设置项 | `Sources/TRequestApp/SettingsView.swift` → 设置「进程守护」分区（跑在 `--settings-helper` 子进程里） | 开关（默认开）+ 说明 + 状态（运行中 / 已关闭 / 需在系统设置允许 / 不支持 / 登记失败）+「上次因连续异常退出已暂停，本次手动启动已清零」提示 |
 | 打包 | `scripts/build-app.sh` / `scripts/make-release.sh`（direct 先断言 `Config/<label>.plist` == 包 `render-watchdog-plist.sh` 渲染结果，再拷进 bundle，**在签名之前**；store 断言不存在）、`.github/workflows/ci.yml` | direct 有 plist + 守护入口（`TRequestWatchdog*` 符号 + `Contents/Library/LaunchAgents/` 路径字面量）；store 没有 LaunchAgents 目录、没有 `TRequestWatchdog*` 符号、没有 `TREQUEST_WATCHDOG_AGENT` / `trequest.watchdog` 字符串 |
 
@@ -33,7 +33,7 @@ tRequest 只留自己的配置值（`TRequestWatchdog`）、进程探测（排�
 
 **running 标记**（`running.json`，见 §3）：
 
-- 主进程 `applicationDidFinishLaunching` 写标记（`pid` / `startedAt` / `version`）。
+- 主进程 `applicationDidFinishLaunching` **同步**写标记（`pid` / `startedAt` / `version`；`writeRunningMarkerBeforeFirstFrame()`，不碰 `SMAppService`）——窗口还没出现进程就被 `kill -9` / 崩溃也照样有标记、能被守护恢复。崩溃计数清零与 LaunchAgent 登记在首帧之后的第二段（见 §5）。
 - 正常退出走两条清理路径，**都会删标记**：
   1. `AppDelegate.applicationWillTerminate`（⌘Q / 菜单退出 / 更新替换的 `NSApp.terminate`）→ `WatchdogStore.removeMarkerIfOwned(by: getpid())`；
   2. `atexit` 兜底（`WatchdogController` 里 `atexit(watchdogAtexitCleanup)`）→ 覆盖**不走 `willTerminate` 的裸 `exit(0)`**（例如更新器在 AppTranslocation 只读副本里 `scheduleDetachedOpen` 后直接 `exit(0)`）。
@@ -80,8 +80,10 @@ tRequest 只留自己的配置值（`TRequestWatchdog`）、进程探测（排�
 ## 5. 登记 / 注销（`SMAppService.agent`）
 
 - 常量：`TRequestWatchdog.plistName = io.github.gabinlin1990.trequest.watchdog.plist`（= 包 `configuration.plistName`；`SMAppService.agent(plistName:)` 认 bundle 里的 `Contents/Library/LaunchAgents/<name>`）。
-- **启动**（`TRequestWatchdogController.shared.applicationDidFinishLaunching()` → 包 `WatchdogController.applicationDidFinishLaunching`，仅 `#if !TREQUEST_STORE`）：
-  - 开关开 → 写标记、手动启动清零状态、包 `WatchdogAgentRegistration.ensureRegistered(fingerprint:)`：
+- **启动**（仅 `#if !TREQUEST_STORE`，分两段——2026-12-31 r5 把同步 XPC 挪出启动关键路径；冷启打点实测 `applicationDidFinishLaunching` 里的 watchdog 段 21–45 ms（`.alreadyRegistered` 21–33 ms、重建后首次登记 43 ms））：
+  1. **关键路径第一段**（`AppDelegate.applicationDidFinishLaunching` 同步）：`TRequestWatchdogController.writeRunningMarkerBeforeFirstFrame()` —— 开关开 + 打包 `.app` 时只写 running 标记（一次原子文件写）；不登记、不清崩溃状态、不改 `status`。
+  2. **首帧之后第二段**（`WatchdogRegistrationDeferral`：主窗口 `NSWindow.didBecomeKeyNotification` 或 0.5 s 保底计时器谁先到谁触发、只触发一次）→ `finishLaunchingRegistration()` = 包 `WatchdogController.applicationDidFinishLaunching()`：
+  - 开关开 → 写标记（幂等）、手动启动清零状态、包 `WatchdogAgentRegistration.ensureRegistered(fingerprint:)`：
     - `.notRegistered` → `register()`；
     - `.enabled` 且记录的登记指纹（`UserDefaults` 键 `crashWatchdog.registeredBundleFingerprint`，= bundle 版本 + 主可执行文件大小 + 修改时间）== 当前指纹 → 跳过；
     - `.enabled` 但指纹变了（**更新替换**版本变了，或本地重新构建同版本二进制）→ 先 `unregister()` 再 `register()`（Apple 要求：app 更新了 plist 或可执行文件后必须重新登记；实测 ad-hoc 包换了二进制后旧登记会让 launchd 以 `EX_CONFIG 78` 拒绝拉起，重新登记即可恢复）；

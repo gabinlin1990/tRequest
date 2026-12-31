@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 性能修复 + 复测 r5（r4 需修项核实 + 守护登记挪出启动关键路径，`perf/rt-fix`）
+
+r4 报告（`docs/bench/REPORT-20261231-r4.md`）的 4 个需要修复的 / 观察项逐条核实后只留一个真改动：**watchdog 的 `SMAppService.agent` 登记 / 状态刷新在启动关键路径上同步跑（打点实测 21–45 ms）→ 拆两段、登记延后到首帧之后**。
+
+- **启动 / 历史窗 RT「回归」不复现**：同一套临时打点（不提交）同时打进 r3（`b322820`）与当前 main 的构建做逐阶段对照 —— 冷启 main 进入 10.5/11.5、App.main→AppModel.init 131.5/132.2、willFinish 195.1/194.5、body1 278.4/279.0、body2 374.0/378.8、onAppear 476.3/477.8、didFinish 进入 482.6/483.9、窗口上屏 686.2/673.4 ms（差 ≤4 ms）；交替 A/B 5+5 冷启中位 r3 812 vs 当前 807、main 路径构建 854 vs 856；历史窗 `show → NSWindow(contentViewController:)` r3 210.6 vs 当前 206.2 ms（200 行 SwiftUI List 首次布局占大头）、总 RT 458 vs 484。r4 的 891 / 805 是 #102 bench 并发时测的（本轮测时机器 load 也 5.8–10、Qoder Helper 200% CPU → RT 噪声 ±200–500 ms）。
+- **`TRequestWatchdogController` 启动拆两段**（`Sources/TRequestApp/TRequestWatchdogController.swift`、`TRequestApp.swift`，仅 direct `#if !TREQUEST_STORE`）：`writeRunningMarkerBeforeFirstFrame()` 在 `AppDelegate.applicationDidFinishLaunching` 同步只写 running 标记（一次原子文件写 ~1 ms；不碰 `SMAppService`、不清崩溃状态、不改 `status`）→ 窗口还没出现就被 `kill -9` / 崩溃也照样有标记可恢复；`finishLaunchingRegistration()` 首帧之后（`NSWindow.didBecomeKeyNotification` 或 0.5 s 保底，新 `WatchdogRegistrationDeferral` 只触发一次）再跑包 `WatchdogController.applicationDidFinishLaunching()`（手动启动清零崩溃计数 / 暂停状态 + `pausedRecoveredAtLaunch`、写标记幂等、按指纹 `ensureRegistered` 登记 / 刷新 LaunchAgent、更新 `status`）。`applicationWillTerminate` 移除 observer / 清 deferral，删标记逻辑不变（提前退出也删）。`setEnabled` / 设置开关、更新替换交接、守护 agent、`--settings-helper` 都不变。
+- **测试**：`WatchdogSupportTests` +11（关键路径只写标记不登记 / 开关关不写 / 非 `.app` 不写 / 不碰崩溃状态 / 延后完整启动清暂停状态并登记 1 次 / 守护拉起保计数 / 提前退出删标记 / `WatchdogRegistrationDeferral` 幂等 3 项 / AppDelegate 接线源码断言）；旧的启动源码断言改为两段。总 **2365**（Core 1593 + App 772）。
+- **真机 e2e（main 路径 `build/tRequest.app`）**：spawn → 窗口 698 ms 时 `running.json` 已存在；窗口后 agent 在、label 已登记；`kill -9` → 4.15 s 后新主进程（带 `--watchdog-relaunch`，窗口 519 ms）拉起；正常退出 → agent 消失 / label 注销 / marker 删、6 s 内不拉起。
+- **内存残留核实（`vmmap -summary` + `heap`）**：清空响应残留的增量主要是图形层缓存（CG Raster Data +3.76、CoreAnimation +3.63、CoreUI Image Data +0.69、IOAccelerator/owned unmapped graphics +3.4 MB）与 Swift 运行时元数据（Swift Metadata +4.06、methodCache +1.44、SwiftUI item / 字典 +1.17/+1.10）——无应用级大对象常驻（同 r3 §4.1/§4.2）；json 清空时 `_ContiguousArrayStorage<VirtualTextRow>`（−786,432 B）与 SwiftUI item / 字典 / CFString 确实释放 → 不是 r3→r4 新增长；Pretty 稳态不回归（改动未碰渲染路径）。本轮无内存侧代码改动。
+- **r5 复测**（`docs/bench/20360e0-20261231.json` · [`docs/bench/REPORT-20261231-r5.md`](docs/bench/REPORT-20261231-r5.md)，7 场景 × 3 轮）：cold RT 866 / open_demo 997 / history 579（改前基线今天 684 / 1022 / 519，r4 891 / 1013 / 805 —— 均在噪声内）；json raw steadyΔ +10.05、pretty residualΔ +15.13（改前 +17.86）；image peak 36.56 / steady 29.88 / residual 16.98（改前 37.15 / 30.53 / 22.84）；settings_helper 主进程 Δ +0.64/+0.66/+0.61、`cycles_growth 0`、helper 39.13 / 91.55；watchdog agent 2.77 / 12.25、正常退出消失 118 ms、6 s 不拉起、`agent_recreate_ms 1053`。
+- 文档：`docs/WATCHDOG.md` §1/§2/§5 改两段说明；`docs/MEMORY.md` §5.3 第六轮；`docs/ROADMAP.md` 性能收尾条补 r5；`docs/bench/REPORT-20261231-r5.md`。
+
 ### bench v2 复测 r4（main `df0f877`）+ 新场景 `settings_helper` / `watchdog`（`chore/bench-r4`）
 
 功能冻结后的基准测试收尾：在最新 main（含 AppUpdater 0.2.0 / AppWatchdog 0.1.0 / AppHelper 0.1.0 迁移、`--settings-helper`、进程守护、WS 断言 / GraphQL 树 / 删除确认 / 版本历史等 UI 增长）上重建并跑全量 bench v2 四段口径（9 GUI × 3 轮 + 3 无窗口）；**本轮只改 bench 脚本 / helper，不改产品代码**。
