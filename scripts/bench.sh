@@ -766,7 +766,7 @@ run_gui_pretty() {
     settle_baseline || { stop_app; return 1; }
     local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
 
-    # --- stage raw：发送 → 200 → 文本区填到默认渲染上限（≥20,000 字符）---
+    # --- stage raw：发送 → 200 → 虚拟化文本表格出现且显示行数 ≥ 100（完整 Raw 195,894 字符 = 1,633 显示行）---
     start_sampler "$TMP/raw-sample.json" 6000
     "$HELPER" ax-menu "$APP_PID" "发送请求" > "$TMP/menu.json" || { stop_sampler; stop_app; return 1; }
     local pressed; pressed="$(jget "$TMP/menu.json" 'd["pressed_ns"]')"
@@ -775,56 +775,36 @@ run_gui_pretty() {
     [[ "$(jget "$TMP/status.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     local send_rt; send_rt="$(jget "$TMP/status.json" 'd["rt_ms"]')"
     local raw_ns; raw_ns="$("$HELPER" now-ns)"
-    # 默认渲染上限 32,000 字符（ResponseTextRenderPolicy）：等文本区出现并填满（>= 20,000 字符）就算 Raw 渲染完成。
-    "$HELPER" ax-wait-textarea-minlen "$APP_PID" 20000 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_sampler; stop_app; return 1; }
+    # 大文本走按可见行虚拟化（VirtualResponseTextView / NSTableView）：等表格出现且行数 >= 100（≈12,000 字符）就算 Raw 渲染完成。
+    "$HELPER" ax-wait-virtual-text-minrows "$APP_PID" 100 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_sampler; stop_app; return 1; }
     [[ "$(jget "$TMP/rawload.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     stop_sampler
     local raw_peak raw_cpu raw_cpuk
     raw_peak="$(python3 "$STATS" max "$TMP/raw-sample.json")"
     raw_cpu="$(jget "$TMP/raw-sample.json" 'd["cpu_delta_s"]')"
     raw_cpuk="$(jget "$TMP/raw-sample.json" 'd["cpu_peak_pct"]')"
-    "$HELPER" ax-textarea-hash "$APP_PID" > "$TMP/talen.json" || { stop_app; return 1; }
-    local raw_len raw_hash; raw_len="$(jget "$TMP/talen.json" 'd["max_len"]')"; raw_hash="$(jget "$TMP/talen.json" 'd["hash"]')"
+    "$HELPER" ax-virtual-text "$APP_PID" > "$TMP/talen.json" || { stop_app; return 1; }
+    local raw_rows raw_hash; raw_rows="$(jget "$TMP/talen.json" 'd["rows"]')"; raw_hash="$(jget "$TMP/talen.json" 'd["hash"]')"
     sleep "$STEADY_WAIT_S"
     local raw_steady raw_rss
     raw_steady="$(measure_window "$TMP/raw-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
     raw_rss="$(python3 "$STATS" rss "$TMP/raw-steady.json")"
 
-    # --- stage pretty：AXPress「Pretty」→ 文本内容哈希变化（Raw 与 Pretty 都按 32k 渲染，长度可能相同）---
+    # --- stage pretty：AXPress「Pretty」→ 虚拟化表格签名哈希变化（完整 Pretty 290,914 字符默认就显示，无「显示全部」）---
     start_sampler "$TMP/pretty-sample.json" 6000
     "$HELPER" ax-press "$APP_PID" "Pretty" > "$TMP/press.json" || { stop_sampler; stop_app; return 1; }
     local ppressed; ppressed="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
-    "$HELPER" ax-wait-textarea-hash-change "$APP_PID" "$raw_hash" 0 6000 --since-ns "$ppressed" > "$TMP/prettywait.json" || { stop_sampler; stop_app; return 1; }
+    "$HELPER" ax-wait-virtual-text-hash-change "$APP_PID" "$raw_hash" 0 6000 --since-ns "$ppressed" > "$TMP/prettywait.json" || { stop_sampler; stop_app; return 1; }
     [[ "$(jget "$TMP/prettywait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     stop_sampler
-    local pretty_rt pretty_len pretty_peak pretty_hash
+    local pretty_rt pretty_rows pretty_peak pretty_hash
     pretty_rt="$(jget "$TMP/prettywait.json" 'd["rt_ms"]')"
-    pretty_len="$(jget "$TMP/prettywait.json" 'd["new_len"]')"
+    pretty_rows="$(jget "$TMP/prettywait.json" 'd["new_rows"]')"
     pretty_hash="$(jget "$TMP/prettywait.json" 'd["new_hash"]')"
     pretty_peak="$(python3 "$STATS" max "$TMP/pretty-sample.json")"
     sleep "$STEADY_WAIT_S"
     local pretty_steady
     pretty_steady="$(measure_window "$TMP/pretty-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
-
-    # --- stage show_all：AXPress「显示全部」→ 文本区 ≥ 100,000 字符（完整 Pretty 290,914 字符）---
-    start_sampler "$TMP/showall-sample.json" 8000
-    "$HELPER" ax-press "$APP_PID" "显示全部" > "$TMP/expand.json" || { stop_sampler; stop_app; return 1; }
-    local expand_ns expand_peak showall_steady showall_rt expanded_len
-    expanded_len=0; expand_peak=""; showall_rt=""; showall_steady=""
-    if [[ "$(jget "$TMP/expand.json" 'd["pressed"]')" == "True" ]]; then
-      expand_ns="$("$HELPER" now-ns)"
-      "$HELPER" ax-wait-textarea-minlen "$APP_PID" 100000 8000 --since-ns "$expand_ns" > "$TMP/expandwait.json" || { stop_sampler; stop_app; return 1; }
-      [[ "$(jget "$TMP/expandwait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
-      showall_rt="$(jget "$TMP/expandwait.json" 'd["rt_ms"]')"
-      expanded_len="$(jget "$TMP/expandwait.json" 'd["max_len"]')"
-      stop_sampler
-      expand_peak="$(python3 "$STATS" max "$TMP/showall-sample.json")"
-      sleep "$STEADY_WAIT_S"
-      showall_steady="$(measure_window "$TMP/showall-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
-    else
-      stop_sampler
-      stop_app; return 1
-    fi
 
     # --- released：侧栏选中另一条请求 → 响应区回到「还没有响应」---
     if ! release_by_switching_request; then stop_app; return 1; fi
@@ -832,21 +812,19 @@ run_gui_pretty() {
     local released
     released="$(measure_window "$TMP/released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
 
-    # 顶层 peak = 三个阶段里最高；顶层 steady = 「显示全部」后的稳态（最后一个稳态）
+    # 顶层 peak = 两个阶段里最高；顶层 steady = Pretty 稳态（最后一个稳态；完整文本默认显示，无「显示全部」路径）
     local overall_peak="$raw_peak"
     if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)" "$pretty_peak" "$overall_peak"; then overall_peak="$pretty_peak"; fi
-    if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)" "$expand_peak" "$overall_peak"; then overall_peak="$expand_peak"; fi
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
-      baseline_mb="$base_fp" peak_mb="$overall_peak" steady_mb="$showall_steady" released_mb="$released" \
-      rt_ms="$send_rt" pretty_rt_ms="$pretty_rt" showall_rt_ms="$showall_rt" \
+      baseline_mb="$base_fp" peak_mb="$overall_peak" steady_mb="$pretty_steady" released_mb="$released" \
+      rt_ms="$send_rt" pretty_rt_ms="$pretty_rt" \
       raw_rss_mb="$raw_rss" cpu_s="$raw_cpu" cpu_peak_pct="$raw_cpuk" \
-      stage.raw.peak_mb="$raw_peak" stage.raw.steady_mb="$raw_steady" stage.raw.text_len="$raw_len" \
-      stage.pretty.peak_mb="$pretty_peak" stage.pretty.steady_mb="$pretty_steady" stage.pretty.text_len="$pretty_len" \
-      stage.show_all.peak_mb="$expand_peak" stage.show_all.steady_mb="$showall_steady" stage.show_all.text_len="$expanded_len" \
+      stage.raw.peak_mb="$raw_peak" stage.raw.steady_mb="$raw_steady" stage.raw.rows="$raw_rows" \
+      stage.pretty.peak_mb="$pretty_peak" stage.pretty.steady_mb="$pretty_steady" stage.pretty.rows="$pretty_rows" \
       idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
   done
-  write_scenario "$name" ok "本地 /big（200,070 字节紧凑 JSON）。三段各自 50ms 峰值采样 + 等 2s 后 2s 中位稳态：raw=发送→200→文本区 ≥20,000 字符（默认渲染上限 32,000）；pretty=AXPress「Pretty」→ 文本内容哈希变化；show_all=AXPress「显示全部」→ 文本区 ≥100,000 字符（完整 Pretty 290,914）。released=侧栏选中「${OTHER_REQUEST_NAME}」清空响应后等 2s 再采 2s。顶层 peak=三段最高、steady=show_all 后稳态（收尾状态）；分阶段看 stages。全局 cpu_s/cpu_peak_pct 取 raw 过程；rt_ms=发送→200"
+  write_scenario "$name" ok "本地 /big（200,070 字节紧凑 JSON；大文本走按可见行虚拟化 NSTableView，完整文本默认显示，无 32k 截断/显示全部）。两段各自 50ms 峰值采样 + 等 2s 后 2s 中位稳态：raw=发送→200→虚拟化表格行数 ≥100（完整 Raw 195,894 字符 = 1,633 行）；pretty=AXPress「Pretty」→ 表格签名哈希变化（完整 Pretty 290,914 字符）。released=侧栏选中「${OTHER_REQUEST_NAME}」清空响应后等 2s 再采 2s。顶层 peak=两段最高、steady=Pretty 稳态；分阶段看 stages。<name>.rows=虚拟化显示行数（按 120 列折行）。全局 cpu_s/cpu_peak_pct 取 raw 过程；rt_ms=发送→200"
 }
 
 run_gui_mode_cycle() {
@@ -870,13 +848,13 @@ run_gui_mode_cycle() {
     "$HELPER" ax-wait-text "$APP_PID" "200" 12000 --exact --since-ns "$pressed" > "$TMP/status.json" || { stop_sampler; stop_app; return 1; }
     [[ "$(jget "$TMP/status.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     local raw_ns; raw_ns="$("$HELPER" now-ns)"
-    "$HELPER" ax-wait-textarea-minlen "$APP_PID" 20000 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_sampler; stop_app; return 1; }
+    "$HELPER" ax-wait-virtual-text-minrows "$APP_PID" 100 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_sampler; stop_app; return 1; }
     [[ "$(jget "$TMP/rawload.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     stop_sampler
-    "$HELPER" ax-textarea-hash "$APP_PID" > "$TMP/talen.json" || { stop_app; return 1; }
-    local cur_hash cur_len
+    "$HELPER" ax-virtual-text "$APP_PID" > "$TMP/talen.json" || { stop_app; return 1; }
+    local cur_hash cur_rows
     cur_hash="$(jget "$TMP/talen.json" 'd["hash"]')"
-    cur_len="$(jget "$TMP/talen.json" 'd["max_len"]')"
+    cur_rows="$(jget "$TMP/talen.json" 'd["rows"]')"
     sleep "$STEADY_WAIT_S"
     local raw0_steady
     raw0_steady="$(measure_window "$TMP/cycle-raw0-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
@@ -885,7 +863,7 @@ run_gui_mode_cycle() {
     start_sampler "$TMP/cycle-pretty.json" 5000
     "$HELPER" ax-press "$APP_PID" "Pretty" > "$TMP/press.json" || { stop_sampler; stop_app; return 1; }
     local pns; pns="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
-    "$HELPER" ax-wait-textarea-hash-change "$APP_PID" "$cur_hash" 0 6000 --since-ns "$pns" > "$TMP/cycle-pretty-wait.json" || { stop_sampler; stop_app; return 1; }
+    "$HELPER" ax-wait-virtual-text-hash-change "$APP_PID" "$cur_hash" 0 6000 --since-ns "$pns" > "$TMP/cycle-pretty-wait.json" || { stop_sampler; stop_app; return 1; }
     [[ "$(jget "$TMP/cycle-pretty-wait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     stop_sampler
     local pretty_rt pretty_peak pretty_steady
@@ -895,11 +873,11 @@ run_gui_mode_cycle() {
     sleep "$STEADY_WAIT_S"
     pretty_steady="$(measure_window "$TMP/cycle-pretty-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
 
-    # → 树状（AXTextArea 归 0）
+    # → 树状（虚拟化文本表格归 0）
     start_sampler "$TMP/cycle-tree.json" 5000
     "$HELPER" ax-press "$APP_PID" "树状" > "$TMP/press.json" || { stop_sampler; stop_app; return 1; }
     local tns; tns="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
-    "$HELPER" ax-wait-textarea-count "$APP_PID" 0 6000 --since-ns "$tns" > "$TMP/cycle-tree-wait.json" || { stop_sampler; stop_app; return 1; }
+    "$HELPER" ax-wait-virtual-text-count "$APP_PID" 0 6000 --since-ns "$tns" > "$TMP/cycle-tree-wait.json" || { stop_sampler; stop_app; return 1; }
     [[ "$(jget "$TMP/cycle-tree-wait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     stop_sampler
     local tree_rt tree_peak tree_steady
@@ -908,11 +886,11 @@ run_gui_mode_cycle() {
     sleep "$STEADY_WAIT_S"
     tree_steady="$(measure_window "$TMP/cycle-tree-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
 
-    # → 切回 Raw（AXTextArea 回到 1）
+    # → 切回 Raw（虚拟化文本表格回到 1）
     start_sampler "$TMP/cycle-raw.json" 5000
     "$HELPER" ax-press "$APP_PID" "Raw" > "$TMP/press.json" || { stop_sampler; stop_app; return 1; }
     local rns; rns="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
-    "$HELPER" ax-wait-textarea-count "$APP_PID" 1 6000 --since-ns "$rns" > "$TMP/cycle-raw-wait.json" || { stop_sampler; stop_app; return 1; }
+    "$HELPER" ax-wait-virtual-text-count "$APP_PID" 1 6000 --since-ns "$rns" > "$TMP/cycle-raw-wait.json" || { stop_sampler; stop_app; return 1; }
     [[ "$(jget "$TMP/cycle-raw-wait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     stop_sampler
     local raw_rt raw_peak raw_steady
@@ -933,13 +911,13 @@ run_gui_mode_cycle() {
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
       baseline_mb="$base_fp" peak_mb="$overall_peak" steady_mb="$raw_steady" released_mb="$released" \
-      rt_ms="$pretty_rt" raw_initial_steady_mb="$raw0_steady" raw_initial_text_len="$cur_len" \
+      rt_ms="$pretty_rt" raw_initial_steady_mb="$raw0_steady" raw_initial_rows="$cur_rows" \
       stage.pretty.peak_mb="$pretty_peak" stage.pretty.steady_mb="$pretty_steady" stage.pretty.rt_ms="$pretty_rt" \
       stage.tree.peak_mb="$tree_peak" stage.tree.steady_mb="$tree_steady" stage.tree.rt_ms="$tree_rt" \
       stage.raw.peak_mb="$raw_peak" stage.raw.steady_mb="$raw_steady" stage.raw.rt_ms="$raw_rt" \
       idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
   done
-  write_scenario "$name" ok "模式循环（/big）：发送得初始 Raw 稳态 → Pretty → 树状（AXTextArea 归 0）→ 切回 Raw（AXTextArea 回 1）→ 清空响应。每步独立 50ms 峰值采样、等 2s 后 2s 中位稳态；回答「切换峰值是否叠加」：比较 stages 的 peak / steady 与切换前基线（raw_initial_steady=初始 Raw 稳态）。顶层 steady=切回 Raw 后的稳态"
+  write_scenario "$name" ok "模式循环（/big，大文本为按可见行虚拟化 NSTableView，完整文本默认显示）：发送得初始 Raw 稳态 → Pretty（签名哈希变化）→ 树状（虚拟化文本表格归 0）→ 切回 Raw（虚拟化文本表格回 1）→ 清空响应。每步独立 50ms 峰值采样、等 2s 后 2s 中位稳态；回答「切换峰值是否叠加」：比较 stages 的 peak / steady 与切换前基线（raw_initial_steady=初始 Raw 稳态）。顶层 steady=切回 Raw 后的稳态"
 }
 
 run_gui_history() {

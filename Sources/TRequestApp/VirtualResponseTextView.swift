@@ -106,6 +106,7 @@ struct VirtualResponseTextView: NSViewRepresentable {
             }
             document = nil
             appliedFileURL = nil
+            tableView?.accessibilitySignature = ""
         }
 
         func update(parent: VirtualResponseTextView, viewportWidth: CGFloat) {
@@ -138,6 +139,7 @@ struct VirtualResponseTextView: NSViewRepresentable {
                 appliedShowLineNumbers = parent.showLineNumbers
                 applyMetrics()
                 tableView?.reloadData()
+                updateAccessibilitySignature()
                 updateColumnWidth(viewportWidth: viewportWidth)
                 return
             }
@@ -169,6 +171,31 @@ struct VirtualResponseTextView: NSViewRepresentable {
                 scrollView.contentView.scroll(to: NSPoint(x: 0, y: 0))
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
+            updateAccessibilitySignature()
+        }
+
+        /// 给辅助功能 / bench 用的轻量签名（AXValue）：行数 / 逻辑行数 / 内容指纹。
+        /// 只在文档装载 / 重载后算一次（读首尾两行各 ≤120 列，不碰正文整段）。
+        private func updateAccessibilitySignature() {
+            let signature: String
+            if let document, document.rowCount > 0 {
+                let rows = document.rowCount
+                let lines = document.lineCount
+                var hash: UInt64 = 0xcbf29ce484222325
+                func mix(_ text: String) {
+                    for byte in text.utf8 {
+                        hash = (hash ^ UInt64(byte)) &* 0x100000001b3
+                    }
+                }
+                mix(document.fileURL.lastPathComponent)
+                mix("|\(rows)|\(lines)|")
+                mix(String(document.row(at: 0).prefix(48)))
+                mix(String(document.row(at: rows - 1).suffix(48)))
+                signature = "rows=\(rows);lines=\(lines);hash=\(hash)"
+            } else {
+                signature = "rows=0;lines=0;hash=0"
+            }
+            tableView?.accessibilitySignature = signature
         }
 
         /// 行高 / 行号栏宽 / 最小列宽（最大行宽）都从 document 的行索引算，不读正文。
@@ -281,8 +308,14 @@ final class VirtualTextTableView: NSTableView {
     var onCopySelection: (() -> Void)?
     var onCopyAll: (() -> Void)?
     var onSelectAll: (() -> Void)?
+    /// 辅助功能 / bench 看的渲染签名（`rows=…;lines=…;hash=…`；见 `Coordinator.updateAccessibilitySignature`）。
+    var accessibilitySignature: String = ""
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func accessibilityIdentifier() -> String { "virtual-response-text" }
+    override func accessibilityValue() -> Any? { accessibilitySignature }
+    override func accessibilityLabel() -> String? { accessibilitySignature }
 
     @objc func copy(_ sender: Any?) {
         onCopySelection?()
