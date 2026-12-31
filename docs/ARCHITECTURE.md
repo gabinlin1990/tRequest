@@ -600,3 +600,43 @@ JSON 响应的响应体查看器在 Pretty / Raw 之外多一个「**树状**」
 - **变体**：helper 编进同一二进制，store 同样可用；guard 开关 / `checkForUpdates` / 更新区 / 守护区全在 `#if !TREQUEST_STORE` 内；`WatchdogEnvironment.agentKeyName` 在 store 为空串（store 二进制不含 `TREQUEST_WATCHDOG_AGENT` 字符串，`build-app.sh` 断言保持）。拉起 helper 时环境剔掉 `TREQUEST_WATCHDOG_AGENT`。
 - **保留在主进程**：`ScopeSettingsWindow` / `ScopeSettingsView`（集合 / 分组设置：编辑项目集合数据、走 `AppModel` 撤销栈与写盘，是辅助窗口不是偏好设置窗，故意留主进程）；其它项目数据辅助窗同。详见 SETTINGS-HELPER §9。
 - **测试**：`Tests/TRequestAppTests/SettingsHelperTests.swift` 63 项（协议 / 包 JSONLine 分帧 / 模型 / coordinator / controller 真进程假 helper（`HelperProcessClient`）/ AppModel 应用 / 源码接线 / AppHelper 接入）。
+
+## 21. 集合树：单父树不变量 + 分组树状管理（2026-12-31，`fix/group-tree`）
+
+用户反馈「分组能重复挂多个请求……树状只能单一归属，分组也要呈现树状管理」。结论：**树模型是单父的（`CollectionGroup.items` 递归），但几条 mutation 没守住它**；分组管理的界面（侧栏渲染、移动到分组菜单）也不是树状。
+
+### 21.1 单父树不变量（Core `Models/CollectionGroupIntegrity.swift`）
+
+不变量：**全项目范围内**，集合 id、分组 id、请求 id 各自唯一（= 一个分组 / 请求只能属于一个位置，不能多父）；分组 id 与请求 id 也不冲突（选中 / 改名 / 拖拽都按 id 定位）。
+
+- `TreeIntegrityIssue`：`.duplicateCollectionID(UUID, count:)` / `.duplicateGroupID` / `.duplicateRequestID`（多父）/ `.groupAndRequestShareID`；`CollectionGroup.treeIntegrityIssues()`（单棵集合树；集合自身 id 也算一个分组 id）/ `CollectionGroup.treeIntegrityIssues(in:)`（全项目，含跨集合重复）。
+- `treeIDs()` / `treeIDs(in:)`：集合 + 全部分组 + 全部请求的 id 集合（导入避让 / 查重）。
+- 归一（保留第一处，幂等）：`normalized()`（同 id 分组整棵丢 / 同 id 请求丢）、`dedupedCollections(_:)`（同 id 集合只留第一个，跨集合全局去重）。
+- `reidentified()` / `reidentified(using:)`（`TreeIDGenerator`）：集合 + 全部分组 + 全部请求换一套新 id，结构 / 名字不变 —— 导入撞 id 用。
+- `pathOfGroup(id:)`：分组名字路径（顶级 → 自己，不含集合名）。
+
+### 21.2 mutation 的保证
+
+- `removeRequest(id:)` / `removeGroup(id:)`：移除**所有**匹配（返回深度优先第一个）—— 一旦文件里出现重复，删 / 移动就能顺手清掉幽灵副本。
+- `appendRequest(_:toGroup:)` / `insertRequest(_:before:|after:)`：**移动语义**（id 已在树里先移除旧位置再插）；`insertRequest` 拒绝 `request.id == targetID` 且目标不存在时不改树；`appendRequest` 目标分组不存在时不改树（先校验再移除）。
+- `appendGroup(_:toGroup:)`：先 `normalized()` 归一进来的分组；任何 id 与现有树（含集合自身 id、子树 id、自环）碰撞一律拒绝（返回 false、树不变）；目标分组不存在时不改树。
+- `move(requests:intoGroup:)` / `groupRequests(ids:)` / `ungroup(ids:)` 内部都走 `removeRequest`（全删）+ 再插，重复调用幂等（同目标同位置时 `applyCollectionChange` 判「内容没变」= 不算改动）。
+
+### 21.3 App 层闸门（`AppModel`）
+
+- 加载（`apply(store:)`）：`collections = CollectionGroup.dedupedCollections(working.listCollections())`；有修复 → 追加 `warnings` 提示（「发现重复的集合 / 分组 / 请求条目……」）。
+- `applyCollectionChange`：body 结果再 `dedupedCollections`（有修复 → `warnings`）+ DEBUG `assert(CollectionGroup.treeIntegrityIssues(in:).isEmpty)`。
+- `restore(_ snapshot:)`（撤销 / 重做）：快照先 `dedupedCollections` 再写盘 / 恢复。
+- 导入（`confirmImportPreview`）：`CollectionGroup.treeIDs(in: collections)` 比对 —— 计划集合的 id / 子树 id 撞了就 `reidentified()`，再 `normalized()`，并把新 id 收进 `takenIDs`（同一批多个集合互相也不撞）。原因：`PostmanImporter` / `InsomniaImporter` 用稳定派生 UUID（同名同路径同索引 → 同 id），同一份文件导入第二次会拿到一模一样的集合 / 分组 / 请求 id。
+- `model.treeIntegrityIssues()` / `model.scopeBreadcrumb(collectionID:groupID:)`（「集合 / 分组 / 子分组」）。
+
+### 21.4 分组树状管理（App）
+
+- **侧栏**（`SidebarListRows.swift` + `SidebarView.swift`）：不再用嵌套 `Section(isExpanded:)`。`SidebarListRowBuilder.rows(sections:collapsed:isSearching:)` 把树拍平成有序行：集合标题（depth 0）、分组（depth n；`requestCount` = 子树请求总数、`subgroupCount` = 直属子分组数、`isExpanded`）、请求（depth n）；`indent(forDepth:)`：depth 0 / 1 不缩进、每深一层 +14pt；集合 / 分组折叠时跳过其后代，搜索时一律展开。`List` 只有一层 `ForEach(listRows)`；分组行 = 展开箭头（旋转的 `chevron.right`，点按 `toggleSidebarCollapsed`）+ `folder` / `folder.fill` + 名字（可改名）+ 请求计数；选择 `.tag(request.id)`、拖拽 `/ dropDestination`（行前插入 / 分组头移入 / 集合头移到集合顶层）、右键菜单、旁路指针点击折叠 / 双击改名、行框偏好（`SidebarItemFramePreferenceKey`）全部沿用。
+- **「移动到分组 ▸」菜单**（`GroupMoveMenu.swift`）：`GroupMoveMenuItem`（id / name / children）由 `GroupMoveMenu.items(in: collection)` 从集合树构建（顺序同树、不含请求）。菜单第一项「集合顶层」；有子分组的分组渲染成 `Menu(name) { 「移入「name」」 + 分隔线 + 子分组子菜单 }`（递归 `moveToGroupItems`，`AnyView`），叶子分组直接 `Button(name)`；末尾「移出分组」（`hasGroupedSelection` 置灰）。
+- **分组设置**（`ScopeSettingsView.swift`）：标题上方加面包屑 `集合 / 分组 / 子分组`（`AppModel.scopeBreadcrumb`）。
+- Runner 的请求勾选清单核实：`RunnerSupport.candidates` 已按树顺序展平、名字带分组路径，无需改动。
+
+### 21.5 测试
+
+`Tests/TRequestCoreTests/CollectionGroupIntegrityTests.swift` 30 项 + `Tests/TRequestAppTests/SidebarTreeTests.swift` 21 项（见 CHANGELOG）。旧 `CollectionGroupEditingTests.testAppendRequestToGroupAndRoot` 的 `["A","A"]` 断言改为单父期望 `["A"]`。

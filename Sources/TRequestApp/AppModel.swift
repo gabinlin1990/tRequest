@@ -776,9 +776,21 @@ final class AppModel: ObservableObject {
         }
         projectName = meta?.name ?? incoming.rootURL.lastPathComponent
 
-        collections = working.listCollections()
+        // 单父树容错：磁盘上的集合可能出现重复 id（同一集合文件复制 / Git 合并 / 早期版本写坏 / 导入撞 id）。
+        // 加载时归一（重复的集合 / 分组 / 请求只保留第一处），否则侧栏会把同一条请求显示多处。
+        let loadedCollections = working.listCollections()
+        let sanitizedCollections = CollectionGroup.dedupedCollections(loadedCollections)
+        let repairedOnLoad = sanitizedCollections != loadedCollections
+        collections = sanitizedCollections
         environments = working.listEnvironments()
         warnings = working.warnings
+        // 归一提示留到 warnings 最终定型后再追加（下面 reload 凭证引用时还会再赋一次 working.warnings）
+        let integrityNote: String? = repairedOnLoad
+            ? L10n.t(
+                "发现重复的集合 / 分组 / 请求条目（同一请求只能属于一个位置），已只保留第一次出现的那处。",
+                "Found duplicate collection / group / request entries (a request can only belong to one place); only the first occurrence of each was kept."
+            )
+            : nil
         self.store = working
         // Cookie Jar（`.trequest/cookies.json`，不进 Git）：换项目重新载入；缺文件 / 坏文件回退空 jar。
         loadCookieJar(for: incoming.rootURL)
@@ -788,6 +800,9 @@ final class AppModel: ObservableObject {
         // 凭证引用（`credentials/refs.json`，只有元数据）+ 本机凭证仓库元数据（不解密、不碰主密钥）。
         credentialRefs = working.loadCredentialRefs()
         warnings = working.warnings
+        if let integrityNote, !warnings.contains(integrityNote) {
+            warnings.append(integrityNote)
+        }
         refreshCredentialState()
         // 恢复上次选中的环境 + 运行时上下文 + 批量运行配置草稿（`.trequest/state.json`，不进 Git）。
         // 存着的环境 / 集合 / 请求已不在 → 当作没存；没记录 → 无环境 / 无草稿。
@@ -3487,6 +3502,39 @@ final class AppModel: ObservableObject {
             : L10n.t("重做", "Redo")
     }
 
+    // MARK: - 单父树不变量（同一请求 / 分组只能属于一个位置）
+
+    /// 当前内存里全部集合树的完整性告警（空数组 = 单父树完好）。测试 / 自检用。
+    func treeIntegrityIssues() -> [TreeIntegrityIssue] {
+        CollectionGroup.treeIntegrityIssues(in: collections)
+    }
+
+    /// 归一修复时给用户的提示（进 `warnings`，界面上方的告警条会显示）。
+    private func noteIntegrityRepair() {
+        let text = L10n.t(
+            "发现重复的分组 / 请求条目（同一请求只能属于一个位置），已只保留第一次出现的那处。",
+            "Found duplicate group / request entries (a request can only belong to one place); only the first occurrence of each was kept."
+        )
+        if !warnings.contains(text) { warnings.append(text) }
+    }
+
+    /// DEBUG 断言：树是单父树（重复 id / 多父 / 分组请求撞 id 都会触发断言）。
+    private func assertTreeIntegrity(_ collections: [CollectionGroup], file: StaticString = #fileID, line: UInt = #line) {
+        #if DEBUG
+        let issues = CollectionGroup.treeIntegrityIssues(in: collections)
+        assert(issues.isEmpty, "集合树不是单父树：\(issues.map(\.description).joined(separator: "; "))", file: file, line: line)
+        #endif
+    }
+
+    /// 集合 / 分组设置的完整路径文本（面包屑）：「集合 / 分组 / 子分组」；集合目标就是集合名。
+    /// 找不到集合 / 分组返回 nil。
+    func scopeBreadcrumb(collectionID: UUID, groupID: UUID? = nil) -> String? {
+        guard let collection = collections.first(where: { $0.id == collectionID }) else { return nil }
+        guard let groupID else { return collection.name }
+        guard let names = collection.pathOfGroup(id: groupID) else { return nil }
+        return ([collection.name] + names).joined(separator: " / ")
+    }
+
     // MARK: - 集合树改动的公共流程
 
     /// 执行一次可撤销的集合树改动：改动成功后写盘、记录撤销快照（改动前的状态）、刷新侧栏。
@@ -3499,6 +3547,14 @@ final class AppModel: ObservableObject {
         }
         var updated = collections
         guard body(&updated), updated != collections else { return false }
+        // 单父树不变量（最后一道闸）：任何操作的结果都归一成"每个分组 / 请求只出现在一处"，
+        // 重复的只保留第一次出现（正常操作走不到这里；走到了说明某条路径有 bug，见 DEBUG 断言）。
+        let normalized = CollectionGroup.dedupedCollections(updated)
+        if normalized != updated {
+            noteIntegrityRepair()
+            updated = normalized
+        }
+        assertTreeIntegrity(updated)
         // 只保存内容有变化的集合；全部写盘成功才提交到内存，避免内存和磁盘不一致
         do {
             for collection in updated {
@@ -3532,8 +3588,10 @@ final class AppModel: ObservableObject {
     /// 撤销 / 重做恢复快照：写回有变化的集合文件、恢复选区和主项、同步草稿、刷新侧栏。
     private func restore(_ snapshot: WorkspaceSnapshot) {
         guard let store else { return }
+        // 撤销 / 重做恢复的快照也过一遍单父归一（快照本身来自已归一的 in-memory 状态，正常是幂等的）
+        let snapshotCollections = CollectionGroup.dedupedCollections(snapshot.collections)
         var writeError: String?
-        for collection in snapshot.collections {
+        for collection in snapshotCollections {
             if let current = collections.first(where: { $0.id == collection.id }), current == collection { continue }
             do {
                 try store.save(collection: collection)
@@ -3544,11 +3602,11 @@ final class AppModel: ObservableObject {
         // 快照里没有的集合（撤销「导入 OpenAPI / 导入 Postman」这类新增集合的操作）连文件一起删掉，
         // 否则重新打开项目时 listCollections 又会把它读回来。写快照失败时不动磁盘，避免丢数据。
         if writeError == nil {
-            for collection in collections where !snapshot.collections.contains(where: { $0.id == collection.id }) {
+            for collection in collections where !snapshotCollections.contains(where: { $0.id == collection.id }) {
                 try? store.delete(collectionID: collection.id)
             }
         }
-        collections = snapshot.collections
+        collections = snapshotCollections
         editingSidebarID = nil
         rebuildSidebar()
         if let writeError {

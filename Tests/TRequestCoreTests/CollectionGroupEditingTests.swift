@@ -275,9 +275,12 @@ final class CollectionGroupEditingTests: XCTestCase {
         XCTAssertTrue(collection.appendRequest(a, toGroup: gid))
         XCTAssertEqual(collection.pathOfRequest(id: a.id), ["G"])
         XCTAssertTrue(collection.appendRequest(a, toGroup: nil))
-        // 同一个请求不应出现两份，这里只验证 append 行为本身
-        XCTAssertEqual(names(collection), ["A", "A"])
+        // 单父树：再 append 到顶层 = 把 A 从 G 移到顶层（永远只有一份）
+        XCTAssertEqual(names(collection), ["A"])
+        XCTAssertEqual(collection.pathOfRequest(id: a.id), [])
+        XCTAssertTrue(collection.group(withID: gid)?.items.isEmpty ?? false)
         XCTAssertFalse(collection.appendRequest(a, toGroup: UUID()))
+        XCTAssertEqual(names(collection), ["A"], "目标分组不存在时不改树")
     }
 
     func testRenameGroupForCollectionRootAndNested() {
