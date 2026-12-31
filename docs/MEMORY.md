@@ -115,6 +115,7 @@ ps -o pid,rss,vsz,comm -p <pid>   # RSS 参考值（不是预算口径）
 - **W3** `Task` 一律 `[weak self]`，并在 deinit / 视图消失时 `cancel()`；**禁止**常驻 `Timer.scheduledTimer` / `DispatchSourceTimer` / 轮询；`DispatchWorkItem`（如高亮）必须能在下一次触发时 cancel（现状）。
 - **W4** `NotificationCenter` block-based observer 在 `deinit` 移除；观察者数不能随打开次数增长。
 - **W5** 撤销栈要有上限：`UndoManager.levelsOfUndo` 设 50（现状未设 = 无限，见 §6 H6）；每次编辑的自动保存（0.6s 防抖）不进撤销栈（现状合规）；撤销/重做快照只存 collections（COW 共享未改部分）。
+- **W6 本地版本历史（`.trequest/versions/`，2026-12-31 落地）**：只采集白名单文本 JSON（`project.json` / `credentials/refs.json` / `collections|environments|suites/*.json`），单文件 ≤ **1 MB**，非 UTF-8 / 符号链接 / `.trequest/` / README / 大二进制（`.trequest/files/`）一律跳过；blob 内容寻址去重（`blobs/<sha256>`，0600 / 目录 0700），快照清单只存 hash 不嵌内容；自动保存类快照 2 分钟窗口原地合并；保留 **200 条 / 30 天 / 100 MB**（底线：最近 10 条、24 小时内的不被按年龄清），超限才跑 GC + 回收孤儿 blob，坏 manifest 时保守不删 blob；恢复前自动抓「恢复前」，缺 / 坏 blob 直接报错不动项目文件。
 
 ### 3.5 通用
 
@@ -276,6 +277,7 @@ kill "$PID"
 - **OpenAPI 导入**：大 spec 流式/分块解析，不 `JSONSerialization` 整份成 ObjC 图后再转模型（或至少分阶段释放）。
 - **图片预览**：见 R5；缩略图 + 按需解码原图（用户点开才解）。
 - **二进制请求体 / 历史快照（2026-12-31 已落地，`perf/body-storage`）**：大二进制（≥ 16 KB）存 `.trequest/files/<sha256>.bin` 只留引用（`RequestBody.binaryFile`），小文件内联 base64；历史快照按 §3.2 N4 上限瘦身（binary 不存数据、raw/GraphQL 4 KB、form/multipart 8 KB、单条 64 KB）。新增落盘大字段照这两条：大二进制进 `.trequest/files/` + 引用，历史里只留字节数 / sha256。
+- **本地版本历史（2026-12-31 已落地，`feat/local-history`）**：`.trequest/versions/blobs/<sha256>`（去重、0600/0700）+ `snapshots/<id>.json`（只引用 blob，不嵌内容）；`capture` 只扫白名单文本 JSON（≤ 1 MB），跳过 `.trequest/`、README、`.git/`、二进制 / 非 UTF-8；自动保存 2 分钟窗口合并，同一内容只存一份 blob；保留上限 200 条 / 30 天 / 100 MB（最近 10 条 + 24h 保护底线），超限自动 GC + 回收无引用 blob；坏 manifest 保守不删；恢复前预检全部 blob 并抓「恢复前」；行级 diff 自写 LCS（中间段 > 1M 单元退化、最多输出 4000 行）。内存上不常驻快照内容（窗口只持有当前选中文件的 diff）。
 
 ---
 

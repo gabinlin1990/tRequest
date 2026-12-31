@@ -509,39 +509,20 @@ final class AppModel: ObservableObject {
     /// 批量运行代次：每次开始 +1；迟到的进度 / 结果回调据此丢弃。
     var runnerGeneration = 0
 
-    // MARK: - Git（项目 = Git 仓库；逻辑在 AppModel+Git.swift，界面在 GitPanelView.swift）
+    // MARK: - 本地版本历史（`.trequest/versions/`；逻辑在 AppModel+VersionHistory.swift，界面在 VersionHistoryViews.swift）
 
-    /// 每次绑定项目时建 Git 服务用的工厂（默认包 `GitClient(repositoryURL:)`；单测注入 fake，不碰真实 git）。
-    var gitServiceFactory: (URL) -> (any GitServicing)? = { GitClient(repositoryURL: $0) }
-    /// 当前项目的 Git 服务（`apply(store:)` 时建；没打开项目为 nil）。
-    var gitService: (any GitServicing)?
-    /// 当前项目是不是 Git 仓库（探测成功后为 true；没打开项目 / 不是仓库为 false）。
-    @Published var gitEnabled = false
-    /// Git 面板状态（nil = 没打开项目，或当前项目不是 Git 仓库）。
-    @Published var gitState: GitState?
-    /// 是否有 Git 操作正在进行（面板按钮禁用用）。
-    @Published var gitBusy = false
-    /// Git 面板自己的操作提示（成功 / 错误中文文案；同时写进全局 `message`）。
-    @Published var gitOperationNote: String?
-    /// 「拉取（仅快进）」因分叉失败后置 true：面板显示「合并并拉取」引导。
-    @Published var gitPullMergeHint = false
-    /// 变更列表里选中的行（nil = 未选）；变化时自动加载 diff。
-    @Published var gitSelectedChange: GitChangeRow? {
-        didSet {
-            guard oldValue != gitSelectedChange else { return }
-            scheduleGitDiffLoad()
-        }
-    }
-    /// 选中文件的 diff 状态。
-    @Published var gitDiff: GitDiffState = .none
-    /// 提交信息输入框草稿。
-    @Published var gitCommitMessage: String = ""
-    /// 进行中的后台刷新 / diff 任务。
-    var gitRefreshTask: Task<Void, Never>?
-    var gitDiffTask: Task<Void, Never>?
-    /// 项目代次 / diff 代次：换项目或切换选中时 +1，迟到的后台结果据此丢弃。
-    var gitGeneration = 0
-    var gitDiffGeneration = 0
+    /// 当前项目的版本历史存储（没打开项目为 nil；换项目时重建）。
+    var versionStore: VersionHistoryStore?
+    /// 版本历史策略（单测可缩小上限；默认 `VersionHistoryPolicy.default`）。
+    var versionHistoryPolicy: VersionHistoryPolicy = .default
+    /// 可注入时钟（单测控制自动保存合并窗口 / 保留年龄；默认 `Date.init`）。
+    var versionHistoryClock: () -> Date = Date.init
+    /// 当前项目的快照总数（侧栏「版本历史」条 / 窗口统计用；捕获后轻量刷新）。
+    @Published var versionSnapshotCount = 0
+    /// 最近一次快照时间（同上）。
+    @Published var versionLatestSnapshotAt: Date?
+    /// 每次快照库变化 +1（打开中的版本历史窗口据此刷新列表 / 统计）。
+    @Published var versionRevision = 0
 
     // MARK: - 内部
 
@@ -683,7 +664,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func apply(store incoming: ProjectStore) {
+    func apply(store incoming: ProjectStore, captureVersion: Bool = true) {
         // 换项目前先把上一个项目还没落盘的环境变量改动写掉（写到旧 store）。
         flushEnvironmentSaves()
         // 换项目前把旧项目的 Cookie Jar 落盘（写到旧项目的 `.trequest/cookies.json`），后面再载入新项目的。
@@ -696,8 +677,8 @@ final class AppModel: ObservableObject {
         abortInFlightSend()
         // 换项目：批量运行状态 / 报告 / 配置草稿一起清掉（旧项目的报告不能挂在新项目上）。
         resetRunnerForProjectChange()
-        // 换项目：Git 面板状态清空（旧项目的后台结果按代次丢弃）；新项目的 Git 服务在下面绑定后刷新。
-        resetGitForProjectChange()
+        // 换项目：版本历史状态先清空（新项目的存储与快照数在下面绑定 / 捕获后刷新）。
+        resetVersionHistoryForProjectChange()
         var working = incoming
         projectURL = incoming.rootURL
         warnings = []
@@ -749,12 +730,15 @@ final class AppModel: ObservableObject {
             applySelection([], primary: nil)
         }
 
-        // Git：绑定新项目的服务并后台探测 / 刷新（不阻塞主线程；非仓库 → gitState 回到 nil）。
-        bindGitService(for: incoming.rootURL)
-        refreshGitStatus()
-
         // 最近项目：成功打开 / 新建后记一项（同一路径去重置顶，最多 5 条；只写本机偏好）。
         recordRecentProject(path: incoming.rootURL.path, name: projectName)
+
+        // 本地版本历史：绑定新项目的存储并（内容有变化时）抓一条「打开项目」快照。
+        // 从版本快照恢复触发的重载传 captureVersion: false（调用方恢复完再抓「恢复」）。
+        bindVersionHistory(for: incoming.rootURL)
+        if captureVersion {
+            _ = captureVersionSnapshot(action: L10n.t("打开项目", "Open Project"))
+        }
     }
 
     // MARK: - 欢迎页 / 首次引导 / 最近项目
@@ -868,8 +852,12 @@ final class AppModel: ObservableObject {
         collections = updated
         rebuildSidebar()
         if announce { message = L10n.t("已保存「\(request.name)」", "Saved “\(request.name)”") }
-        // 显式保存（⌘S）后刷新 Git 状态；自动保存不刷新（避免每次停键都起 git 子进程）。
-        if announce { refreshGitStatus() }
+        // 版本历史：显式保存（⌘S）立即新建一条；自动保存（0.6 秒防抖）走可合并标记（2 分钟内合并进最近一条）。
+        if announce {
+            _ = captureVersionSnapshot(action: L10n.t("保存请求", "Save Request"))
+        } else {
+            _ = captureVersionSnapshot(action: L10n.t("自动保存", "Autosave"), coalescable: true)
+        }
         return true
     }
 
@@ -2316,12 +2304,12 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    private func requestExists(id: UUID) -> Bool {
+    func requestExists(id: UUID) -> Bool {
         findRequest(id: id) != nil
     }
 
     /// 程序化设置选区与主项（不触发「按选区变化猜主项」的启发式）。
-    private func applySelection(_ ids: Set<UUID>, primary: UUID?) {
+    func applySelection(_ ids: Set<UUID>, primary: UUID?) {
         let validIDs = ids.filter { requestExists(id: $0) }
         let resolvedPrimary: UUID? = {
             if let primary, validIDs.contains(primary) { return primary }
@@ -2547,6 +2535,8 @@ final class AppModel: ObservableObject {
         let targets = Set(ordered)
         guard !targets.isEmpty else { return false }
         flushDraftQuietly()
+        // 版本历史：删除前先把当前状态抓一条（内容与最近快照一致时不重复建），确保可恢复。
+        _ = captureVersionSnapshot(action: L10n.t("删除前", "Before Delete"))
 
         let oldSelection = selectedRequestIDs
         let oldPrimary = primaryRequestID
@@ -2827,6 +2817,7 @@ final class AppModel: ObservableObject {
         guard history.canUndo else { return }
         history.undo()
         refreshUndoState()
+        _ = captureVersionSnapshot(action: L10n.t("撤销", "Undo"))
     }
 
     /// 重做一步集合操作（可多步）。
@@ -2834,6 +2825,7 @@ final class AppModel: ObservableObject {
         guard history.canRedo else { return }
         history.redo()
         refreshUndoState()
+        _ = captureVersionSnapshot(action: L10n.t("重做", "Redo"))
     }
 
     /// 菜单「撤销」：焦点在可编辑文本上时先让文本框自己撤销（保留系统「撤销键入」），
@@ -2860,7 +2852,7 @@ final class AppModel: ObservableObject {
         EnvironmentManagerWindow.windowIdentifier,
         HelpWindow.windowIdentifier,
         CurlImportWindow.windowIdentifier,
-        GitWindow.windowIdentifier,
+        VersionHistoryWindow.windowIdentifier,
         RunnerWindow.windowIdentifier,
         ScopeSettingsWindow.collectionWindowIdentifier,
         ScopeSettingsWindow.groupWindowIdentifier
@@ -2935,6 +2927,8 @@ final class AppModel: ObservableObject {
         collections = updated
         rebuildSidebar()
         refreshUndoState()
+        // 版本历史：每个明确动作（导入 / 删除 / 重命名 / 移动 …）立即新建一条带动作名的快照。
+        _ = captureVersionSnapshot(action: actionName)
         return true
     }
 
@@ -3508,6 +3502,7 @@ final class AppModel: ObservableObject {
         }
         environments = EnvironmentEditing.sorted(updated)
         message = L10n.t("已新建环境「\(environment.name)」", "Created environment “\(environment.name)”")
+        _ = captureVersionSnapshot(action: L10n.t("新建环境", "New Environment"))
         return environment.id
     }
 
@@ -3527,6 +3522,7 @@ final class AppModel: ObservableObject {
         pendingEnvironmentSaveIDs.remove(id)
         environments = EnvironmentEditing.sorted(updated)
         message = L10n.t("已重命名为「\(renamed.name)」", "Renamed to “\(renamed.name)”")
+        _ = captureVersionSnapshot(action: L10n.t("重命名环境", "Rename Environment"))
         return true
     }
 
@@ -3536,6 +3532,7 @@ final class AppModel: ObservableObject {
         guard let store else { return false }
         var updated = environments
         guard let removed = EnvironmentEditing.removeEnvironment(id: id, from: &updated) else { return false }
+        _ = captureVersionSnapshot(action: L10n.t("删除前", "Before Delete"))
         do {
             try store.delete(environmentID: id)
         } catch {
@@ -3548,6 +3545,7 @@ final class AppModel: ObservableObject {
             selectedEnvironmentID = nil
         }
         message = L10n.t("已删除环境「\(removed.name)」", "Deleted environment “\(removed.name)”")
+        _ = captureVersionSnapshot(action: L10n.t("删除环境", "Delete Environment"))
         return true
     }
 
@@ -3577,14 +3575,19 @@ final class AppModel: ObservableObject {
         let ids = pendingEnvironmentSaveIDs
         pendingEnvironmentSaveIDs.removeAll()
         guard let store, !ids.isEmpty else { return }
+        var didWrite = false
         for id in ids {
             // 已经删掉的环境不写；以内存里的最新内容为准。
             guard let environment = environments.first(where: { $0.id == id }) else { continue }
             do {
                 try store.save(environment: environment)
+                didWrite = true
             } catch {
                 message = L10n.t("保存环境失败：\(describe(error))", "Failed to save environment: \(describe(error))")
             }
+        }
+        if didWrite {
+            _ = captureVersionSnapshot(action: L10n.t("修改环境", "Edit Environment"), coalescable: true)
         }
     }
 

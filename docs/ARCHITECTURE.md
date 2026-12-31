@@ -23,6 +23,7 @@ Sources/
   TRequestCore/          纯逻辑库，不 import AppKit/SwiftUI，全部可单测
     Models/              请求 / 集合 / 环境 / 凭证引用 / 用例 / 报告（Codable）
     Store/               ProjectStore：项目目录、project.json、.gitignore 模板、读写与迁移
+    Versions/            本地版本历史：VersionHistoryStore（.trequest/versions/ 内容寻址 blob + 快照清单、合并 / GC / 恢复）、VersionLineDiff（零依赖 LCS 行级 diff）
     History/            请求历史：RequestHistoryEntry（请求快照 + 结果摘要 + 响应预览）、RequestHistoryStore（.trequest/history/history.json）
     Examples/           保存的响应示例：ResponseExample（文本快照模型）、ResponseExampleBuilder（从 HTTPResponse 构造 + 截断 / 敏感头剔除）、ResponseExampleManager（条数 / 总字节上限 + 增删改）
     HTTP/                HTTPClient（URLSession）、body 编码器（json/form/multipart/binary）、重定向/代理/证书
@@ -36,7 +37,7 @@ Sources/
     Postman/             Postman Collection v2.1 导入（文件夹→分组、请求、集合变量→环境、prerequest / test 脚本落到前置 / 后置脚本，pm.* 走兼容垫片）
     Insomnia/            Insomnia 导出（v3 / v4 / v5）导入（workspace→集合、request_group→分组、{{ _.var }}→{{var}}、environment.data→环境变量；脚本照搬 / insomnia.* 跳过；明文认证与疑似凭证变量值留空）
     CodeGen/             代码生成（cURL / Swift / Python / JavaScript 片段，纯逻辑）
-    Git/                 GitClient：调用 /usr/bin/git，冲突只报告
+    Git/                 GitClient：调用 /usr/bin/git，冲突只报告（Core 保留；App 面板 UI 已移除，见 §6）
     CLI/                 CLIArgumentParser / CLIRunner / CLIOutput（`trequest run` 参数解析、批量运行、汇总输出、退出码）
     Report/              表格报告模型（阈值配色）
   TRequestApp/           SwiftUI 壳（macOS 14+），必要时 NSViewRepresentable 包 AppKit
@@ -76,6 +77,9 @@ my-project/
     cache/                 # 响应缓存、大返回体
     history/               # 请求历史（history.json，不进 Git；见 §10）
     files/                 # 大二进制请求体文件（<sha256>.bin；见下）
+    versions/              # 本地版本历史（不进 Git；见 §6）
+      blobs/<sha256>       #   内容寻址的原始文件字节（同一内容只存一份，0600 / 目录 0700）
+      snapshots/<id>.json  #   快照清单（id = 13 位毫秒 + 8 位随机 hex；只引用 blob）
     certs/                 # 项目级客户端证书（禁止提交）
 ```
 
@@ -219,7 +223,35 @@ my-project/
 - 指标：总数/成功数/成功率/状态码分布/平均/p70/p95；阈值规则（响应时间、状态码）写进报告模型，表格单元格据此着色。
 - App 接线（`feat/runner-ui`）：`AppModel+Runner.swift`（`runnerState` 状态机 idle / running(进度) / finished(报告) / cancelled(报告) / failed(说明)、`runnerProgress`、`runnerReport`、配置草稿与数据源；`Task.detached` 跑 `Runner.execute`、progress 回主线程、`runnerGeneration` 防迟到、可取消、运行中禁止重复启动；报告只在会话内存、不写项目文件，导出走 NSSavePanel + 后台原子写 UTF-8）、`RunnerSupport.swift`（纯逻辑：候选清单 / 子集按树顺序展开 / 并发夹取 / 格式化 / 数据源解析 / 阈值语义色）、`RunnerView.swift`（独立 NSWindow，`AuxiliaryWindowHost` 关窗即释放；配置区 + 请求勾选清单 + 进度 / 统计条 / `Table` 结果 + 行详情 + 导出；入口「运行 → 运行集合…」⇧⌘R 与侧栏集合右键「运行集合…」）。**继承已接（`feat/vars-ui`）**：`Runner.execute` 新增 `inheritances: [UUID: RequestInheritance]`，`startRunner` 从选中集合树为每个运行项构建映射传入 → 每项 `RequestExecution.prepare(..., inheritance:)`（集合 / 分组变量、默认请求头、默认认证生效）。**请求级覆盖已接**：`Runner.execute` 每项发送时按 `request.effectiveTimeout(default: configuration.perRequestTimeout)` / `request.effectiveRedirectPolicy` 传给 `HTTPClient.send`（与单发一致；没设覆盖就是配置的 `perRequestTimeout` + 客户端默认策略）。**配置草稿持久化**：集合 / 勾选请求 / 环境 / 并发 / 首错即停写进项目 `.trequest/state.json` 的 `runnerDraft`（`RunnerDraftState`，不进 Git）；打开项目时恢复（已不存在的集合 / 请求 / 环境丢引用，越界并发回退默认），旧 state.json 没这个键 → 首次打开面板仍用当前选区 / 环境预填。**仍未接**：报告不含脚本日志（Core 结果模型只有断言 / 错误 / context 变更）；Runner 不做 401 自动刷新重试。
 
-## 6. Git 集成
+## 6. 本地版本历史与 Git 集成
+
+### 6.1 本地版本历史（`feat/local-history`；App 自带，不依赖 git）
+
+用户决策（2026-12-31）：**撤掉 Git 面板 UI**——Git 只留给用户自己在终端做主动推送 / 云同步；App 内的「版本历史」改成自带的本地快照历史。Core 的 `TRequestCore/Git/`（`GitClient` / `GitRunner` / 模型 + `GitClientTests`）**保留不删**，作为以后「一键同步」的基础；App 侧 `GitSupport.swift` / `GitPanelView.swift` / `AppModel+Git.swift` 与 `GitAppModelTests` 已删除。
+
+**存储**：`.trequest/versions/`（已随 `.trequest/` 被 `.gitignore` 忽略；`ProjectTemplates.Directory.versions` / `versionSnapshots` / `versionBlobs` + `requiredDirectories`；老项目首次 capture 自动建目录，0700 / 文件 0600）
+- `blobs/<sha256>`：内容寻址的原始文件字节（小写十六进制 sha256 文件名，无扩展名）；同 hash 只存一份（去重）；原子写。
+- `snapshots/<id>.json`：`VersionSnapshot { schemaVersion, id, createdAt, updatedAt?, action, files: [{ path, sha256, byteCount }] }`——只引用 blob，不嵌内容。`id = "<13 位毫秒时间戳>-<8 位随机 hex>"`（字典序 = 时间序；同一毫秒内单调递增）。
+
+**跟踪范围（`VersionTrackedPaths` 白名单）**：`project.json`、`credentials/refs.json`、`collections|environments|suites` 下直接 `*.json`。`.trequest/`、`README`、`.gitignore`、`.git/`、嵌套目录、超过 `maxFileBytes`（1 MB）、非 UTF-8、符号链接一律跳过。
+
+**策略（`VersionHistoryPolicy`，可注入时钟 / 策略）**：`maxSnapshots` 200、`maxAgeDays` 30、`maxTotalBlobBytes` 100 MB、`autosaveCoalesceWindow` 120 秒、`minRetainedSnapshots` 10、`minRetainedRecentSeconds` 24 小时。
+- `capture(action:coalescable:now:)`：清单与最近一条完全一致 → 返回 nil（不产生快照）；`coalescable == true` 且与最近一条 action 同名、距其 `createdAt` < 120 秒 → **原地合并**（保留 id / createdAt，更新 files + `updatedAt`，不新增条目）；否则新建。写入后轻量判断是否需要 GC（超条数 / 最旧超龄且超底线 / blob 总量超限），需要才跑 `gc(now:)`。
+- `gc(now:)`：① 按年龄删最旧（超 `maxAgeDays` 且不在最近 24h 保护内、不破最近 10 条底线）；② 按条数删到 `maxSnapshots`；③ 按 blob 总体积（引用计数）删最旧，不破底线；最后 `pruneOrphanBlobs()`。**有坏 manifest 时 `pruneOrphanBlobs()` 一个 blob 都不删**（返回 `skippedCorruptSnapshots`）；`listSnapshots()` 跳过坏清单并记 `warnings`。
+- 查询：`listSnapshots()`（id 降序）、`snapshot(id:)`、`changes(for:)` / `changes(from:to:)`（相对上一条的 A/M/D）、`statistics()`、`blobData(sha256:)`（sha 校验，缺失 / 不匹配抛错）、`fileContent(snapshotID:path:)`、`fileDiff(snapshotID:path:against:)`：`.previousSnapshot`（这一条改了什么）或 `.current`（快照 vs 当前磁盘）。
+- **行级 diff**（`VersionLineDiff`，纯 Swift，不调系统 `diff` / `git`）：按 `
+` 拆行（末尾换行不产空行）→ 去公共前后缀 → LCS（`(n+1)*(m+1)` 个 `Int32` 单元；中间段乘积 > 1,000,000 退化为全删全加）→ 默认最多输出 4000 行（`truncated`，`added / removed` 按完整结果统计）。
+- **恢复** `restore(snapshotID:paths:preRestoreAction:now:)`：路径必须通过白名单 + 安全校验（拒 `../` / 绝对路径 / NUL / 反斜杠）→ **先预检全部目标 blob**（缺失 / sha 不匹配直接抛错，不动任何项目文件）→ `capture("恢复前")`（内容与最近一条一致时自动跳过）→ 原子写回（`paths == nil` 整项目恢复：额外删掉当前有、快照里没有的白名单文件；`paths` 非空只恢复这些文件，必须都在快照里）→ `VersionRestoreReport { restoredFiles, removedFiles, preRestoreSnapshotID }`。不碰 `.trequest/` 与白名单外文件。
+
+**App 接线**：
+- `AppModel.swift` 状态：`versionStore` / `versionHistoryPolicy` / `versionHistoryClock`（单测注入）/ `@Published versionSnapshotCount` / `versionLatestSnapshotAt` / `versionRevision`；`apply(store:captureVersion:)` 开头 `resetVersionHistoryForProjectChange()`、末尾 `bindVersionHistory(for:)` + 抓「打开项目」（从快照恢复触发的重载传 `captureVersion: false`，恢复完再抓「恢复」）。
+- 触发点：`persistDraft(announce: false)` → 「自动保存」（`coalescable: true`）；`persistDraft(announce: true)`（⌘S）→ 「保存请求」；`applyCollectionChange(named:)` 成功后按动作名立即新建；`deleteRequests` / `deleteEnvironment` 前抓「删除前」（内容一致不重复）；`undo()` / `redo()` → 「撤销」/「重做」；环境新建 / 重命名 / 删除 / 批量保存（可合并「修改环境」）。快照采集**不进撤销栈**；恢复快照走 `apply(store:)` 重新载入 → 撤销栈清空。
+- `AppModel+VersionHistory.swift`：`captureVersionSnapshot` / `refreshVersionSummary` / `versionSnapshots` / `versionChanges` / `versionStatistics` / `versionDiff` / `restoreVersionSnapshot(id:paths:)`（Core restore → 重新 `ProjectStore.loadProject` → `apply(store:captureVersion: false)` → 尽量选回原选中请求 → 抓「恢复」）/ `runVersionGarbageCollection()`。
+- `VersionHistorySupport.swift`（纯显示逻辑）：`VersionHistoryFormatting`（相对时间 / `HH:mm` / 日期分组「今天 / 昨天 / yyyy-MM-dd」/ 字节数 / 文件·快照计数 / 变更摘要 / diff 摘要 `+12 −3`；`DateFormatter` 按语言缓存）、`VersionHistoryTimeline.sections`、`VersionDiffPresentation`（带行号 + `+` / `−` 前缀，增绿删红）。
+- `VersionHistoryViews.swift`：`VersionHistoryWindow`（独立 NSWindow 1000×640、`AuxiliaryWindowHost` 关窗即释放，identifier `tRequest.versionHistory`）+ `VersionHistoryView`（左列：快照数 / 占用大小 +「清理旧快照…」确认 + 分组时间线；右列：变更文件列表 A/M/D + 行级 diff +「恢复此快照…」/「恢复此文件…」确认）+ `SidebarVersionHistoryBar`（侧栏底部：版本历史 + 条数 · 最近相对时间，点击开窗）。入口：菜单「文件 → 版本历史…」⇧⌘G、侧栏条、`HelpView` 表；`AppModel.auxiliaryWindowIdentifiers` 收录 `VersionHistoryWindow.windowIdentifier`。
+- 窗口刷新：观察 `model.versionRevision`（只有真正写入 / 更新快照才 +1；自动保存 0.6 秒防抖后才触发一次）；刷新不重置当前选中的快照 / 文件。
+
+### 6.2 Git 集成（Core 保留，App 面板 UI 已移除）
 
 - 子进程调用 `/usr/bin/git`（`-C <project>`，参数是纯 argv 数组、不经 shell）。只做 status/diff/add/commit/pull/push/branch/checkout。
 - 合并/拉取出现冲突：停下，列出冲突文件，交给用户处理，**不自动合并**。
@@ -236,8 +268,7 @@ my-project/
     - 错误模型 `GitError`：`gitNotFound(path)` / `notARepository(path)` / `invalidArgument` / `timeout(command, seconds)` / `commandFailed(command, exitCode, stderrSummary)`（stderr 折叠空白后 ≤ 500 字符）/ `conflict(files)` / `noRemote` / `noUpstream(branch)` / `authFailed(stderrSummary)` / `identityMissing(stderrSummary)` / `nothingToCommit` / `fastForwardNotPossible` / `branchNotFound` / `detachedHEAD` / `noMergeInProgress`。
   - **凭据失败不交互**：`GIT_TERMINAL_PROMPT=0` + `GIT_ASKPASS=/usr/bin/true`，需要凭据时 git 直接失败；stderr / stdout 命中 `authentication failed`、`could not read Username` / `Password`、`terminal prompts disabled`、`Permission denied (publickey)`、`Invalid username or password`、`401` / `403` 等 → `GitError.authFailed`（界面应提示「需要 Git 凭据」，不弹终端）。
   - **参数注入防护**：分支名在调用 git 前校验（不能以 `-` 开头；不能含空白 / 控制字符 / `..` / `@{` / `~^:?*[\` / 空路径段 / `.` 开头段 / `.lock` 结尾段）；路径必须是仓库内相对路径（非绝对、无 `..` 组件、无控制字符；允许以 `-` 开头，但 git 调用带 `--` 与 `--literal-pathspecs`，`-x` / `:()` 魔法只会被当普通名字）；提交信息经 `-m` 传值（`--amend` 之类只当文本）。
-  - **App 接线（`feat/git-ui`）**：`Sources/TRequestApp/GitSupport.swift` 定义 `GitServicing` 协议（`GitClient: GitServicing` 直接满足，默认实现 = `GitClient(repositoryURL:)`；单测注入 fake）+ 纯逻辑（`GitState` / `GitDiffState` / `GitChangeList` 分区与徽标 U·S·M·? / `GitBranchSupport.checkoutName` 远端分支去前缀 / `GitErrorText` 15 个 case 中文文案 / `GitDiffSupport` 行分类 / `GitTimeFormat` 相对时间与 `↑2 ↓1`）。`AppModel.swift` 的 Git 状态节 + `AppModel+Git.swift`：`gitServiceFactory` 注入；`apply(store:)` → `resetGitForProjectChange()`（`gitGeneration` +1，迟到结果丢弃）→ 绑定服务 → `refreshGitStatus()`（`Task.detached` 读 status / branches(includeRemote: true) / recentCommits(8)；无轮询无定时器，项目打开 / 显式保存 ⌘S / 面板打开 / 操作完成后各刷一次）；`notARepository` → `gitEnabled = false` 且 `gitState = nil`，其它探测错误 → `.failed(中文提示)`。操作全 async 后台调用 + 完成后刷新：`gitStage(paths:)` / `gitStageAll()` / `gitUnstage(paths:)` / `gitUnstageAll()` / `gitCommit(message:)`（空信息前端拦下；成功清空输入）/ `gitFetch()` / `gitPush(setUpstream:)` / `gitPushFromPanel()`（无上游自动 `setUpstream: true`）/ `gitCheckoutBranch(name:)` / `gitCreateBranch(name:)` / `gitSwitch(to:)` / `gitPull(strategy:)`（默认 `.ffOnly`；`fastForwardNotPossible` → `gitPullMergeHint` 提示「合并并拉取」；`.merge` 冲突只刷新出 `status.conflicted` + 中文提示，不自动解决）/ `gitAbortMerge()`。选中行 `gitSelectedChange` → `scheduleGitDiffLoad()` → `diff(staged: row.staged, maxBytes: 512 KB, paths: [path])`（Core 新增可选 `paths` 参数，按路径过滤 + `--literal-pathspecs`）；未跟踪文件不调 git 只给占位提示。界面 `GitPanelView.swift`（`GitWindow` 独立 NSWindow，`AuxiliaryWindowHost` 关窗即释放）：入口「文件 → Git…」⇧⌘G 与侧栏底部 `SidebarGitBar`（分支 + 改动数 / 冲突数）；顶栏分支 + ↑/↓ + 刷新 / 拉取 ▾（仅快进、合并并拉取）/ 获取 / 推送（无上游「推送并设上游」）；橙色冲突条列文件 + 「中止合并」；左列变更（暂存 / 取消暂存 / 全部暂存）+ 提交区（多行 + 提交已暂存）+ 分支区（当前打勾、远端带标签、切换、新建分支 sheet）+ 最近提交；右列逐文件 diff（`GitDiffText` 语义着色）。提示条文案映射：`authFailed`「需要 Git 凭据 / 账号…」、`identityMissing`「未配置 git user.name / user.email…」、`noRemote` / `noUpstream` / `conflict(files)` / `notARepository` / `gitNotFound` / `fastForwardNotPossible` 等。
-  - **仍缺（App 侧）**：`merge --continue`（解决冲突后收尾需在终端）、冲突文件「标记为已解决（暂存）」按钮、hunk 级暂存、逐文件 A/M/D 细分（`GitStatus` 只有路径列表）、Git 面板真机 UI 实测。
+  - **App 面板 UI 已移除（`feat/local-history`，2026-12-31 用户决策）**：原 `feat/git-ui` 的 `GitSupport.swift` / `GitPanelView.swift` / `AppModel+Git.swift` / `GitAppModelTests` 全部删除（菜单「文件 → Git…」⇧⌘G、侧栏 Git 条、Git 窗口都不再存在），Core `GitClient` / `GitRunner` / `GitError` / `GitModels` 与 `GitClientTests` 保留，留给以后「一键同步」；Git 的推送 / 拉取 / 冲突处理由用户自己在终端做。原 UI 能力备忘（供以后复用）：`GitServicing` 协议 + fake 注入、`GitState` / `GitDiffState` 状态机、`GitChangeList` 分区徽标、`GitBranchSupport.checkoutName`、`GitErrorText` 中文映射、`GitDiffSupport` 行分类、`GitTimeFormat`；操作覆盖 stage / unstage / commit / fetch / pull（ff-only / merge）/ push（-u）/ checkout / create branch / abortMerge。
 
 ## 7. 里程碑
 
@@ -248,7 +279,7 @@ my-project/
 - **M3 脚本 + 断言**（已落地，实现见 §3）：JSC 沙箱（`ScriptEngine`）、前置 / 后置脚本、声明式断言 + 脚本 `assert.*`、上下文链式传递（`.trequest/state.json`）；发送流程接入 `RequestExecution`，请求编辑区「脚本」「断言」tab，响应区「测试」tab。批量断言套件 / Runner 仍属 M5。
 - **M4 OpenAPI + 迁移导入**：3.0/3.1 导入（tags 分组、容错警告）、导出子集；Postman / Insomnia 导入（迁移入口，免费）。
 - **M5 批量运行 + 报告**：并发执行器、统计、表格报告（阈值配色）；Runner 数据驱动（CSV/JSON 数据集）+ JUnit 报告导出（增值功能，商业边界见 PRD 第四节）。
-- **M6 Git 面板 + 分发**：Git 操作入口、OAuth2 PKCE、自定义 HTTP 凭证提供者、发版管线与 appcast 更新器（签名 / 不公证说明见 `docs/RELEASE.md`；打包 / appcast / 发布脚本与 AppUpdater 更新器接入已完成：URL 依赖 `AppUpdater 0.1.0`、菜单「检查更新…」、启动自动检查、设置开关）；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
+- **M6 本地版本历史 + 分发**：本地版本历史（`.trequest/versions/`，已落地，见 §6.1）、OAuth2 PKCE、自定义 HTTP 凭证提供者、发版管线与 appcast 更新器（签名 / 不公证说明见 `docs/RELEASE.md`；打包 / appcast / 发布脚本与 AppUpdater 更新器接入已完成：URL 依赖 `AppUpdater 0.1.0`、菜单「检查更新…」、启动自动检查、设置开关）；许可校验 / 付费边界等发版前再切（现阶段不写 paywall 代码）。
 - **M7 后期里程碑（M6 之后）**：WebSocket（Core + App 第一版已落地：`feat/websocket-core` 的模型 `.websocket` + `RequestPreparer` 接线 + `TRequestCore/WebSocket/` 的 `WebSocketClient` / `WebSocketSession`，`feat/websocket-ui` 的请求区 WS 模式 + 消息时间线 + 发送框 + 连接 / 断开，见 §4；仍待：二进制发送 UI、自动重连、WS 后置脚本 / 断言求值）、gRPC（proto 定义 / 反射、一元调用与状态码 / metadata）。这两个协议已在范围内，只是排在主线之后。
 
 ## 8. 明确不做的

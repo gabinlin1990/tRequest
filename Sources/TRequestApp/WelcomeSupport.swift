@@ -206,7 +206,7 @@ enum OnboardingContent {
                 bullets: [
                     L10n.t("⇧⌘N 新建项目 · ⌘O 打开项目 · ⌘N 新建请求", "⇧⌘N New Project · ⌘O Open Project · ⌘N New Request"),
                     L10n.t("⌘↩ 发送请求 · ⌘. 取消 · ⌘S 保存请求", "⌘↩ Send · ⌘. Cancel · ⌘S Save Request"),
-                    L10n.t("⇧⌘G Git 面板 · ⇧⌘H 历史 · ⇧⌘K 凭证管理 · ⌘, 设置", "⇧⌘G Git Panel · ⇧⌘H History · ⇧⌘K Credentials · ⌘, Settings"),
+                    L10n.t("⇧⌘G 版本历史 · ⇧⌘H 历史 · ⇧⌘K 凭证管理 · ⌘, 设置", "⇧⌘G Version History · ⇧⌘H History · ⇧⌘K Credentials · ⌘, Settings"),
                     L10n.t("搜索请求：用侧栏顶部的搜索框（⌘F 是编辑器内查找）", "Search requests: use the search field at the top of the sidebar (⌘F finds inside the editor)")
                 ],
                 footnote: L10n.t("完整快捷键表见「帮助 → 键盘快捷键…」", "See Help → Keyboard Shortcuts… for the full list")

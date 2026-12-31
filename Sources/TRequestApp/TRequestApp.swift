@@ -105,8 +105,8 @@ struct TRequestApp: App {
 
             Divider()
 
-            Button("Git…") {
-                GitWindow.show(model: model)
+            Button(L10n.t("版本历史…", "Version History…")) {
+                VersionHistoryWindow.show(model: model)
             }
             .keyboardShortcut("g", modifiers: [.command, .shift])
             .disabled(model.projectURL == nil)
