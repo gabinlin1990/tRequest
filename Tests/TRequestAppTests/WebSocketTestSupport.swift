@@ -12,14 +12,20 @@ final class FakeWebSocketSession: WebSocketSessionProtocol, @unchecked Sendable 
     private let continuation: AsyncStream<WebSocketEvent>.Continuation
     private let lock = NSLock()
     private var _sentTexts: [String] = []
+    private var _sentBinaries: [Data] = []
     private var _cancelCount = 0
     private var _pingCount = 0
     private var _closeCalls: [(code: URLSessionWebSocketTask.CloseCode, reason: String?)] = []
 
     var handshakeStatusCode: Int? = 101
+    var handshakeHeaders: [String: String] = [:]
     var negotiatedProtocolName: String?
     /// 发送文本的字节上限（默认 256 KB，与 `WebSocketLimits.default` 一致）；超限抛 `outgoingMessageTooLarge`。
     var sendLimitBytes: Int? = WebSocketLimits.default.maxOutgoingTextBytes
+    /// 发送二进制的字节上限（默认 256 KB）；超限抛 `outgoingMessageTooLarge(kind: .binary, …)`。
+    var binarySendLimitBytes: Int? = WebSocketLimits.default.maxOutgoingBinaryBytes
+    /// `send(binary:)` 时抛的错（覆盖上限检查）。
+    var binarySendError: Error?
     /// `send(text:)` 时抛的错（覆盖上限检查）。
     var sendError: Error?
     /// `ping()` 抛的错（nil = 成功）。
@@ -38,6 +44,7 @@ final class FakeWebSocketSession: WebSocketSessionProtocol, @unchecked Sendable 
     }
 
     var sentTexts: [String] { lock.withLock { _sentTexts } }
+    var sentBinaries: [Data] { lock.withLock { _sentBinaries } }
     var cancelCount: Int { lock.withLock { _cancelCount } }
     var pingCount: Int { lock.withLock { _pingCount } }
     var closeCalls: [(code: URLSessionWebSocketTask.CloseCode, reason: String?)] { lock.withLock { _closeCalls } }
@@ -62,6 +69,18 @@ final class FakeWebSocketSession: WebSocketSessionProtocol, @unchecked Sendable 
             )
         }
         lock.withLock { _sentTexts.append(text) }
+    }
+
+    func send(binary: Data) async throws {
+        if let binarySendError { throw binarySendError }
+        if let binarySendLimitBytes, binary.count > binarySendLimitBytes {
+            throw WebSocketClientError.outgoingMessageTooLarge(
+                kind: .binary,
+                byteCount: binary.count,
+                limit: binarySendLimitBytes
+            )
+        }
+        lock.withLock { _sentBinaries.append(binary) }
     }
 
     func ping(timeout: TimeInterval?) async throws {

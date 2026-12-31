@@ -784,3 +784,570 @@ final class WebSocketAppModelTests: XCTestCase {
         return try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
     }
 }
+
+/// WebSocket 补齐：后置脚本 / 断言求值（每条入站文本消息）+ 二进制文件发送。
+@MainActor
+extension WebSocketAppModelTests {
+
+    /// 新建一条带后置脚本 / 断言 / 握手响应头的 WebSocket 草稿并连上（`.connected` 已处理）。
+    private func startOpenConfigured(
+        _ model: AppModel,
+        _ fake: FakeWebSocketSession,
+        postScript: String = "",
+        assertions: [AssertionRule] = [],
+        handshakeHeaders: [String: String] = [:],
+        url: String = "ws://127.0.0.1:8080/echo"
+    ) async -> Bool {
+        model.newRequest()
+        model.draftRequestMode = .websocket
+        model.draftURL = url
+        model.draftPostResponseScript = postScript
+        model.draftAssertions = assertions
+        fake.handshakeHeaders = handshakeHeaders
+        attachFake(model, fake)
+        model.send()
+        guard await waitUntil({ model.wsSession === fake && model.wsStream?.phase == .connecting }) else { return false }
+        fake.emit(.connected(protocolName: nil))
+        return await waitUntil { model.wsStream?.phase == .open }
+    }
+
+    private func message(_ model: AppModel, id: Int) -> WSMessageItem? {
+        model.wsStream?.messages.first(where: { $0.id == id })
+    }
+
+    private func waitForCompletedEvaluation(_ model: AppModel, id: Int, timeout: TimeInterval = 5) async -> WSMessageEvaluation? {
+        let done = await waitUntil(timeout: timeout) {
+            guard let evaluation = model.wsStream?.messages.first(where: { $0.id == id })?.evaluation else { return false }
+            if case .pending = evaluation.status { return false }
+            return true
+        }
+        return done ? model.wsStream?.messages.first(where: { $0.id == id })?.evaluation : nil
+    }
+
+    // MARK: - 后置脚本（真实 ScriptEngine / JS）
+
+    func testReceivedTextMessageRunsPostScriptAndAttachesResults() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(
+            model, fake,
+            postScript: """
+            console.log('seen ' + pm.response.code);
+            console.log(pm.response.text());
+            pm.test('has hello', function () {
+              pm.expect(pm.response.text()).to.include('hello');
+            });
+            """
+        )
+        XCTAssertTrue(opened)
+        fake.emit(.text("{\"msg\":\"hello\"}"))
+        let evaluationRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let evaluation = try XCTUnwrap(evaluationRaw)
+        XCTAssertEqual(evaluation.status, .completed)
+        XCTAssertEqual(evaluation.assertions.map(\.name), ["has hello"])
+        XCTAssertEqual(evaluation.assertions.map(\.passed), [true])
+        XCTAssertEqual(evaluation.logs, ["seen 101", "{\"msg\":\"hello\"}"])
+        XCTAssertNil(evaluation.error)
+        XCTAssertEqual(evaluation.assertionSummary, "断言 1/1 通过")
+        XCTAssertEqual(message(model, id: 1)?.direction, .received)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 1)
+        XCTAssertEqual(model.wsStream?.assertionFailedCount, 0)
+        XCTAssertEqual(model.wsStream?.scriptErrorCount, 0)
+        XCTAssertEqual(WSDisplaySupport.rowMarker(for: evaluation), .passed)
+        XCTAssertEqual(model.wsStream?.phase, .open, "断言通过不影响连接")
+        model.stopWebSocket()
+    }
+
+    func testDeclarativeJSONPathAssertionsEvaluateAgainstMessageText() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(
+            model, fake,
+            assertions: [
+                AssertionRule(type: .jsonPathEquals, name: "类型是 greeting", path: "$.type", expected: "greeting"),
+                AssertionRule(type: .jsonPathEquals, path: "$.type", expected: "other"),
+                AssertionRule(type: .bodyContains, text: "hello"),
+                AssertionRule(type: .jsonPathExists, enabled: false, path: "$.disabled")
+            ]
+        )
+        XCTAssertTrue(opened)
+        fake.emit(.text("{\"type\":\"greeting\",\"text\":\"hello world\"}"))
+        let evaluationRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let evaluation = try XCTUnwrap(evaluationRaw)
+        XCTAssertEqual(evaluation.assertions.map(\.passed), [true, false, true], "启用的三条断言求值，禁用的不算")
+        XCTAssertEqual(evaluation.assertions.first?.name, "类型是 greeting")
+        XCTAssertEqual(evaluation.passedCount, 2)
+        XCTAssertEqual(evaluation.failedCount, 1)
+        XCTAssertTrue(evaluation.hasFailedAssertions)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 2)
+        XCTAssertEqual(model.wsStream?.assertionFailedCount, 1)
+        XCTAssertEqual(WSDisplaySupport.rowMarker(for: evaluation), .failed)
+        XCTAssertEqual(WSDisplaySupport.evaluationBadge(
+            passed: model.wsStream?.assertionPassedCount ?? 0,
+            failed: model.wsStream?.assertionFailedCount ?? 0
+        )?.text, "✗ 1")
+        XCTAssertEqual(model.wsStream?.phase, .open, "断言失败不影响连接")
+        model.stopWebSocket()
+    }
+
+    func testPostScriptPmTestFailureAndStatusAssertionUseHandshakeCode() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(
+            model, fake,
+            postScript: """
+            pm.test('status is 101', function () { pm.response.to.have.status(101); });
+            pm.test('intentional fail', function () { pm.expect(pm.response.json().n).to.eql(99); });
+            assert.status(101);
+            """
+        )
+        XCTAssertTrue(opened)
+        fake.emit(.text("{\"n\":1}"))
+        let evaluationRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let evaluation = try XCTUnwrap(evaluationRaw)
+        XCTAssertEqual(evaluation.assertions.map(\.passed), [true, false, true])
+        XCTAssertNil(evaluation.error, "pm.test 失败只是断言失败，不是脚本错误")
+        XCTAssertEqual(model.wsStream?.assertionFailedCount, 1)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 2)
+        XCTAssertEqual(model.wsStream?.phase, .open)
+        XCTAssertNil(model.wsStream?.errorMessage)
+        model.stopWebSocket()
+    }
+
+    func testDeclarativeStatusAndHeaderAssertionsTargetHandshake() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(
+            model, fake,
+            assertions: [
+                AssertionRule(type: .statusEquals, status: 101),
+                AssertionRule(type: .statusIsOk),
+                AssertionRule(type: .headerEquals, expected: "t1", header: "X-Trace")
+            ],
+            handshakeHeaders: ["x-trace": "t1"]
+        )
+        XCTAssertTrue(opened)
+        fake.emit(.text("ping"))
+        let evaluationRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let evaluation = try XCTUnwrap(evaluationRaw)
+        XCTAssertEqual(evaluation.assertions.map(\.passed), [true, false, true], "状态码断言针对握手码 101；头断言取握手响应头")
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 2)
+        XCTAssertEqual(model.wsStream?.assertionFailedCount, 1)
+        model.stopWebSocket()
+    }
+
+    func testEachTextMessageGetsOwnEvaluationAndVariablesCarryAcrossMessages() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(
+            model, fake,
+            postScript: """
+            var n = Number(pm.environment.get('n') || 0) + 1;
+            pm.environment.set('n', String(n));
+            pm.test('seq ' + n, function () { pm.expect(n).to.be.above(0); });
+            pm.test('echo ' + n, function () { pm.expect(pm.response.text()).to.eql('m' + n); });
+            """
+        )
+        XCTAssertTrue(opened)
+        fake.emit(.text("m1"))
+        let firstRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let first = try XCTUnwrap(firstRaw)
+        XCTAssertEqual(first.assertions.map(\.name), ["seq 1", "echo 1"])
+        XCTAssertEqual(first.assertions.map(\.passed), [true, true])
+
+        fake.emit(.text("m2"))
+        let secondRaw = await waitForCompletedEvaluation(model, id: 2)
+
+        let second = try XCTUnwrap(secondRaw)
+        XCTAssertEqual(second.assertions.map(\.name), ["seq 2", "echo 2"], "第二条消息看到第一条脚本写的环境变量")
+        XCTAssertEqual(second.assertions.map(\.passed), [true, true])
+
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 4)
+        XCTAssertEqual(model.wsStream?.assertionFailedCount, 0)
+        XCTAssertNotNil(message(model, id: 1)?.evaluation)
+        XCTAssertNotNil(message(model, id: 2)?.evaluation)
+
+        // 发出的消息不求值
+        let sent = await model.sendWebSocketMessage(text: "out")
+        XCTAssertTrue(sent)
+        let sentItem = try XCTUnwrap(model.wsStream?.messages.last)
+        XCTAssertEqual(sentItem.direction, .sent)
+        XCTAssertNil(sentItem.evaluation)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 4, "发出消息不触发后置脚本")
+        model.stopWebSocket()
+    }
+
+    func testPostScriptErrorIsRecordedWithoutBreakingConnectionOrLaterMessages() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(
+            model, fake,
+            postScript: """
+            pm.test('before boom', function () { pm.expect(1).to.eql(1); });
+            throw new Error('boom');
+            """
+        )
+        XCTAssertTrue(opened)
+        fake.emit(.text("x"))
+        let firstRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let first = try XCTUnwrap(firstRaw)
+        XCTAssertEqual(first.status, .completed)
+        XCTAssertNotNil(first.error)
+        XCTAssertEqual(first.error?.kind, .runtime)
+        XCTAssertTrue(first.error?.message.contains("boom") ?? false)
+        XCTAssertEqual(first.assertions.map(\.passed), [true], "出错前的断言保留")
+        XCTAssertEqual(model.wsStream?.scriptErrorCount, 1)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 1)
+        XCTAssertEqual(model.wsStream?.phase, .open, "脚本异常不断连接")
+        XCTAssertEqual(WSDisplaySupport.rowMarker(for: first), .scriptError)
+
+        fake.emit(.text("y"))
+        let secondRaw = await waitForCompletedEvaluation(model, id: 2)
+
+        let second = try XCTUnwrap(secondRaw)
+        XCTAssertNotNil(second.error)
+        XCTAssertEqual(second.assertions.map(\.passed), [true])
+        XCTAssertEqual(model.wsStream?.scriptErrorCount, 2, "后续消息照常求值")
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 2)
+        model.stopWebSocket()
+    }
+
+    func testDeclarativeAssertionsRunBeforePostScriptAssertions() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(
+            model, fake,
+            postScript: "assert.bodyContains('hi');",
+            assertions: [AssertionRule(type: .jsonPathExists, path: "$.a")]
+        )
+        XCTAssertTrue(opened)
+        fake.emit(.text("{\"a\":1,\"text\":\"hi\"}"))
+        let evaluationRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let evaluation = try XCTUnwrap(evaluationRaw)
+        XCTAssertEqual(evaluation.assertions.map(\.kind), [.jsonPathExists, .bodyContains])
+        XCTAssertEqual(evaluation.assertions.map(\.passed), [true, true])
+        model.stopWebSocket()
+    }
+
+    func testPendingEvaluationBacklogMarksMessageSkipped() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        model.wsEvaluationLimits.maxPendingEvaluations = 0
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake, postScript: "pm.test('should not run', function () { throw new Error('ran'); });")
+        XCTAssertTrue(opened)
+        fake.emit(.text("a"))
+        let evaluationRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let evaluation = try XCTUnwrap(evaluationRaw)
+        XCTAssertEqual(evaluation.status, .skipped(.backlog))
+        XCTAssertTrue(evaluation.assertions.isEmpty)
+        XCTAssertNil(evaluation.error)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 0)
+        XCTAssertEqual(model.wsStream?.scriptErrorCount, 0)
+        XCTAssertEqual(model.wsStream?.phase, .open)
+        XCTAssertNil(WSDisplaySupport.rowMarker(for: evaluation))
+        model.stopWebSocket()
+    }
+
+    func testEvaluationResultsRetentionLimitTrimsOldestButKeepsCumulativeCounters() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        model.wsEvaluationLimits.maxRetainedEvaluations = 2
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake, postScript: "pm.test('ok', function () { pm.expect(1).to.eql(1); });")
+        XCTAssertTrue(opened)
+        for index in 1...3 {
+            fake.emit(.text("m\(index)"))
+            _ = await waitForCompletedEvaluation(model, id: index)
+        }
+        XCTAssertNil(message(model, id: 1)?.evaluation, "只留最近 2 条消息的求值结果")
+        XCTAssertNotNil(message(model, id: 2)?.evaluation)
+        XCTAssertNotNil(message(model, id: 3)?.evaluation)
+        XCTAssertEqual(model.wsStream?.messages.map(\.id), [1, 2, 3], "被清掉结果的旧消息仍在时间线里")
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 3, "顶栏累计数不受结果保留上限影响")
+        model.stopWebSocket()
+    }
+
+    func testClearWebSocketMessagesResetsEvaluationStateAndCounters() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake, postScript: "pm.test('ok', function () { pm.expect(1).to.eql(1); });")
+        XCTAssertTrue(opened)
+        fake.emit(.text("first"))
+        _ = await waitForCompletedEvaluation(model, id: 1)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 1)
+
+        model.clearWebSocketMessages()
+        XCTAssertEqual(model.wsStream?.messages.count, 0)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 0)
+        XCTAssertEqual(model.wsStream?.assertionFailedCount, 0)
+        XCTAssertEqual(model.wsStream?.scriptErrorCount, 0)
+
+        fake.emit(.text("again"))
+        let evaluationRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let evaluation = try XCTUnwrap(evaluationRaw)
+        XCTAssertEqual(evaluation.assertions.map(\.passed), [true], "清空后 id 从 1 重新计，求值仍照常挂到新消息上")
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 1, "旧结果不会混进清空后的计数")
+        model.stopWebSocket()
+    }
+
+    func testBinaryInboundMessageIsSkippedWhenScriptConfiguredButEvaluatedTextStillRuns() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake, postScript: "pm.test('text only', function () { pm.expect(pm.response.text()).to.eql('hello'); });")
+        XCTAssertTrue(opened)
+        fake.emit(.binary(byteCount: 2048, preview: Data([0x01, 0x02, 0x03])))
+        fake.emit(.text("hello"))
+        let binaryEvaluationRaw = await waitForCompletedEvaluation(model, id: 1)
+
+        let binaryEvaluation = try XCTUnwrap(binaryEvaluationRaw)
+        XCTAssertEqual(binaryEvaluation.status, .skipped(.binary))
+        XCTAssertTrue(binaryEvaluation.assertions.isEmpty)
+        XCTAssertNil(binaryEvaluation.error)
+        XCTAssertEqual(WSDisplaySupport.skippedReasonText(.binary), "二进制消息不跑后置脚本与断言")
+        XCTAssertNil(WSDisplaySupport.rowMarker(for: binaryEvaluation))
+
+        let textEvaluationRaw = await waitForCompletedEvaluation(model, id: 2)
+
+
+        let textEvaluation = try XCTUnwrap(textEvaluationRaw)
+        XCTAssertEqual(textEvaluation.status, .completed)
+        XCTAssertEqual(textEvaluation.assertions.map(\.passed), [true])
+        XCTAssertEqual(message(model, id: 1)?.kind, .binary)
+        XCTAssertEqual(message(model, id: 2)?.kind, .text)
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 1)
+        XCTAssertEqual(model.wsStream?.phase, .open)
+        model.stopWebSocket()
+    }
+
+    func testMessagesWithoutScriptOrAssertionsHaveNoEvaluation() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+        fake.emit(.text("plain"))
+        fake.emit(.binary(byteCount: 4, preview: Data([1, 2, 3, 4])))
+        let appeared = await waitUntil { model.wsStream?.messages.count == 2 }
+        XCTAssertTrue(appeared)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(message(model, id: 1)?.evaluation, "没配置后置脚本 / 断言：连文本消息也不带求值结果")
+        XCTAssertNil(message(model, id: 2)?.evaluation, "没配置时二进制消息不带「跳过」标记")
+        XCTAssertEqual(model.wsStream?.assertionPassedCount, 0)
+        model.stopWebSocket()
+    }
+
+    // MARK: - 二进制发送
+
+    func testSendWebSocketBinaryAppendsSentMessageWithPreview() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+        let data = Data((0..<100).map { UInt8($0) })
+        let sent = await model.sendWebSocketBinary(data: data, filename: "blob.bin")
+        XCTAssertTrue(sent)
+        XCTAssertEqual(fake.sentBinaries, [data], "FakeWebSocketSession 收到 send(binary:)")
+        let item = try XCTUnwrap(model.wsStream?.messages.last)
+        XCTAssertEqual(item.direction, .sent)
+        XCTAssertEqual(item.kind, .binary)
+        XCTAssertEqual(item.byteCount, 100)
+        XCTAssertEqual(item.preview, data.prefix(WSModelLimits.binaryPreviewDisplayBytes), "只留前 64 字节预览")
+        XCTAssertNil(item.text)
+        XCTAssertEqual(model.wsStream?.sentCount, 1)
+        XCTAssertNil(model.wsStream?.sendError)
+        XCTAssertFalse(model.wsStream?.isSendingBinary ?? true)
+        XCTAssertTrue((model.message ?? "").contains("blob.bin"))
+        XCTAssertEqual(model.wsStream?.phase, .open)
+        model.stopWebSocket()
+    }
+
+    func testSendWebSocketBinaryRejectsOversizeAndEmptyWithoutSending() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        model.webSocketLimits = WebSocketLimits(maxOutgoingBinaryBytes: 8)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+
+        let tooBig = await model.sendWebSocketBinary(data: Data(repeating: 0xab, count: 9), filename: nil)
+        XCTAssertFalse(tooBig)
+        XCTAssertTrue(model.wsStream?.sendError?.contains("二进制消息过大") ?? false, "超限内联报错：\(model.wsStream?.sendError ?? "nil")")
+        XCTAssertTrue(model.wsStream?.sendError?.contains("9") ?? false)
+        XCTAssertTrue(model.wsStream?.sendError?.contains("8") ?? false)
+        XCTAssertTrue(fake.sentBinaries.isEmpty, "超限不发送")
+        XCTAssertTrue(model.wsStream?.messages.isEmpty ?? false, "超限不追加消息")
+        XCTAssertEqual(model.wsStream?.phase, .open, "超限不断连接")
+
+        let empty = await model.sendWebSocketBinary(data: Data(), filename: nil)
+        XCTAssertFalse(empty)
+        XCTAssertEqual(model.wsStream?.sendError, "文件为空，无法发送")
+        XCTAssertTrue(fake.sentBinaries.isEmpty)
+
+        // 上限边界（恰好 8 字节）可以发，成功后清掉内联错误
+        let boundary = Data(repeating: 0x01, count: 8)
+        let ok = await model.sendWebSocketBinary(data: boundary, filename: nil)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(fake.sentBinaries, [boundary])
+        XCTAssertNil(model.wsStream?.sendError)
+        XCTAssertEqual(model.wsStream?.messages.last?.preview, boundary)
+        XCTAssertEqual(model.wsStream?.messages.last?.byteCount, 8)
+        model.stopWebSocket()
+    }
+
+    func testSendWebSocketBinaryWhenNotOpenFailsInlineWithoutCallingSession() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+        model.stopWebSocket()
+        XCTAssertEqual(model.wsStream?.phase, .stopped)
+
+        let sent = await model.sendWebSocketBinary(data: Data([1, 2, 3]), filename: nil)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(model.wsStream?.sendError, "连接未打开，无法发送")
+        XCTAssertTrue(fake.sentBinaries.isEmpty)
+        XCTAssertNotNil(model.wsStream, "停止后的状态保留，内联错误可见")
+    }
+
+    func testSendWebSocketBinarySurfacesSessionErrorInline() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        fake.binarySendError = WebSocketClientError.closed
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+        let sent = await model.sendWebSocketBinary(data: Data([9, 9]), filename: nil)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(model.wsStream?.sendError, "WebSocket 连接已关闭")
+        XCTAssertTrue(fake.sentBinaries.isEmpty)
+        XCTAssertTrue(model.wsStream?.messages.isEmpty ?? false)
+        XCTAssertEqual(model.wsStream?.phase, .open)
+        XCTAssertFalse(model.wsStream?.isSendingBinary ?? true)
+        model.stopWebSocket()
+    }
+
+    func testSendWebSocketBinaryFileReadsAndSendsSmallFile() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+        let fileURL = root.appendingPathComponent("payload.bin")
+        let data = Data((0..<200).map { UInt8($0 % 251) })
+        try data.write(to: fileURL)
+
+        let sent = await model.sendWebSocketBinaryFile(url: fileURL)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(fake.sentBinaries, [data])
+        let item = try XCTUnwrap(model.wsStream?.messages.last)
+        XCTAssertEqual(item.direction, .sent)
+        XCTAssertEqual(item.kind, .binary)
+        XCTAssertEqual(item.byteCount, 200)
+        XCTAssertEqual(item.preview, data.prefix(64))
+        XCTAssertNil(model.wsStream?.sendError)
+        XCTAssertTrue((model.message ?? "").contains("payload.bin"))
+        XCTAssertFalse(model.wsStream?.isSendingBinary ?? true)
+        model.stopWebSocket()
+    }
+
+    func testSendWebSocketBinaryFileRejectsOversizeFileWithoutSending() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        model.webSocketLimits = WebSocketLimits(maxOutgoingBinaryBytes: 16)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+        let bigURL = root.appendingPathComponent("big.bin")
+        try Data(repeating: 0x7f, count: 64).write(to: bigURL)
+
+        let rejected = await model.sendWebSocketBinaryFile(url: bigURL)
+        XCTAssertFalse(rejected)
+        let error = try XCTUnwrap(model.wsStream?.sendError)
+        XCTAssertTrue(error.contains("二进制消息过大"), error)
+        XCTAssertTrue(error.contains("64"), error)
+        XCTAssertTrue(error.contains("16"), error)
+        XCTAssertTrue(fake.sentBinaries.isEmpty, "超限文件不发送")
+        XCTAssertTrue(model.wsStream?.messages.isEmpty ?? false)
+        XCTAssertEqual(model.wsStream?.phase, .open)
+
+        let smallURL = root.appendingPathComponent("small.bin")
+        let small = Data(repeating: 0x02, count: 16)
+        try small.write(to: smallURL)
+        let accepted = await model.sendWebSocketBinaryFile(url: smallURL)
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(fake.sentBinaries, [small])
+        XCTAssertNil(model.wsStream?.sendError)
+        model.stopWebSocket()
+    }
+
+    func testSendWebSocketBinaryFileMissingFileFailsInlineWithoutCrashing() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+        let missing = root.appendingPathComponent("does-not-exist.bin")
+        let sent = await model.sendWebSocketBinaryFile(url: missing)
+        XCTAssertFalse(sent)
+        let error = try XCTUnwrap(model.wsStream?.sendError)
+        XCTAssertTrue(error.hasPrefix("无法读取文件："), error)
+        XCTAssertTrue(fake.sentBinaries.isEmpty)
+        XCTAssertTrue(model.wsStream?.messages.isEmpty ?? false)
+        XCTAssertEqual(model.wsStream?.phase, .open)
+        XCTAssertFalse(model.wsStream?.isSendingBinary ?? true)
+        model.stopWebSocket()
+    }
+
+    func testSendWebSocketBinaryFileWhenNotOpenFailsBeforeReading() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake)
+        XCTAssertTrue(opened)
+        model.stopWebSocket()
+        let fileURL = root.appendingPathComponent("payload.bin")
+        try Data([1, 2, 3]).write(to: fileURL)
+        let sent = await model.sendWebSocketBinaryFile(url: fileURL)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(model.wsStream?.sendError, "连接未打开，无法发送")
+        XCTAssertTrue(fake.sentBinaries.isEmpty)
+    }
+
+    func testClearingWebSocketStateResetsEvaluationConfiguration() async throws {
+        let root = makeTemporaryDirectory()
+        let model = makeModel(root)
+        let fake = FakeWebSocketSession()
+        let opened = await startOpenConfigured(model, fake, postScript: "pm.test('ok', function () { pm.expect(1).to.eql(1); });")
+        XCTAssertTrue(opened)
+        fake.emit(.text("one"))
+        _ = await waitForCompletedEvaluation(model, id: 1)
+        model.clearWebSocketState()
+        XCTAssertNil(model.wsStream)
+        XCTAssertNil(model.wsEvaluationRequest)
+        XCTAssertTrue(model.wsEvaluationEnvironment.isEmpty)
+        XCTAssertFalse(model.hasWebSocketEvaluationConfiguration)
+        model.stopWebSocket() // 已清空：无操作
+    }
+}

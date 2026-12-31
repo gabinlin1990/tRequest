@@ -50,7 +50,7 @@
 
 | 项 | 状态 | 优先级 | 来源 |
 |---|---|---|---|
-| **WebSocket**：连接管理、收发文本 / 二进制帧、消息时间线。Core 第一版 `feat/websocket-core` 已落地（`RequestMode.websocket` + `RequestPreparer` 接线 + `TRequestCore/WebSocket/`：`WebSocketClient` / `WebSocketSession`，事件流 / 收发文本 & 二进制 / ping / close / 1 MB 入站上限 / 256 KB 发送上限，44 项测试，见 §1 表）；**App UI 已落地**（`feat/websocket-ui`：请求编辑区 HTTP / SSE / GraphQL / WebSocket 四选模式、`AppModel+WebSocket.swift` 状态机 + 消息时间线（最近 500 条 / 文本 2 MB，二进制只留 64 字节预览）、发送框（文本，256 KB 内联错误）、Ping 延迟、连接 / 断开 / 停止 / 清空、历史记录；`WebSocketViews.swift`）。仍待：二进制消息发送 UI、自动重连、WS 的后置脚本 / 断言求值 | ✅ | P2 | PRD §1.1 · 架构§4/§7 |
+| **WebSocket**：连接管理、收发文本 / 二进制帧、消息时间线。Core 第一版 `feat/websocket-core` 已落地（`RequestMode.websocket` + `RequestPreparer` 接线 + `TRequestCore/WebSocket/`：`WebSocketClient` / `WebSocketSession`，事件流 / 收发文本 & 二进制 / ping / close / 1 MB 入站上限 / 256 KB 发送上限，44 项测试，见 §1 表）；**App UI 已落地**（`feat/websocket-ui`：请求编辑区 HTTP / SSE / GraphQL / WebSocket 四选模式、`AppModel+WebSocket.swift` 状态机 + 消息时间线（最近 500 条 / 文本 2 MB，二进制只留 64 字节预览）、发送框（文本，256 KB 内联错误）、Ping 延迟、连接 / 断开 / 停止 / 清空、历史记录；`WebSocketViews.swift`）。**补齐已落地**（`feat/websocket-complete`）：二进制文件发送（发送栏「二进制」按钮，≤ 256 KB，超限内联报错）；每条入站文本消息的 **后置脚本 + 声明式断言**（消息 = `pm.response` 状态码取握手码 101，结果挂消息详情 + 顶栏 ✗/✓ 徽标 + 时间线 ✓/✗/! 标记，二进制跳过，结果只留最近 50 条消息 / 每条 50 条断言；`WebSocketMessageEvaluator` + App 求值队列）。仍待：自动重连 | ✅ | P2 | PRD §1.1 · 架构§4/§7 |
 | **gRPC**：评估完成，结论 **0.3 / 当前不做**（`docs/GRPC.md`）：Swift 无系统自带 gRPC 客户端；引入 `grpc-swift`（SwiftNIO 栈）违背零第三方依赖；`URLSession` 拿不到 HTTP/2 trailer（`grpc-status` 在 trailer 里）；自研 HTTP/2 + protobuf 成本不成比例。低成本替代「gRPC-Web / Connect 一元调用，复用现有 HTTP 层」记为 **0.4 可选项**；破例引入依赖（SwiftNIO + grpc-swift）需用户拍板。**未实测**：没有写代码、没做 HTTP/2 协商验证 | ✅（评估，不做） | P2 | PRD §1.1 · 架构§4 · `docs/GRPC.md` |
 | **本地版本历史**（原 Git 面板 → 用户决策改本地）：`.trequest/versions/` 内容寻址 blob + 快照清单（200 条 / 30 天 / 100 MB 保留、自动保存 2 分钟合并、孤儿 blob 回收、零依赖 LCS 行级 diff、整项目 / 单文件恢复含恢复前快照）；App「文件 → 版本历史…」⇧⌘G + 侧栏「版本历史」条（时间线分组 / A·M·D 变更 / diff / 恢复 / 清理）；**Git 面板 UI 已移除**，Core `TRequestCore/Git/` + `GitClientTests` 保留（以后一键同步基础），Git 推送 / 同步由用户在终端做。见 CHANGELOG `feat/local-history` 与 `docs/ARCHITECTURE.md` §6.1 | ✅ | P1 | PRD §3 · 架构§6 · 用户 |
 | **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 —— 已落地（`TRequestCore/CLI/` + `TRequestApp/CLIEntry.swift` 入口拦截，见 CHANGELOG）；仍缺「命令行带 Cookie Jar（opt-in）」与真实打包二进制实机跑一遍 | ✅ / ⬜ | P1 | 用户 · PRD §6 |
@@ -156,7 +156,7 @@
 |---|---|---|
 | ~~SSE~~ ✅ 第一版已落地（见 §1；实现见 `docs/ARCHITECTURE.md` §13）。仍待做：自动重连（`retry` / `Last-Event-ID`）、SSE 的后置脚本 / 断言求值、事件搜索 / 过滤 / 另存、响应头 tab | P1 | PRD §1 · 架构§4/§13 |
 | ~~GraphQL（M2.5）~~ ✅ 第一版已落地（Core `feat/graphql-core` + App 编辑 / 响应 UI `feat/graphql-ui`，见 §1 / §0.2 清单）。仍待：schema 内省 / 字段补全、语法高亮、subscription（待 WebSocket） | P2 | PRD §1.1 · 架构§7 |
-| ~~WebSocket（M7）~~ ✅ 第一版 Core + App 已落地（Core `feat/websocket-core` + App 接线 `feat/websocket-ui`，见 §0.3 清单 / `docs/ARCHITECTURE.md` §4）。仍待：二进制发送 UI、自动重连、WS 后置脚本 / 断言求值 | P2 | PRD §1.1 · 架构§4/§7 |
+| ~~WebSocket（M7）~~ ✅ Core + App 已落地（Core `feat/websocket-core` + App 接线 `feat/websocket-ui`、`feat/websocket-complete`：二进制发送 + 每条文本消息的后置脚本 / 断言求值，见 §0.3 清单 / `docs/ARCHITECTURE.md` §4）。仍待：自动重连 | P2 | PRD §1.1 · 架构§4/§7 |
 | gRPC（M7）：`.proto` / 服务端反射一元调用，状态码 + metadata；**需先评估零依赖下自研 HTTP/2 帧的成本** | P2 | PRD §1.1 · 架构§4/§7 |
 
 ### 3.3 脚本与断言（差异化重点）——四项已在 M3 落地（见 §1；Runner 引擎与批量运行窗口已落地，批量断言套件仍待做）
