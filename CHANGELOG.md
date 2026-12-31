@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### v0.1.0 首发发布准备（`docs: v0.1.0 发版说明`）
+
+- `docs/RELEASE_NOTES.md` 的 `[Unreleased]` 改写为 0.1.0 首发说明：分条列清 REST / SSE / GraphQL / WebSocket、脚本沙箱 `pm.*` + `require` 白名单 + 断言、多级变量 + 继承、凭证 vault + OAuth2、网络设置、Cookie Jar、请求历史、Runner + CLI `tRequest run`、OpenAPI / Postman / Insomnia 导入导出、复制为代码、保存响应示例、JSON 树、虚拟化响应文本、本地版本历史、首次引导、中英双语、direct / store 双变体、install.sh 一行安装、进程守护、设置 helper、应用内更新器（AppUpdater 0.2.0）；末尾一段「已知限制」（未公证、仅 direct、Gitee 未启用、英文下系统标准菜单跟随系统语言）。
+- `scripts/release.sh` 只允许目标版本严格大于当前版本；`Config/Info.plist` 的占位版本此前已写成 `0.1.0`（build 1）→ 发版前先把占位版本降为 `0.0.9` / build `0`，`bash scripts/release.sh --version 0.1.0 --variant direct --yes` 再把它升回 `0.1.0` / build `1` 并打 tag `v0.1.0`。
+
 ### CI 远端转绿：en_US runner 上 4 个不绿 / 环境相关测试（`fix/ci-green`，只改测试）
 
 上一轮 `test` / `bench-headless` 在 `macos-15-intel` 上一直红（`ScriptStdlibTests` 修完后又换别的用例）。拿到 runner 后的 run `52949210292`（`c82f3b7`：2354 tests / 2 failures）与 `52965731518`（`4ccd4b7`：2365 tests / 3 failures = 2 个用例 + SidebarTree 两条断言）逐条定位：**产品代码没问题，4 个都是测试自己依赖环境 / 时序**。
