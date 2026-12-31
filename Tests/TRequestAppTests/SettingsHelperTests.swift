@@ -424,6 +424,70 @@ final class SettingsWindowModelTests: XCTestCase {
         XCTAssertFalse(hasCJK, "英文提示不含中文")
     }
 
+    // MARK: 输入框文本（字符串输入，不用 format: .number）
+
+    func testTimeoutEditTextHasNoGroupingSeparatorsOrDecimals() {
+        // 输入框显示文本不带千分位（带逗号的话键入时会被格式挤乱，见 commitTimeoutText 测试）
+        XCTAssertEqual(SettingsWindowModel.timeoutEditText(3600), "3600")
+        XCTAssertEqual(SettingsWindowModel.timeoutEditText(60), "60")
+        XCTAssertEqual(SettingsWindowModel.timeoutEditText(30_303_030), "3600", "旧偏好里的超范围值先兜底再显示")
+        XCTAssertEqual(SettingsWindowModel.timeoutEditText(1), "1")
+        XCTAssertEqual(SettingsWindowModel.timeoutEditText(12.5), "12.5")
+        for text in ["1", "60", "3600", "12.5"] {
+            XCTAssertFalse(text.contains(","), "不能有千分位逗号")
+        }
+    }
+
+    func testTimeoutInputParsesOnlyPlainNumbers() {
+        XCTAssertEqual(SettingsWindowModel.parseTimeoutInput("90"), 90)
+        XCTAssertEqual(SettingsWindowModel.parseTimeoutInput(" 3600 "), 3600)
+        XCTAssertEqual(SettingsWindowModel.parseTimeoutInput("1"), 1)
+        XCTAssertEqual(SettingsWindowModel.parseTimeoutInput("12.5"), 12.5)
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput(""))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("   "))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("abc"))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("90s"))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("1,234"), "千分位逗号不认")
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("1e3"))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("-5"))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("nan"))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("inf"))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("."))
+        XCTAssertNil(SettingsWindowModel.parseTimeoutInput("9.9.9"))
+    }
+
+    func testCommitTimeoutTextRejectsTypedOutOfRangeAndReturnsSavedValue() {
+        // 实机 bug：TextField(value:format:) 键入时插逗号 → 打 30303030 变成 3,030 被当成 3030 存下去。
+        // 字符串输入 + 提交时校验：30303030 原样保留到提交 → 拒绝 → 文本弹回旧值。
+        let defaults = makeDefaults()
+        var sent: [SettingsHelperMessage] = []
+        let model = makeModel(defaults: defaults) { sent.append($0) }
+        model.setTimeoutSeconds(90)
+        sent.removeAll()
+
+        for bad in ["30303030", "0", "abc", "", "   ", "3601", "1,234", "-5", "90.5.5"] {
+            let shown = model.commitTimeoutText(bad)
+            XCTAssertEqual(shown, "90", "「\(bad)」被拒绝后输入框弹回已保存的值")
+            XCTAssertEqual(model.timeoutSeconds, 90)
+            XCTAssertEqual(defaults.double(forKey: "requestTimeoutSeconds"), 90, "「\(bad)」不写进偏好")
+            XCTAssertEqual(model.timeoutValidationMessage, model.timeoutRangeMessage, "「\(bad)」给红字提示")
+            XCTAssertTrue(sent.isEmpty, "「\(bad)」不通知主进程")
+        }
+        XCTAssertEqual(model.timeoutRejectedEditCount, 9, "每次拒绝 +1")
+
+        // 合法值：写盘、清提示、文本规范成新值
+        XCTAssertEqual(model.commitTimeoutText(" 3600 "), "3600")
+        XCTAssertEqual(model.timeoutSeconds, 3600)
+        XCTAssertEqual(defaults.double(forKey: "requestTimeoutSeconds"), 3600)
+        XCTAssertNil(model.timeoutValidationMessage)
+        XCTAssertEqual(model.commitTimeoutText("1"), "1")
+        XCTAssertEqual(model.timeoutSeconds, 1)
+        XCTAssertEqual(model.commitTimeoutText("12.5"), "12.5")
+        XCTAssertEqual(model.timeoutSeconds, 12.5)
+        XCTAssertEqual(defaults.double(forKey: "requestTimeoutSeconds"), 12.5)
+        XCTAssertEqual(sent.count, 3, "三次合法提交各报一次 settingsChanged")
+    }
+
     func testStoredTimeoutOutOfRangeIsClampedOnLoad() {
         // 旧版本没上限校验：偏好里可能留着 30303030 → 读出来夹到 3600（不能「永远不超时」）
         let defaults = makeDefaults()
