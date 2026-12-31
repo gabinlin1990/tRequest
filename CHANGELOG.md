@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### 发版前验证修复（#115 `chore/pre-release-verify`）：超时（秒）输入框改成字符串输入（修「打 30303030 变成 3,030 被当 3030 存下去」）
+
+- **【真 bug】设置窗「超时（秒）」输入框用 `TextField(value:format: .number)` 时，键入过程中数字格式会插千分位逗号**：实机逐字符键入 `12345` 得到 `1,234`、`30303030` 得到 `3,030`（多打的位被吃掉），回车后 3030 落在 1…3600 内 → **被当成合法值直接存进 `requestTimeoutSeconds`**，绕过了 #114 加的范围校验，输入框也不会弹回旧值。
+- 修法：`SettingsView` 不再用 `value:format:`，改 `@State timeoutText: String` + `.onSubmit`；`SettingsWindowModel` 新增 `timeoutEditText(_:)`（无千分位、整数不带小数）、`parseTimeoutInput(_:)`（只认十进制数字，空串 / 字母 / 千分位 / 负号 / `nan` → nil）与 `commitTimeoutText(_:)`（能解析就交给 `setTimeoutSeconds`，解析不出同样按拒绝：红字提示 + `timeoutRejectedEditCount + 1`；返回输入框该显示的文本 —— 被拒绝 = 弹回已保存的旧值，接受 = 规范后的新值）。去掉了 `.id(timeoutRejectedEditCount)` 重建输入框的写法（不改视图身份 → 回车被拒后焦点留在框里，可以直接接着改）。
+- 测试：`Tests/TRequestAppTests/SettingsHelperTests.swift` +3（`timeoutEditText` 无千分位 / 兜底 / 小数；`parseTimeoutInput` 合法与 12 种非法输入；`commitTimeoutText` 逐条拒绝并弹回旧值、不写偏好不通知主进程，合法值写盘 + 规范文本）→ App 798、总 2396。
+- 实机（2027-01-01 02:10–02:25，main `2296e9c` 构建，中文 + 英文）：`30303030` → 拒绝 + 红字「超时需为 1–3600 秒之间的数值，未保存。」/ 英文提示、`requestTimeoutSeconds` 不变；`90`/`3600`/`1` 接受并落盘；关掉 helper 再开仍显示已保存值；英文下版本历史动作名（含 `Moved to group: G1 分组` / `Duplicate 3 Items` / `Restored file: …` / `Unknown Action` 原样）与中文反向映射都对。
+
 ### 收尾打磨（#114 `chore/polish-timeout-l10n`）：超时上限校验 + 英文下版本历史动作名映射 + 清测试 warning
 
 - **设置「超时（秒）」加范围（1…3600 秒）**：Core 新增 `RequestTimeoutLimit`（`defaultSeconds 60`、`range 1...3600`、`isAllowed(_:)`、`effective(_:)`）。设置 helper `SettingsWindowModel.setTimeoutSeconds` 对超范围 / 非有限值**拒绝写入**（偏好与 `timeoutSeconds` 不动）+ 双语红字提示（「超时需为 1–3600 秒之间的数值，未保存。」/ "Timeout must be a number between 1 and 3600 seconds. Not saved."），`timeoutRejectedEditCount` 让 `SettingsView` 把输入框弹回已保存的旧值（`.id`）；`storedTimeout` 读旧值走 `effective` 兜底（≤0 / 非有限 → 60，超上限 → 3600，低于下限 → 1）。主进程 4 处读 `requestTimeoutSeconds`（`AppModel` 单发 / SSE / WebSocket 握手、`AppModel+Runner` 批量）统一改走 `RequestTimeoutLimit.effective`——旧偏好里已写入的 `30303030` 不会再让请求几乎永不超时。范围写进 `docs/SETTINGS-HELPER.md` §4 超时行。

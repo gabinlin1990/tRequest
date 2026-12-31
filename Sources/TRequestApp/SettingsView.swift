@@ -11,21 +11,31 @@ struct SettingsView: View {
     @ObservedObject var settings: SettingsWindowModel
     /// 清空 Cookie 的确认弹窗。
     @State private var showClearCookiesConfirm = false
+    /// 超时（秒）输入框里的文本。**不用 `TextField(value:format:)`**：数字格式在键入过程中就会插千分位
+    /// 逗号，光标被挤乱、多打的位被吃掉（实测 `30303030` 变成 `3,030` → 当成 3030 直接存下去，等于绕过校验）。
+    /// 所以这里自己拿字符串：提交（回车）时解析 + 交给 `SettingsWindowModel` 校验，失败就把文本弹回已保存的值。
+    @State private var timeoutText: String = ""
+
+    init(settings: SettingsWindowModel) {
+        self.settings = settings
+        _timeoutText = State(initialValue: SettingsWindowModel.timeoutEditText(settings.timeoutSeconds))
+    }
+
+    /// 提交超时输入框：合法 → 写盘并把文本规范成新值；不合法 → 模型给红字提示，文本弹回旧值（焦点不动）。
+    private func commitTimeoutText() {
+        timeoutText = settings.commitTimeoutText(timeoutText)
+    }
 
     var body: some View {
         Form {
             languageSection
             Section(L10n.t("请求", "Requests")) {
                 LabeledContent(L10n.t("超时（秒）", "Timeout (seconds)")) {
-                    TextField(L10n.t("超时", "Timeout"), value: Binding(
-                        get: { settings.timeoutSeconds },
-                        set: { settings.setTimeoutSeconds($0) }
-                    ), format: .number)
+                    TextField(L10n.t("超时", "Timeout"), text: $timeoutText)
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .frame(width: 64)
-                        // 超范围输入被拒绝后 count +1 → 换一个身份重建输入框，框里弹回已保存的旧值。
-                        .id(settings.timeoutRejectedEditCount)
+                        .onSubmit { commitTimeoutText() }
                 }
                 if let timeoutError = settings.timeoutValidationMessage {
                     Text(timeoutError)

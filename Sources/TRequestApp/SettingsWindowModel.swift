@@ -134,6 +134,41 @@ final class SettingsWindowModel: ObservableObject {
         reportChange(keys: [SettingsHelperKeys.timeoutSeconds])
     }
 
+    /// 超时输入框里显示的文本（**不带千分位**：`String(3600)` = `"3600"`，`Double` 是整数时不带小数）。
+    /// 用 `TextField(value:format: .number)` 时格式会在键入过程中插逗号、把多打的位吃掉
+    /// （实测 `30303030` → `3,030` 被当成 3030 存下去），所以输入框自己拿字符串、用这里的文本。
+    static func timeoutEditText(_ seconds: Double) -> String {
+        let value = RequestTimeoutLimit.effective(seconds)
+        if value == value.rounded() { return String(Int(value)) }
+        return String(value)
+    }
+
+    /// 解析超时输入框的文本 → 秒数：只认十进制数字（可带一个小数点），首尾空白忽略；
+    /// 空串 / 别的字符 → nil。范围校验不在这里做（交给 `setTimeoutSeconds`）。
+    static func parseTimeoutInput(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let allowed = CharacterSet(charactersIn: "0123456789.")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        guard let value = Double(trimmed), value.isFinite else { return nil }
+        return value
+    }
+
+    /// 提交超时输入框的文本（设置页回车时调用）：
+    /// - 解析得出数值 → 走 `setTimeoutSeconds`（合法写盘 + 清提示；超范围拒绝 + 红字提示 + 计数 +1）
+    /// - 解析不出（空 / 非数字）→ 同样按拒绝处理（提示 + 计数 +1，偏好不动）
+    /// 返回输入框应当显示的文本：已保存的值（被拒绝时 = 弹回旧值；接受时 = 规范后的新值）。
+    @discardableResult
+    func commitTimeoutText(_ text: String) -> String {
+        if let value = Self.parseTimeoutInput(text) {
+            setTimeoutSeconds(value)
+        } else {
+            timeoutValidationMessage = timeoutRangeMessage
+            timeoutRejectedEditCount += 1
+        }
+        return Self.timeoutEditText(timeoutSeconds)
+    }
+
     /// 超时输入超范围时的提示文案（双语）。
     var timeoutRangeMessage: String {
         L10n.t(
