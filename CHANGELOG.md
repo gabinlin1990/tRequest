@@ -5,6 +5,38 @@
 
 ## [Unreleased]
 
+### 内存优化二期：响应文本按可见行虚拟化 + 落盘按需读 + 换模式不重建（`perf/render-virtualize`）
+
+用户反馈（2026-12-31 11:45）：「不能应用流式加载来压内存占用吗？还有用完就释放或者暂存到硬盘或者 mmap 之类的技术吗」。复测与数字见 `docs/bench/REPORT-20261231-r3.md`（上一轮 `perf/memory-fix` / `REPORT-20261231-r2.md` 的 32,000 字符上限 +「显示全部」方案被替换）。
+
+**1. 大文本响应按可见行虚拟化 + 显示文本落盘（新 `Sources/TRequestApp/VirtualTextSupport.swift`、`VirtualResponseTextView.swift`；改 `ResponseTextView.swift`、`ResponseTextRenderPolicy.swift`、`ResponsePanelView.swift`）**
+- `ResponseTextRenderPolicy` 改成渲染方式选择：显示文本 ≤ **32,000 字符**仍内联给只读 `NSTextView`（`CodeTextEditor`：字符级选中 / ⌘F / 行号尺 / 右键完全不变）；超过时**不再截断**，改为虚拟化。
+- `AppModel.makeResponseTextViewState`：大文本把显示文本（Raw/Text 的 200,000 字符前缀或 Pretty 结果）UTF-8 写到响应体同目录的显示文件（`.trequest/cache/display-<uuid>.txt` 或系统临时目录的响应缓存目录，atomic + 0600 + `SecureFilePermissions.hardenFile`；遗留按 `ResponseBody.sweepStaleFiles` 24 小时清），**状态里 `text` 置空**，只留 `displayFileURL` + `characterCount`（新增字段）；小文本照旧内联（`characterCount` 默认 = `text.count`）。
+- `VirtualTextLayout`（行/列字节索引）：64 KB 分块顺序读显示文件（一次只留一块 `[UInt8]` + ≤3 字节跨块 UTF-8 carry），按 UTF-8 标量算显示列（CJK/全角 2、组合字符 0、其余 1），支持 LF / CRLF（一个换行）/ 单独 CR、空行、末尾换行不多产行、非法/截断 UTF-8 按 U+FFFD；**超宽逻辑行按 120 列折成多条固定高度显示行**（`VirtualTextLimits.maxColumns`，不劈多字节字符，续行 `isLineStart=false`），所以 195,894 字符的单行 JSON = 1,633 条等高显示行，不需要几百万像素宽的文档视图 / 横向滚动 / 随窗口宽度重建索引。索引只存字节偏移（Pretty 6,500 行 `VirtualTextRow` ≈ 0.66 MB），不保存正文。
+- `VirtualTextDocument`：打开只建索引，`row(at:)` 用 POSIX **`pread`** 只读该行 ≤480 字节并解码（`bytesRead` 计数给单测断言「按行读、不读全文」）；`allText()` / `text(forSelectedRows:)` 只在复制时读需要的内容；持只读 fd，`close()` 幂等、`deinit` 关闭。**不用整文件 mmap**（映射页会驻留 `phys_footprint`，分块 `pread` 只占读缓冲 + 索引，内核页缓存不计 footprint）。
+- `VirtualResponseTextView`（`NSViewRepresentable` + `NSScrollView` + `NSTableView`）：view-based、`rowSizeStyle = .custom` 固定 `rowHeight`（由字体默认行高算）、`intercellSpacing=0`、无表头；只创建可见的几十行 `VirtualTextLineCellView`（行号 label 右对齐 + 等宽正文 label 单行裁切；续行行号留空、`Text` 模式不显示行号）；JSON 高亮按行 `JSONTools.tokenizeRanges` + `CodePalette`（仅 Pretty 且 `isPretty` 时）；行选中浅强调色（`VirtualTextRowView`）；`NSTableView` 多选 + 方向键 + 全选，`⌘C` 复制选中行（空选复制全部），右键菜单「复制选中行 / 复制全部 / 全选」，工具栏「复制」走 `AppModel.fullDisplayedResponseText()`（从显示文件读完整文本，≤200,000 字符）；列宽 = `max(视口宽, 最长行宽 + 行号栏)`（`VirtualTextScrollView.layout` 通知宽度变化）。
+- 去掉了 32k 截断提示条 /「显示全部 / 收起」按钮与相关文案；**完整文本默认显示**。
+
+**2. 换模式 / 换响应不重建视图、用完即释放（`ResponsePanelView.swift`、`ResponseTextView.swift`、`AppModel.swift`、`CodeTextEditor.swift`）**
+- `ResponsePanelView.bodyContent` 三种模式不再各开一个 `RenderedResponseText(...).id(renderIdentity)` 分支（旧写法切模式会重建文本视图 → 200 KB Pretty 切换峰值 B+69.27）：合并成一个 `RenderedResponseText(state:fontSize:highlight:showLineNumbers:wrapsLines:)` 调用（同一 SwiftUI 身份），虚拟化 coordinator 换文件 / 字号时先 `document = nil`（关 fd、丢索引）再按新文件建文档、重载表格并回到顶部；只换高亮 / 行号设置时只重载可见行。
+- `AppModel.replaceResponseTextView(_:)` 成为唯一改 `responseTextView` 的入口：先删旧状态的显示文件再发布；`clearResponseDerivedState()`（换响应 / `response = nil`）、`loadResponseTree()`（切树状）都走它；`deinit` 用 `ownedDisplayFilePath` 兜底删（`@Published` 不能在 deinit 直接读）。
+- `CodeTextEditor.Coordinator.teardown()` 里 `textView?.string = ""` 再断开 delegate，小文本路径清响应 / 换响应时文本存储与高亮属性立即丢掉。
+- 大文本不再把 200k 字符常驻 `responseTextView.text`；显示文件随状态替换 / 清空 / 切树状立刻删除。
+
+**3. 历史窗关窗释放尝试（`HistoryView.swift`）**
+- `HistoryWindow` 的 `onClose` 里显式 `candidate.delegate = nil`、`candidate.contentViewController = nil`、`candidate.contentView = nil` 后再放掉静态 `host`（把 `NSHostingController` → SwiftUI 视图树尽早摘掉）。实测关窗残留无变化（关后 +14.48 MB vs 上轮 +14.56）；vmmap/heap 对比：残留 = 框架映射代码页（`mapped file` +8.6 / `__TEXT` +5.8 / `__LINKEDIT` +1.3 MB）+ CoreSVG 解析 SF Symbol 的进程级缓存（~1.6 MB）+ 堆碎片，非宿主 / 状态引用泄漏，释放对象无法归还。记录在案，不为此重写历史窗列表。
+
+**4. 测量（`docs/bench/REPORT-20261231-r3.md`，Release `4ecc4109…`，屏幕解锁期间 12:00–12:20）**
+- 200 KB JSON：Raw 稳态 **B+8.75~9.95**（修前 B+20.96，完整 195,894 字符）；Pretty 稳态相对 Raw **+3.02**（修前 +21.86，完整 290,914 字符）；Raw→Pretty 切换峰值 **≈0**（修前 +69.27）；「显示全部」路径删除；Raw↔Pretty 反复切有界（119.2↔120.5）；600 行大文本 Raw B+8.30 → Text −0.06。
+- 小响应 / 冷启 / 树状：小 0.5 KB 峰值 B+22.24、稳态 B+16.47（与上轮持平，仍 NSTextView 路径）；树状相对 Raw +15.89（未改，Raw 变轻后显出）；冷启 85.83 / 81.78（2 轮都带 +35 MB 输入法事件，启动路径未改）。
+- 首次响应固定成本拆解（0.5 KB，vmmap+heap）：+17.48 MB = AppKit/TextKit 首次映射代码页（`mapped file` +11.37、`__TEXT` +7.78）、`IOSurface` +6.34、图形层 +7 MB、heap 合计仅 +2.58 MB；大响应虚拟化路径首响应只 B+8.8~9.9（省掉 TextKit 那块）。小响应要再降需把 ≤32k 也改虚拟化视图（会失去字符级选中 / ⌘F），未做。
+- 屏幕 12:22 锁定中断 → 13:26 解锁后补完：GUI 交互复测（点击选中行 + ⇧↓ 扩 3 行 + ⌘C = 3 行文本；PageDown 滚动截图行号 1 → 28–55；右键「复制选中行」= 选中行文本 /「复制全部」= 完整 Pretty 295,090 B；切到另一条请求后虚拟化表格 AX count 归 0、`.trequest/cache/display-*.txt` 1 → 0）；`leaks <pid>` 0 leaks；`--self-test` 12/12（4.67 MB）。
+- **bench v2 适配（`scripts/bench.sh`、`scripts/bench_helper.swift`、`VirtualTextTableView` AX 签名）**：表格暴露 `AXIdentifier=virtual-response-text` + `AXValue=rows=…;lines=…;hash=…`（装载后算一次，读首尾行各 ≤120 列）；helper 新增 `ax-virtual-text` / `ax-wait-virtual-text-minrows` / `ax-wait-virtual-text-hash-change` / `ax-wait-virtual-text-count`；`json_200kb_pretty` 改 raw（等行数 ≥100）/ pretty（等签名哈希变化）两段（删 show_all 段），`mode_switch_cycle` 的 AXTextArea 0/1 改虚拟化表格 count 0/1。
+- **合并 main（bench v2 `da78073` + 双变体 `fd037e6`）后 bench v2 全量（commit `b322820` / 二进制 `ab0f007a…`，3 轮/场景，11 场景全 `ok`，13:35–13:49）对比 #88 基线（`038431d`）**：200 KB Raw steadyΔ **+24.36 → +9.42**（rows 1651，完整 195,894 字符）；Pretty steady 无事件换算 **+45.57 → ≈+15.5**（rows 12534，完整 290,914 字符 / 295,090 B；实测绝对值 80.64 < baseline 100.36 是因该轮 HIToolbox 的 35.1 MB `Malloc Large(empty)` 在 Pretty 时被 allocator 归还，Δ−19.86 是假象）；Pretty 切换瞬时峰值 **+78.47 → +9.44**（无叠加）；模式循环 Pretty peakΔ/steadyΔ **+82.02/+48.88 → +18.46/+18.43**、树状 **+56.24/+37.39 → +28.02/+27.91**、回 Raw **+46.22/+40.58 → +28.26/+27.37**、清空 residual **+35.38 → +26.06**；小请求 +23.76/+18.01（41.4%）、历史窗 +17.14/+14.14（18.2%）持平；冷启 steady 81.33（1/3 命中）、B 98.11；闲时 CPU 0.000 s；图片 steady +36.53（未改，噪声内）。⚠️ 全量首跑 `json_200kb_pretty` 第 2 轮 AX 等待偶发超时（failed，1/3 落盘）；同 commit 同二进制 `--only json_200kb_pretty --runs 3` 重跑 3/3 ok，JSON 用重跑结果替换并注明。详见 REPORT §7 / §6。
+
+**测试**：本分支相对 `be6855b` App 524 → **537**（+13 净增：`ResponseTextRenderPolicyTests` 9 → 4 项（32k 截断 / 显示全部 / 估算 MB / 千分位改为小文本内联、恰好阈值、大文本虚拟化含 emoji、自定义 / 0 / 负阈值）；新 `Tests/TRequestAppTests/VirtualTextSupportTests.swift` **18 项**：行索引 LF/CRLF/单独 CR/空行/末尾换行/跨块边界 `readChunkSize=1..5`/截断 UTF-8、CJK 2 列折行、195,894 字符单行 → 1,633 行守恒、按行 `pread` 只读该行字节、`allText(characterLimit:)`/`close()` 幂等、选中行拼接、视口几何（可见行 ± overscan / 翻页 / maxScrollOffset / 越界）、AppModel 小文本内联、大 Raw 落盘虚拟化 + 只读前缀额度 + 完整读回、大 Pretty 与 `prettyJSON` 逐字节一致并删旧 Raw 文件、Raw↔Pretty 来回只留当前显示文件、换响应 / `response = nil` 删文件、切树状删文件；`JSONEditorSupportTests` 两处大响应断言改为 `characterCount` + `isVirtualized` + `text == ""` + 落盘内容长度，`totalBytesRead` 前缀额度断言保留）；Core 1513 不变；总数 2037 → **2050**。**并入 main（含 `feat/dual-variant-ui` +13 AppVariant / `feat/bench-v2`）后**：Core 1523 + App 550 = **2073 tests** / 99.2 s / 0 失败（`scripts/test.sh`）；`scripts/lint.sh` 0 严重 0 告警；`xcodebuild -scheme TRequestApp -derivedDataPath /tmp/tr-rv-dd build` BUILD SUCCEEDED 0 warning。
+**文档**：本 CHANGELOG、`docs/bench/REPORT-20261231-r3.md` + `docs/bench/b322820-20261231.json`、`docs/MEMORY.md`（R9 改写 + §5.3 两轮复测记录）、`docs/ARCHITECTURE.md`（响应文本渲染策略段）、`docs/ROADMAP.md`（性能收尾行）、`docs/MANUAL-QA.md`（新 Z 组 Z1–Z6 虚拟化响应文本验收）。
+
 ### 双变体构建 / 分发：direct（非沙盒直发，带自更新）vs store（沙盒 + network.client，无更新器）（`feat/dual-variant-ui`）
 
 照 tShot 的双变体做法（参考 `tShot` 的 `feat/dual-variant-a` / `b`）：同一份代码、同一个 bundle id（`io.github.gabinlin1990.trequest`）、同一份 `Config/Info.plist` 版本号，靠编译条件 `TREQUEST_STORE` + 两套 entitlements 区分。

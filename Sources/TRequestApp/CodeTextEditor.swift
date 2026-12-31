@@ -264,6 +264,8 @@ struct CodeTextEditor: NSViewRepresentable {
             highlightWorkItem?.cancel()
             highlightWorkItem = nil
             textView?.delegate = nil
+            // 视图拆除时立刻丢掉文本存储（响应清空 / 换响应时高亮属性和整段文本不再被 NSTextView 牵着）。
+            textView?.string = ""
             NotificationCenter.default.removeObserver(self)
         }
 

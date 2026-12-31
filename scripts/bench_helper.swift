@@ -21,6 +21,14 @@
 //                               轮询等某 AXTextArea 文本长度变化（Pretty 渲染完成）
 //   ax-wait-textarea-count <pid> <count> <timeout_ms> [--since-ns N]
 //                               轮询等 AXTextArea 数量等于 count（切到树状视图时 = 0，切回文本时 = 1）
+//   ax-virtual-text <pid>       虚拟化响应文本表格（AXTable，identifier=virtual-response-text）的
+//                               {count, rows, lines, hash, sig}（AXValue 签名 rows=…;lines=…;hash=…）
+//   ax-wait-virtual-text-minrows <pid> <min_rows> <timeout_ms> [--since-ns N]
+//                               等虚拟化表格出现且显示行数 ≥ min_rows（200KB Raw 渲染完成）
+//   ax-wait-virtual-text-hash-change <pid> <初始 hash> <timeout_ms> [--since-ns N]
+//                               等虚拟化表格签名哈希变化（切 Pretty 渲染完成）
+//   ax-wait-virtual-text-count <pid> <count> <timeout_ms> [--since-ns N]
+//                               等虚拟化表格数量等于 count（切到树状 = 0，切回文本 = 1）
 //   ax-select <pid> <文本>      在侧栏（AXRow）里按静态文本选中一行（AXSelected=true；等价点选该请求）
 //   ax-close-window <pid> <标题子串>
 //                               关闭标题匹配的窗口（AXCloseButton → AXPress）
@@ -271,6 +279,35 @@ func textAreaMaxLenAndHash(_ pid: pid_t) -> (maxLen: Int, count: Int, hash: UInt
         return false
     }
     return (maxLen, count, hash)
+}
+
+/// 虚拟化响应文本表格（`VirtualTextTableView`，AXIdentifier = `virtual-response-text`）的渲染签名：
+/// AXValue = `rows=<显示行数>;lines=<逻辑行数>;hash=<FNV-1a>`。
+func virtualTextInfo(_ pid: pid_t) -> (count: Int, rows: Int, lines: Int, hash: UInt64, signature: String) {
+    var count = 0
+    var maxRows = 0
+    var maxLines = 0
+    var hash: UInt64 = 0
+    var signature = ""
+    let app = appRoot(pid)
+    walkAX(app, maxDepth: 16, maxNodes: 12000) { el, _ in
+        guard axString(el, kAXIdentifierAttribute as String) == "virtual-response-text" else { return false }
+        let value = axString(el, kAXValueAttribute as String) ?? axString(el, kAXDescriptionAttribute as String) ?? ""
+        count += 1
+        if signature.isEmpty || value.count > signature.count { signature = value }
+        for part in value.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            switch kv[0] {
+            case "rows": maxRows = max(maxRows, Int(kv[1]) ?? 0)
+            case "lines": maxLines = max(maxLines, Int(kv[1]) ?? 0)
+            case "hash": hash = UInt64(kv[1]) ?? hash
+            default: break
+            }
+        }
+        return true
+    }
+    return (count, maxRows, maxLines, hash, signature)
 }
 
 func parseOption(_ args: [String], _ name: String) -> String? {
@@ -672,6 +709,66 @@ case "ax-wait-textarea-count":
     var current = 0
     while nowNS() < deadline {
         current = textAreaMaxLength(pid).count
+        if current == expected { matched = true; break }
+        sleepMS(30)
+    }
+    emit(["matched": matched, "rt_ms": Int((Double(nowNS() - sinceNS) / 1_000_000.0).rounded()), "count": current])
+
+case "ax-virtual-text":
+    guard let pid = rest.first.flatMap({ Int32($0) }) else { fail("usage: ax-virtual-text <pid>") }
+    let info = virtualTextInfo(pid)
+    emit(["count": info.count, "rows": info.rows, "lines": info.lines, "hash": String(info.hash), "sig": info.signature])
+
+case "ax-wait-virtual-text-minrows":
+    guard rest.count >= 3, let pid = Int32(rest[0]), let minRows = Int(rest[1]), let timeoutMs = Int(rest[2]) else {
+        fail("usage: ax-wait-virtual-text-minrows <pid> <min_rows> <timeout_ms> [--since-ns N]")
+    }
+    let sinceNS = UInt64(parseOption(rest, "--since-ns") ?? "") ?? nowNS()
+    let deadline = nowNS() + UInt64(timeoutMs) * 1_000_000
+    var matched = false
+    var rows = 0
+    var hash: UInt64 = 0
+    var count = 0
+    while nowNS() < deadline {
+        let info = virtualTextInfo(pid)
+        count = info.count
+        rows = info.rows
+        hash = info.hash
+        if info.count >= 1, info.rows >= minRows { matched = true; break }
+        sleepMS(30)
+    }
+    emit(["matched": matched, "rt_ms": Int((Double(nowNS() - sinceNS) / 1_000_000.0).rounded()), "count": count, "rows": rows, "hash": String(hash)])
+
+case "ax-wait-virtual-text-hash-change":
+    guard rest.count >= 4, let pid = Int32(rest[0]), let initialHash = UInt64(rest[1]), let timeoutMs = Int(rest[3]) else {
+        fail("usage: ax-wait-virtual-text-hash-change <pid> <initial_hash> <unused> <timeout_ms> [--since-ns N]")
+    }
+    let sinceNS = UInt64(parseOption(rest, "--since-ns") ?? "") ?? nowNS()
+    let deadline = nowNS() + UInt64(timeoutMs) * 1_000_000
+    var matched = false
+    var newRows = 0
+    var newHash: UInt64 = 0
+    var count = 0
+    while nowNS() < deadline {
+        let info = virtualTextInfo(pid)
+        count = info.count
+        newRows = info.rows
+        newHash = info.hash
+        if info.count >= 1, info.hash != 0, info.hash != initialHash { matched = true; break }
+        sleepMS(30)
+    }
+    emit(["matched": matched, "rt_ms": Int((Double(nowNS() - sinceNS) / 1_000_000.0).rounded()), "count": count, "new_rows": newRows, "new_hash": String(newHash)])
+
+case "ax-wait-virtual-text-count":
+    guard rest.count >= 3, let pid = Int32(rest[0]), let expected = Int(rest[1]), let timeoutMs = Int(rest[2]) else {
+        fail("usage: ax-wait-virtual-text-count <pid> <count> <timeout_ms> [--since-ns N]")
+    }
+    let sinceNS = UInt64(parseOption(rest, "--since-ns") ?? "") ?? nowNS()
+    let deadline = nowNS() + UInt64(timeoutMs) * 1_000_000
+    var matched = false
+    var current = 0
+    while nowNS() < deadline {
+        current = virtualTextInfo(pid).count
         if current == expected { matched = true; break }
         sleepMS(30)
     }
