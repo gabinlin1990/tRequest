@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### CI 远端转绿：en_US runner 上 4 个不绿 / 环境相关测试（`fix/ci-green`，只改测试）
+
+上一轮 `test` / `bench-headless` 在 `macos-15-intel` 上一直红（`ScriptStdlibTests` 修完后又换别的用例）。拿到 runner 后的 run `52949210292`（`c82f3b7`：2354 tests / 2 failures）与 `52965731518`（`4ccd4b7`：2365 tests / 3 failures = 2 个用例 + SidebarTree 两条断言）逐条定位：**产品代码没问题，4 个都是测试自己依赖环境 / 时序**。
+
+- **`SidebarTreeTests.testRowsAreStableAcrossSections`（locale）**：集合名「甲」「乙」，断言顺序 `甲 < 乙`——`ProjectStore.listCollections` 用 `localizedStandardCompare`，顺序随 locale 走（本机 zh_CN 甲<乙，runner en_US 乙<甲 → 实测 `["乙","G","B1","甲","A1"]`）。改测试用 ASCII 名「Alpha」「Beta」（任何 locale 顺序一致，本机用 `-AppleLocale en_US` 实测过 flip）；测的是行顺序 / 第二个集合 depth 从 0 起，不是中文排序（同一文件里别的用例按 id 取集合，不受影响）。
+- **`WatchdogSupportTests.testWatchdogProbeExcludesHelperLikeProcessWithSameExecutablePath`（真实子进程时序）**：以前复制 `/bin/sh` 到临时目录 + `sh -c 'sleep 30' --settings-helper` 起「同路径子进程」；但 `sh` 会立刻 exec 成 `/bin/sleep`（实测 <15ms，可执行路径变掉 → 最后一个 `isMainProcessRunning(helperFlag: "--other-flag")` 返回 false），新版 macOS（27）上复制出来的系统平台二进制还会被 AMFI 杀（~20ms SIGKILL，本机同样只是抢时间才过）。改用**当前测试进程自己**当「同路径的另一个进程」：读自己 `proc_pidpath` / argv，用 argv 里确实存在的一项当 helper 标志（→ 不算主进程）、一个不存在的标志（→ 算主进程），再覆盖 hintPid 路径不符走全表扫描 / 无 hintPid / 路径不同 三种情况；不起子进程、不依赖时间。
+- **`GitClientTests.testProjectGitignoreExcludesTrequestDirectory`（本机 hostname）**：夹具隔离了 `~/.gitconfig`（`GIT_CONFIG_GLOBAL=/dev/null`），提交却指望 git 从 hostname 自动识别身份——hostname 是 `bogon` 这种无域名主机时 commit 挂在「Author identity unknown」。给该用例的项目仓库写本地 `user.name` / `user.email`（和 `makeRepo` 一致）。CI runner 上本来能自动识别（所以远端没红），本机跑 `scripts/test.sh` 会挂。
+- **`NetworkTLSTests` 的 `TLSServer` 启动超时 10s → 30s + 重试一次（x86 慢机）**：run `52968224793`（`be3f70a`，前两条修完后的 run：2365 tests / 1 failure = 只剩这个）`testMTLSFailsWithoutClientCertificate` 等 python3 打印端口 10 秒没等到（同名 `TLSServer.start` 报「TLS 服务没起来：」；同 run 其余 11 个 TLS 用例全过）。x86 runner 首次起 python3 实测就要 3.7s（本机 <0.3s），那次三个 job 并发机器忙（`test.sh` 277.6s，平时 180s）。放宽到 30s、起不来再重试一次；本机 NetworkTLSTests 12/12 绿（2.8s）。
+- **本地验证（worktree）**：`bash scripts/test.sh` 2365 项 0 失败（Core 1593 + App 772）；`bash scripts/lint.sh` 严重 0 告警 0；`xcodebuild -scheme TRequestApp -destination 'platform=macOS' build` BUILD SUCCEEDED 0 warning。
+- **远端验证**：`52970123733`（`e52c96c`，#105 的 push 把它在覆盖率步骤取消）：test job 的单测（6m03s，2365 项全过）与 lint 步骤已 success、app-build success；完整绿的是 run [`52972378449`](https://github.com/gabinlin1990/tRequest/actions/runs/52972378449)（`34d25cb`，含 #105 QA 的 JSON 树改动）：**test 12m43s**（`test.sh` 2372 项 0 失败 181.7s + lint + 覆盖率上传）、**app-build 9m57s**、**bench-headless 14m26s**（`严格检查通过：ok=3`：`test_suite` 2372/0 failures/362.4s、`self_test` 12/12 · footprint 2.33 MB · peak RSS 7.71 MB、`core_json_200kb` prettyJSON 92.79 ms / max RSS 10.79 MB；8 GUI + 2 新场景 skipped）。三个 job 全 success，workflow 绿。
+
 ### 实机 QA 走查 + 修复（`chore/qa-polish`）：JSON 树行文字截断 + 树键盘导航 + toast 无障碍
 
 功能冻结后的「交互打磨 / bug 修复」：按 `docs/MANUAL-QA.md` 实机走查新 UI（欢迎页 / 最近项目、分组树渲染、虚拟化 Raw / Pretty、树状视图、设置 helper、版本历史窗、历史窗、GraphQL / WebSocket 模式、入门引导、英文切换）→ 报告 [`docs/QA-REPORT-20261231.md`](docs/QA-REPORT-20261231.md)（21:17 屏幕锁定后停手，未走查清单在报告 §1）。
