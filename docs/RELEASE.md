@@ -129,7 +129,7 @@ RELEASE_VERSION=0.2.0 bash scripts/make-release.sh --notes-file <说明文件>
 ### appcast 托管地址（App 内更新器要查的）
 
 - GitHub：`https://github.com/gabinlin1990/tRequest/releases/latest/download/appcast.json`（所以 `appcast.json` 必须作为 Release 资产上传，`release.sh` 已经把它放进 `RELEASE_ASSETS`）
-- 仓库名目前按 `gabinlin1990/tRequest` 写（用户 GitHub 是 `gabinlin1990`）；**GitHub 仓库还没建**，建好后核对 `scripts/release.conf` 的 `REPO` 和更新器里的源地址。
+- 仓库 `gabinlin1990/tRequest` 已建（public，2026-12-31 发 v0.1.0 时核对过）：`scripts/release.conf` 的 `REPO` 与 `UpdateSupport.swift` 的源地址一致；`appcast.json` 已随 v0.1.0 上传，地址可用。
 
 ### Gitee 镜像
 
@@ -186,14 +186,14 @@ curl -fsSL https://github.com/gabinlin1990/tRequest/releases/latest/download/ins
 
 ### 待用户 / 发版时做
 
-- [ ] 确认 `origin`（`https://github.com/gabinlin1990/tRequest.git`）仓库已建好且有 push 权限；核对 `scripts/release.conf` 的 `REPO`（改名要同步 `UpdateSupport.swift`）
-- [ ] `gh auth status` 确认 `gh` 已登录 `gabinlin1990`（对本仓库有写权限）
+- [x] 确认 `origin`（`https://github.com/gabinlin1990/tRequest.git`）仓库已建好且有 push 权限；核对 `scripts/release.conf` 的 `REPO`（改名要同步 `UpdateSupport.swift`）——2026-12-31 已核对：仓库 public、origin main 与 `UpdateSupport.swift` 都是 `gabinlin1990/tRequest`
+- [x] `gh auth status` 确认 `gh` 已登录 `gabinlin1990`（对本仓库有写权限）
 - [ ] 备份 `~/.config/trequest/appcast-signing-key`（丢了就没法再给已安装用户发可验签的更新）
 - [ ] 真机验收（`docs/ROADMAP.md` §6 的 checklist；本轮发布准备全程未启动 GUI）
-- [ ] 用 `bash scripts/release.sh --dry-run` 过一遍，再 `bash scripts/release.sh --yes`（会升版本 / 归档 CHANGELOG 与 RELEASE_NOTES / 提交 `release: vX.Y.Z` / 打 tag `vX.Y.Z` / push main 与 tag / `gh release create` 上传 zip 与 appcast.json）
-- [ ] 发版后下载 GitHub Release 的 `appcast.json` / zip 核对 sha256 与验签（应用内更新实测要等第一个 Release 存在后做）
-- [ ] 决定要不要 Gitee 镜像：要的话由用户建仓后填 `GITEE_REPO`（当前 `scripts/release.conf` 留空）、放 `~/.config/trequest/gitee-token`、确认 SSH 可推；不填则只发 GitHub
-- [ ] 确认首个版本号：`Config/Info.plist` 现在是 `0.1.0`（build 1）
+- [x] 用 `bash scripts/release.sh --dry-run` 过一遍，再 `bash scripts/release.sh`（会升版本 / 归档 CHANGELOG 与 RELEASE_NOTES / 提交 `release: vX.Y.Z` / 打 tag `vX.Y.Z` / push main 与 tag / `gh release create` 上传 zip 与 appcast.json）——2026-12-31 已发 `v0.1.0`（release 提交 `6fbbf7b`；此前的占位版本 0.1.0 先降到 0.0.9 再由脚本升到 0.1.0，因为脚本只允许目标版本严格大于当前版本）
+- [x] 发版后下载 GitHub Release 的 `appcast.json` / zip 核对 sha256 与验签：公网 `appcast.json` 用仓库公钥 Ed25519 验签 `true`；zip（10709869 B）sha256 = `d8cd532dc2a962797a4caed98c6133011e17b2cc6349af4ece8225ab3cdbb6e7` = 内嵌在 `install.sh` / `appcast.json` 的值 = GitHub API 资产 digest；应用内更新 GUI（AppUpdaterUI）**未实测**（见下方注）
+- [x] 决定要不要 Gitee 镜像：本次（v0.1.0）**不镜像**，只发 GitHub（`GITEE_REPO=""`，`appcast.json` 无 `zipMirrors`、`install.sh` 无 Gitee 回退）；以后要镜像由用户建仓后填 `GITEE_REPO`、放 `~/.config/trequest/gitee-token`、确认 SSH 可推
+- [x] 确认首个版本号：用户定首次公开版本 = `0.1.0`（`Config/Info.plist` `0.1.0` build 1）
 
 ## 7) Developer ID 公证（评估，待用户定）
 

@@ -19,14 +19,14 @@
 | **0.2.0** | 效率与生态 | 把「Core 已做完、差一层 App 皮」的全部接完，形成完整可用的效率套件 | SSE、OpenAPI / Postman / 代码生成、OAuth2 + 自定义 HTTP 凭证、网络设置、多级变量 + secret + 继承（**这五块 Core 或 Core+App 已在 main，随 0.2 发版**）+ 补 App UI：Runner UI + 报告导出（增值）、变量 / 继承 / secret 编辑 UI、请求级超时 / 重定向编辑 UI、GraphQL Core + UI、Postman `pm.*` 垫片、代码生成预览 / 另存、响应大小上限、记住上次打开的项目、变量自动补全 | WebSocket / gRPC / Git 面板 / CLI / i18n / Cookie Jar / CI / 覆盖率 / 性能收尾（→ 0.3）；付费墙代码（PRD §四：现在不写） |
 | **0.3.0** | 第三版：深度与工程化 | 协议深度 + 工程化 + 质量债收尾，做到「能进 CI、能长期维护」 | WebSocket、gRPC 评估 / 实验、本地版本历史（Git 面板 UI 已撤，Core Git 保留）、CLI runner、i18n（zh-Hans + en）、Cookie Jar、保存响应示例、Insomnia 导入、CI + 覆盖率 + 静态检查、性能 / 记忆收尾（P0-E 残留、大 body 快照、辅助窗复用、AppModel 拆分）、质量审计 P2/P3、无障碍完善、Developer ID 公证评估 | 团队协作 / 云同步 / RPA / 压测 / 跨平台（PRD §三 永远不做） |
 
-### 0.1 发布门槛 checklist（全勾才发 0.1.0）
+### 0.1 发布门槛 checklist（已发 0.1.0：2026-12-31）
 
-- [ ] `bash scripts/test.sh` 全绿（按 CHANGELOG 记录 1369；发版前实跑一次）
-- [ ] §6 真机验收 checklist 全过（含 SSE 行；开发环境无 GUI，必须补）
+- [x] `bash scripts/test.sh` 全绿：发版时（`release.sh` 内实跑）2372 项全绿（Core 1593 + App 779），0 warning
+- [ ] §6 真机验收 checklist 全过（含 SSE 行；开发环境无 GUI，必须补）——**未全过**：`docs/QA-REPORT-20261231.md` 走查了大部分新 UI，仍有未走查清单（报告 §1）
 - [ ] 沙盒版实机验证：Keychain 主密钥弹授权 / vault 容器路径 / `TREQUEST_PROJECT_PATH` / 文件书签 / 沙盒下 `--self-test`
 - [ ] GUI 基准补齐（`docs/bench/`：锁屏态无窗口部分已测，窗口 / 交互部分待解锁后测）
-- [ ] `bash scripts/make-release.sh` 产物装到 `/Applications` 再走一遍；更新器对真实 GitHub Release 验一次
-- [ ] 版本号 `Config/Info.plist`（现 `0.1.0` build 1）+ CHANGELOG / `docs/RELEASE_NOTES.md` 定稿 + tag / Release + appcast 上传
+- [x] `bash scripts/make-release.sh --variant direct` 产物安装验证：**公网下载的 `install.sh`** + **公网下载的 zip**（10709869 B，sha256 `d8cd…`）用 `--local-zip` 装到临时目录（`/tmp/tr-release-install`，不装 `/Applications` 避开同 bundle id 多副本冲突）→ 版本 0.1.0 / `TRequestVariant=direct` / 无 `app-sandbox` / Hardened Runtime / Team 47P7D42GZW / `codesign --verify --deep --strict` OK / quarantine 0 / 带 watchdog LaunchAgent plist；纯网络路径（`install.sh` 自己 curl GitHub）在本机限速 ~20–30 KB/s 下两次都撞上脚本的 `--max-time 300`（第一次 300 s 时 6.2 MB / 10.7 MB 超时；第二次 280 s 时 5.5 MB）→ 网络环境问题（慢链路 300 s 偏紧，遗留）；更新器对真实 GitHub Release 的 appcast：公网 appcast.json 用仓库公钥 Ed25519 验签 `true`；AppUpdaterCore 0.2.0 无界面跑通「本地回环签名 appcast（0.1.1，zip 带 quarantine）→ 验签 → 下载 → SHA-256 → 验签新包 → 替换 0.1.0 副本 → 清 quarantine → 备份 0.1.0」；**应用内 GUI 自更新（AppUpdaterUI 面板「下载并安装」+ 新版本启动后 watchdog 重新登记）未验**（发版时屏幕锁定，见发版报告）
+- [x] 版本号 `Config/Info.plist`（`0.1.0` build 1）+ CHANGELOG / `docs/RELEASE_NOTES.md` 定稿 + tag / Release + appcast 上传：release 提交 `6fbbf7b`，tag `v0.1.0`，GitHub Release <https://github.com/gabinlin1990/tRequest/releases/tag/v0.1.0>（`tRequest-0.1.0.zip` sha256 `d8cd532dc2a962797a4caed98c6133011e17b2cc6349af4ece8225ab3cdbb6e7` / `appcast.json` sha256 `f994e9907f416fd1f35f3c9834901897eb21ac477323b7aecb4bcb3a4ec22f2e` / `install.sh` sha256 `f07f4e883d0d8046aa9a8c6ffce5fb086bbf1019c46061b3f56429168368eb54`）；Gitee 未镜像（`GITEE_REPO=""`）
 
 ### 0.2 清单（效率与生态）
 
@@ -240,7 +240,7 @@
 
 | 项 | 优先级 | 来源 |
 |---|---|---|
-| **首版发不发 0.1.0 / 何时发**（现在 `Config/Info.plist` 是 `0.1.0` build 1，还没有任何 tag / Release） | P0（待用户定） | 用户 |
+| ~~首版发不发 0.1.0 / 何时发~~ | ✅ 已定并已发（2026-12-31，GitHub Release `v0.1.0`，direct；见 §0.1 checklist） | 用户 |
 | 公证：现阶段 PRD 定「Apple Development 签名 + Hardened Runtime，不公证，有 Developer ID 再升级」 | P2（待用户定） | PRD 头部 · `docs/RELEASE.md` |
 | Gitee 镜像（`scripts/release.conf` 的 `GITEE_REPO` 留空，`GITEE_TOKEN_FILE` 指向 `~/.config/trequest/gitee-token`） | P2 | 用户 |
 | 沙盒版（`scripts/make-release.sh`）实机验证：凭证 vault 落容器 `~/Library/Containers/io.github.gabinlin1990.trequest/Data/…`、`TREQUEST_PROJECT_PATH` 被沙盒挡、文件授权书签 | P0（发版前） | 架构§0/§2 |
@@ -251,8 +251,8 @@
 
 | # | 事项 | 选项 | 影响 | 出处 |
 |---|---|---|---|---|
-| 1 | 首个版本 0.1.0 发不发、何时发 | A 走完 §0.1 发布门槛后发；B 再攒 | 决定 tag / GitHub Release / `appcast.json` 何时出现；更新器要有第一个 Release 才真正可验 | §3.10 · §0 0.1 checklist |
-| 2 | Gitee 镜像 | A 只发 GitHub（现在 `GITEE_REPO=""`）；B 建 Gitee 仓、填 `GITEE_REPO` + 放令牌 | 填了才会推 Gitee 并把镜像地址写进 `appcast.json` 的 `zipMirrors` | §3.10 · `docs/RELEASE.md` |
+| 1 | ~~首个版本 0.1.0 发不发、何时发~~ | ✅ 已定：用户定 0.1.0 首发，2026-12-31 已发 GitHub Release `v0.1.0`（direct） | `appcast.json` 已在 Release 资产里（`releases/latest/download/appcast.json`） | §3.10 · §0 0.1 checklist |
+| 2 | Gitee 镜像 | ✅ 本次已定：只发 GitHub（`GITEE_REPO=""` 未镜像）；以后 B 建 Gitee 仓、填 `GITEE_REPO` + 放令牌 | 填了才会推 Gitee 并把镜像地址写进 `appcast.json` 的 `zipMirrors` | §3.10 · `docs/RELEASE.md` |
 | 3 | Developer ID 公证 | A 维持现状（Apple Development + Hardened Runtime，不公证）；B 付费会员 + Developer ID Application 证书 + 改 `make-release.sh` 后公证 | 只影响首次打开的 Gatekeeper 提示；选 B 要先确认「有没有付费 Apple Developer Program 会员」（仓库无记录） | `docs/NOTARIZATION.md` · §3.10 |
 | 4 | 付费墙 / license 校验的切点 | 现在是「发版稳定前不写 paywall」（PRD §四） | 何时开始对增值功能收费 | §3.6 · PRD §四 |
 | 5 | cURL `-u user:pass` 明文 Authorization 怎么办 | A 维持现状（有警告，仍写进项目 JSON）；B 改成「新建凭证引用」 | 安全 vs 方便 | `docs/SECURITY.md` · §8 L6 |
