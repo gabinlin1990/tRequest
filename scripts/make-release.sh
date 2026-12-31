@@ -7,8 +7,9 @@
 #   direct（默认，非沙盒直发）: entitlements Config/tRequest.direct.entitlements（无 app-sandbox；保留 AppUpdater 自更新）。
 #          产物 build/release/tRequest.app、build/release/tRequest-<版本>.zip、build/release/appcast.json
 #          （GitHub / Gitee 发布渠道照旧；签名默认 Apple Development，以后可换 Developer ID）。
+#          bundle 内含 Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist（进程守护，见 docs/WATCHDOG.md）。
 #   store（App Store，沙盒）: entitlements tRequest.entitlements（app-sandbox + network.client + user-selected + bookmarks）；
-#          编译注入 -D TREQUEST_STORE（更新器入口编译期整体裁剪：菜单 / 设置 / 自动检查都没有）。
+#          编译注入 -D TREQUEST_STORE（更新器入口 / 进程守护编译期整体裁剪：菜单 / 设置 / 自动检查 / LaunchAgent 都没有）。
 #          只本地打包出 build/store-release/tRequest-<版本>-store.zip，不生成 appcast、不发布 GitHub/Gitee。
 #          release.sh --variant store 也只做本地打包（强制 skip-publish）。
 # 更新说明 / appcast history 的唯一出处：docs/RELEASE_NOTES.md（面向用户，功能 / 修复 / 优化）
@@ -173,6 +174,17 @@ cp Config/AppIcon.icns "${CONTENTS}/Resources/AppIcon.icns"
 /usr/libexec/PlistBuddy -c "Add :TRequestVariant string ${VARIANT}" "${CONTENTS}/Info.plist" >/dev/null 2>&1 \
   || /usr/libexec/PlistBuddy -c "Set :TRequestVariant ${VARIANT}" "${CONTENTS}/Info.plist"
 
+# 进程守护 LaunchAgent（仅 direct）：SMAppService.agent 要求 plist 在 Contents/Library/LaunchAgents/<label>.plist，
+# 且必须在签名之前放进去（签名封存 bundle 内容；之后再加文件 codesign --verify --deep --strict 会失败）。store 不放。
+WATCHDOG_LABEL="io.github.gabinlin1990.trequest.watchdog"
+WATCHDOG_PLIST_SRC="Config/${WATCHDOG_LABEL}.plist"
+if [ "$VARIANT" = "direct" ]; then
+  [ -f "$WATCHDOG_PLIST_SRC" ] || { echo "找不到进程守护 LaunchAgent plist：${WATCHDOG_PLIST_SRC}" >&2; exit 1; }
+  mkdir -p "${CONTENTS}/Library/LaunchAgents"
+  cp "$WATCHDOG_PLIST_SRC" "${CONTENTS}/Library/LaunchAgents/${WATCHDOG_LABEL}.plist"
+  plutil -lint "${CONTENTS}/Library/LaunchAgents/${WATCHDOG_LABEL}.plist" >/dev/null
+fi
+
 # ---------- 签名 ----------
 TEAM="${TREQUEST_DEVELOPMENT_TEAM:-47P7D42GZW}"
 if [ "$VARIANT" = "store" ]; then
@@ -239,6 +251,21 @@ if [ "$VARIANT" = "store" ]; then
     printf '%s\n' "$STORE_UPDATER_STRINGS" | head -5 >&2
     exit 1
   fi
+  # 进程守护（direct-only）必须已在编译期整体裁剪：bundle 里没有 LaunchAgents plist，二进制没有守护符号 / 字符串
+  if [ -e "${APP}/Contents/Library/LaunchAgents" ]; then
+    echo "发布校验失败：store 产物不应包含 Contents/Library/LaunchAgents（进程守护只给 direct）" >&2
+    exit 1
+  fi
+  if [ -n "$(nm "$STORE_BINARY" 2>/dev/null | grep -E 'WatchdogAgent|WatchdogController|WatchdogLoop' || true)" ]; then
+    echo "发布校验失败：store 产物二进制仍含进程守护符号（检查 -DTREQUEST_STORE 与 #if !TREQUEST_STORE）" >&2
+    exit 1
+  fi
+  STORE_WATCHDOG_STRINGS="$(strings "$STORE_BINARY" | grep -E 'TREQUEST_WATCHDOG_AGENT|trequest\.watchdog' || true)"
+  if [ -n "$STORE_WATCHDOG_STRINGS" ]; then
+    echo "发布校验失败：store 产物二进制仍含进程守护字符串（环境变量 / LaunchAgent 标签）" >&2
+    printf '%s\n' "$STORE_WATCHDOG_STRINGS" | head -5 >&2
+    exit 1
+  fi
 else
   # direct：非沙盒，不得带 app-sandbox（也不该带沙盒专属的 network.client / user-selected / bookmarks 键）
   if grep -q "com.apple.security.app-sandbox" <<<"$SIGN_ENTITLEMENTS"; then
@@ -248,6 +275,25 @@ else
   fi
   if grep -q "com.apple.security.network.client" <<<"$SIGN_ENTITLEMENTS"; then
     echo "发布校验失败：direct 产物 entitlements 不应含沙盒专属的 com.apple.security.network.client（检查 ${ENTITLEMENTS}）" >&2
+    exit 1
+  fi
+  # direct：进程守护 LaunchAgent plist 必须在 bundle 内（位置 / Label / BundleProgram 与代码常量一致），
+  # 且二进制里确实带守护入口（环境变量名）——否则打包后 SMAppService.agent 找不到 plist，守护静默失效。
+  WATCHDOG_PLIST_DST="${APP}/Contents/Library/LaunchAgents/${WATCHDOG_LABEL}.plist"
+  if [ ! -f "$WATCHDOG_PLIST_DST" ]; then
+    echo "发布校验失败：direct 产物缺少进程守护 plist（${WATCHDOG_PLIST_DST}）" >&2
+    exit 1
+  fi
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :Label' "$WATCHDOG_PLIST_DST" 2>/dev/null || true)" != "$WATCHDOG_LABEL" ]; then
+    echo "发布校验失败：LaunchAgent plist 的 Label 不是 ${WATCHDOG_LABEL}" >&2
+    exit 1
+  fi
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$WATCHDOG_PLIST_DST" 2>/dev/null || true)" != "Contents/MacOS/${PROJECT_NAME}" ]; then
+    echo "发布校验失败：LaunchAgent plist 的 BundleProgram 不是 Contents/MacOS/${PROJECT_NAME}" >&2
+    exit 1
+  fi
+  if [ -z "$(strings "${APP}/Contents/MacOS/${PROJECT_NAME}" | grep -F 'TREQUEST_WATCHDOG_AGENT' || true)" ]; then
+    echo "发布校验失败：direct 产物二进制里找不到守护入口环境变量 TREQUEST_WATCHDOG_AGENT" >&2
     exit 1
   fi
 fi

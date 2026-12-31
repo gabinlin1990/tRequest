@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  进程守护 LaunchAgent（direct 变体专用；store 变体不打包这份 plist）。
+
+  打包脚本（scripts/build-app.sh / scripts/make-release.sh）把它拷进
+  tRequest.app/Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist，
+  App 运行时用 SMAppService.agent(plistName:) 登记 / 注销（见 Sources/TRequestApp/WatchdogController.swift）。
+
+  - BundleProgram：同一个二进制（Contents/MacOS/tRequest），靠环境变量 TREQUEST_WATCHDOG_AGENT=1 进入守护（watchdog）模式，
+    不初始化 NSApplication，只跑 1 秒一跳的判定循环（Sources/TRequestApp/WatchdogAgent.swift）。
+  - KeepAlive：守护进程本身常驻（它负责拉起崩溃的主进程；正常退出时主进程会注销这个 agent 把它停掉）。
+  - ThrottleInterval：守护自身异常退出时 launchd 的重启限速（10 秒）。
+  - LimitLoadToSessionType：只在 Aqua（图形登录会话）里跑，ssh / 后台会话不拉起。
+  常量与代码一致性由 Tests/TRequestCoreTests/ProcessWatchdogTests.swift 校验。
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.github.gabinlin1990.trequest.watchdog</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/tRequest</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>TREQUEST_WATCHDOG_AGENT</key>
+		<string>1</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>

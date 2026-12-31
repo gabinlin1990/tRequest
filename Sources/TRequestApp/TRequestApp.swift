@@ -7,6 +7,14 @@ import TRequestCore
 @main
 enum TRequestLauncher {
     static func main() {
+        #if !TREQUEST_STORE
+        // 进程守护（direct 变体）：launchd 的 LaunchAgent（`SMAppService.agent`）用同一二进制 +
+        // 环境变量 `TREQUEST_WATCHDOG_AGENT=1` 拉起 → 进守护（watchdog）循环，不建 NSApplication、
+        // 不跑 CLI / 自检 / 迁移。必须放在最前面（见 WatchdogAgent.swift、docs/WATCHDOG.md）。
+        if WatchdogAgent.shouldRun() {
+            WatchdogAgent.runAndExit()
+        }
+        #endif
         // 命令行：`trequest run …` / `trequest --version` / `--help`（见 CLIEntry.swift）。
         if let code = CLIEntry.runIfRequested(arguments: CommandLine.arguments) {
             exit(code)
@@ -307,11 +315,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        // 进程守护（direct 变体）：写 running 标记、手动启动清零崩溃计数、按版本登记 LaunchAgent。
+        // 必须在这里（CLI / `--self-test` 已在入口退出，不会走到这）；见 WatchdogController.swift、docs/WATCHDOG.md。
+        #if !TREQUEST_STORE
+        WatchdogController.shared.applicationDidFinishLaunching()
+        #endif
         // 更新：默认**不**在启动时自动检查（冷启不联网）；用户打开「自动检查更新」后才延迟 1.5 秒检查
         //（24h 内最多一次；失败静默）。手动「检查更新…」随时可用——见 UpdateSupport.swift
         // store 变体没有更新器（不编译、不排自动检查）。
         #if !TREQUEST_STORE
         AppUpdaterSupport.scheduleAutoCheckAfterLaunch()
+        #endif
+    }
+
+    /// 正常退出（⌘Q / 菜单退出 / 更新替换的 terminate）：删 running 标记 + 注销 LaunchAgent →
+    /// 守护看到「没有标记」不拉起。崩溃 / `kill -9` 走不到这里，标记残留 → 被守护拉起（见 docs/WATCHDOG.md）。
+    func applicationWillTerminate(_ notification: Notification) {
+        #if !TREQUEST_STORE
+        WatchdogController.shared.applicationWillTerminate()
         #endif
     }
 

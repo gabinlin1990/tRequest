@@ -107,6 +107,9 @@ jobs:
           if codesign -d --entitlements - build/tRequest.app 2>&1 | grep -q com.apple.security.app-sandbox; then
             echo "direct 变体不应带 app-sandbox" >&2; exit 1
           fi
+          # 进程守护 LaunchAgent plist 必须在 bundle 内（SMAppService.agent 要求的位置）
+          test -f build/tRequest.app/Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist
+          plutil -lint build/tRequest.app/Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist
 
       - name: 打包 store 变体 build/tRequest-store.app（bash scripts/build-app.sh --variant store）
         run: bash scripts/build-app.sh --variant store
@@ -120,6 +123,13 @@ jobs:
           grep -q com.apple.security.network.client <<<"$ENT"
           if nm build/tRequest-store.app/Contents/MacOS/tRequest | grep -q AppUpdaterSupport; then
             echo "store 变体不应含 AppUpdaterSupport 符号" >&2; exit 1
+          fi
+          # 进程守护是 direct-only：store 包不得有 LaunchAgents 目录 / 守护符号
+          if [ -e build/tRequest-store.app/Contents/Library/LaunchAgents ]; then
+            echo "store 变体不应包含进程守护 LaunchAgent plist" >&2; exit 1
+          fi
+          if nm build/tRequest-store.app/Contents/MacOS/tRequest | grep -qE 'WatchdogAgent|WatchdogController|WatchdogLoop'; then
+            echo "store 变体不应含进程守护符号" >&2; exit 1
           fi
 
       - name: 上传 tRequest.app artifact（保留 7 天）

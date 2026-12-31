@@ -102,6 +102,7 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 - 发版说明（面向用户）：`docs/RELEASE_NOTES.md`
 - 发布与更新（签名 / 打包 / appcast）：`docs/RELEASE.md`
 - 双变体分发（direct 非沙盒 / store 沙盒、旧沙盒数据迁移）：`docs/DISTRIBUTION.md`
+- 进程守护（direct 变体，主进程异常退出后自动恢复）：`docs/WATCHDOG.md`
 - 公证评估（Developer ID / 待定）：`docs/NOTARIZATION.md`
 - gRPC 评估（结论：暂不做）：`docs/GRPC.md`
 - CI 与静态检查：`docs/CI.md`
@@ -313,6 +314,10 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
 - **依赖调试（仅 DEBUG 构建）**：`-TREQUESTAppcastURL http://127.0.0.1:.../appcast.json` 指到本机假更新源（只认回环地址）；本地 ad-hoc 构建（`build-app.sh`）在 DEBUG 下允许安装同样 ad-hoc 的新包。Release 构建保持 fail-closed。
 - **仅 direct 变体**：store 变体（`-D TREQUEST_STORE`）把 `UpdateSupport.swift` 与菜单 / 设置 / 启动自动检查都编译期裁掉，不带更新入口、不检查更新（见 `docs/DISTRIBUTION.md`）。
 - `Config/Info.plist` 不需要 `SUFeedURL`（更新参数都在代码里）。发版签名 / appcast / 上传见 `docs/RELEASE.md`。
+
+## 进程守护（direct 变体）
+
+direct 版**默认开启**「主进程异常退出后自动重新打开」（设置 →「进程守护」可关）：崩溃或被强制退出（含 `kill -9`）后，由系统 `launchd`（`SMAppService.agent`）登记的轻量守护（同二进制 watchdog 模式，不初始化界面）自动冷启动主进程；**正常退出（⌘Q）、更新替换、关机 / 注销不会拉起**。60 秒内异常退出 3 次会暂停自动恢复（下次手动启动清零）；**重新打开只是普通冷启动**，不恢复未完成的请求 / 草稿 / 连接。store 变体不含守护、没有这个设置项。机制、文件位置、关闭与卸载见 [`docs/WATCHDOG.md`](docs/WATCHDOG.md)。
 
 ## 开源与许可证
 

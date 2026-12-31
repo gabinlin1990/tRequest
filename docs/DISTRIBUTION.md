@@ -11,6 +11,7 @@ tRequest 用**一份代码、一个可执行目标**产出两个分发变体（�
 | 编译条件 | 无（默认） | `-DTREQUEST_STORE`（`-Xswiftc -DTREQUEST_STORE`） |
 | entitlements | `Config/tRequest.direct.entitlements`（空 dict，**无** `app-sandbox`） | `tRequest.entitlements`：`app-sandbox` + `network.client` + `files.user-selected.read-write` + `files.bookmarks.app-scope` |
 | 自更新（AppUpdater） | 保留：菜单「tRequest → 检查更新…」、启动自动检查（默认关）、设置 →「更新」区 | **编译期整体裁剪**：`UpdateSupport.swift` 整文件在 `#if !TREQUEST_STORE` 里；菜单 / 启动自动检查 / 设置更新区 = `#if !TREQUEST_STORE`；store 二进制没有自有更新器符号与签名域 / 更新源字符串 |
+| 进程守护（异常退出后自动恢复） | 保留：主进程崩溃 / `kill -9` 后由 `launchd`（`SMAppService.agent` + 同二进制 watchdog 模式）自动冷启动；bundle 内含 `Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist`；设置 →「进程守护」开关（默认开）。详见 [`docs/WATCHDOG.md`](WATCHDOG.md) | **编译期整体裁剪**：`TRequestCore/App/ProcessWatchdog.swift`、`Sources/TRequestApp/WatchdogAgent.swift`、`WatchdogController.swift` 都在 `#if !TREQUEST_STORE` 里；无 LaunchAgent plist、无守护符号 / 字符串、设置里没有「进程守护」分区 |
 | 网络 | 非沙盒不限制（请求照常） | 保留 `network.client`（API 客户端核心功能）+ 用户选择文件 / 书签权限 |
 | 数据 / 偏好位置 | 真实用户目录：`~/Library/Preferences/io.github.gabinlin1990.trequest.plist`、`~/Library/Application Support/tRequest/vault/` | App Sandbox 容器：`~/Library/Containers/io.github.gabinlin1990.trequest/Data/...` |
 | 本地开发构建 | `bash scripts/build-app.sh --variant direct`（默认）→ `build/tRequest.app` | `bash scripts/build-app.sh --variant store` → `build/tRequest-store.app` |
@@ -64,9 +65,14 @@ bash scripts/release.sh --variant store --dry-run
 - 两个变体共同：无 `com.apple.security.get-task-allow`、Hardened Runtime（flags 带 `runtime`）、
   `codesign --verify --deep --strict` 通过；非 ad-hoc 时校验 `TeamIdentifier=47P7D42GZW` + `Authority=Apple Development`。
 - direct：entitlements **不得**含 `com.apple.security.app-sandbox`，也不得含沙盒专属的 `network.client`。
+- direct：额外断言 bundle 内有 `Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist`
+  （`Label` = `io.github.gabinlin1990.trequest.watchdog`、`BundleProgram` = `Contents/MacOS/tRequest`、`plutil -lint` 通过）、
+  二进制里能找到守护入口环境变量 `TREQUEST_WATCHDOG_AGENT`（plist 在**签名之前**放进 bundle，否则封存后验签失败）。
 - store：entitlements 必须含 `app-sandbox`、`network.client`、`files.user-selected.read-write`、
   `files.bookmarks.app-scope`；二进制无 `AppUpdaterSupport` 符号、无 `tRequest-appcast-v1` /
-  `gabinlin1990/tRequest/releases` / `gitee.com/api/v5` 字符串。
+  `gabinlin1990/tRequest/releases` / `gitee.com/api/v5` 字符串；且**没有** `Contents/Library/LaunchAgents` 目录、
+  二进制无 `WatchdogAgent` / `WatchdogController` / `WatchdogLoop` 符号、无 `TREQUEST_WATCHDOG_AGENT` /
+  `trequest.watchdog` 字符串（进程守护 direct-only，见 [`docs/WATCHDOG.md`](WATCHDOG.md)）。
 
 ## 旧沙盒容器数据迁移（direct 首次启动）
 
@@ -99,7 +105,7 @@ bash scripts/release.sh --variant store --dry-run
 
 ## 校验清单（提交前）
 
-- `bash scripts/test.sh`：`AppVariantSupportTests` 13 项 + `AppDataMigratorTests` 10 项（加既有测试共 2060 项）。
+- `bash scripts/test.sh`：`AppVariantSupportTests` 13 项 + `AppDataMigratorTests` 10 项 + `WatchdogSupportTests` 20 项 + `ProcessWatchdogTests` 19 项（加既有测试共 2212 项：Core 1581 + App 631，rebase 到 main `665e793` 后）。
 - `bash scripts/lint.sh` 0 失败 0 告警。
 - CI `app-build` job 两个变体都构建：direct → `build/tRequest.app`（断言 `TRequestVariant=direct`、无 app-sandbox）；
   store → `build/tRequest-store.app`（断言 `TRequestVariant=store`、有 app-sandbox + network.client、无 `AppUpdaterSupport` 符号）。
@@ -108,5 +114,6 @@ bash scripts/release.sh --variant store --dry-run
 ```bash
 codesign -d --entitlements - build/tRequest-store.app 2>&1 | grep -E 'app-sandbox|network.client'
 codesign -d --entitlements - build/tRequest.app 2>&1 | grep app-sandbox   # 应无命中
+ls build/tRequest.app/Contents/Library/LaunchAgents   # direct 应有 watchdog plist；store 没有该目录
 /usr/libexec/PlistBuddy -c 'Print :TRequestVariant' build/tRequest.app/Contents/Info.plist
 ```
