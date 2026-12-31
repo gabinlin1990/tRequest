@@ -42,14 +42,50 @@ extension AppModel {
 
     // MARK: - 采集
 
+    /// 版本快照的后台串行队列：同一个 `VersionHistoryStore` 的 capture 都在这条队列上排队（不并发写）。
+    private static let versionSnapshotQueue = DispatchQueue(
+        label: "io.github.gabinlin1990.trequest.versionSnapshot",
+        qos: .utility
+    )
+
     /// 抓一条版本快照（内容与最近一条一致时返回 nil，不会重复建）。
     /// - Parameters:
     ///   - action: 生成原因（时间线显示；自动保存类合并时要求同名 action）。
     ///   - coalescable: 自动保存类：窗口内合并进最近一条，不新增条目。
+    ///
+    /// 线程模型（`versionSnapshotCapturesInBackground == true` 时）：
+    /// - `coalescable`（自动保存，发请求成功 / 编辑防抖后触发）：丢给后台串行队列，**立即返回 nil**，
+    ///   不在主线程扫盘 / 哈希 / 写 blob（基准 `93a9800` 里发请求后主线程同步抓快照是 RT 与峰值的一部分）；
+    ///   完成后回主线程刷新 `versionSnapshotCount` / `versionRevision`；
+    /// - 显式动作：仍在主线程要结果（调用方马上用），但经同一条队列 `sync` 与后台任务互斥。
     @discardableResult
     func captureVersionSnapshot(action: String, coalescable: Bool = false) -> VersionSnapshot? {
         guard let versionStore, store != nil else { return nil }
-        let snapshot = versionStore.capture(action: action, coalescable: coalescable, now: versionHistoryClock())
+        let now = versionHistoryClock()
+        guard versionSnapshotCapturesInBackground else {
+            let snapshot = versionStore.capture(action: action, coalescable: coalescable, now: now)
+            refreshVersionSummary()
+            if snapshot != nil {
+                versionRevision += 1
+            }
+            return snapshot
+        }
+        let box = VersionStoreBox(versionStore)
+        if coalescable {
+            Self.versionSnapshotQueue.async { [weak self] in
+                _ = box.store.capture(action: action, coalescable: true, now: now)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.refreshVersionSummary()
+                    self.versionRevision += 1
+                }
+            }
+            return nil
+        }
+        var snapshot: VersionSnapshot?
+        Self.versionSnapshotQueue.sync {
+            snapshot = box.store.capture(action: action, coalescable: false, now: now)
+        }
         refreshVersionSummary()
         if snapshot != nil {
             versionRevision += 1
@@ -169,4 +205,11 @@ extension AppModel {
         }
         return report
     }
+}
+
+
+/// 把 `VersionHistoryStore` 交给后台串行队列用的盒子（所有访问都经 `versionSnapshotQueue` 串行化）。
+private final class VersionStoreBox: @unchecked Sendable {
+    let store: VersionHistoryStore
+    init(_ store: VersionHistoryStore) { self.store = store }
 }

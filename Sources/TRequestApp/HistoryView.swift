@@ -330,14 +330,7 @@ struct HistoryView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let text = bodyInfo.text, !text.isEmpty {
-                CodeTextEditor(
-                    text: .constant(text),
-                    fontSize: editorFontSize,
-                    isEditable: false,
-                    highlight: .none,
-                    showLineNumbers: false,
-                    wrapsLines: true
-                )
+                HistoryTextBlock(text: text, fontSize: editorFontSize)
                 .frame(height: min(160, max(56, CGFloat(text.split(separator: "\n", omittingEmptySubsequences: false).count) * 17 + 16)))
                 .overlay(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -377,14 +370,7 @@ struct HistoryView: View {
                 }
                 subTitle(L10n.t("响应预览", "Response Preview"))
                 if let preview = entry.responsePreview, !preview.isEmpty {
-                    CodeTextEditor(
-                        text: .constant(preview),
-                        fontSize: editorFontSize,
-                        isEditable: false,
-                        highlight: .none,
-                        showLineNumbers: false,
-                        wrapsLines: true
-                    )
+                    HistoryTextBlock(text: preview, fontSize: editorFontSize)
                     .frame(minHeight: 80, maxHeight: 260)
                     .overlay(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -484,6 +470,29 @@ struct HistoryView: View {
         }
         _ = model.deleteHistoryEntry(id: id)
         syncSelection()
+    }
+}
+
+/// 历史详情里的只读文本块（请求体 / 响应预览）。
+///
+/// 不用 `CodeTextEditor`：历史窗只需要只读、可选中、折行的纯文本，`NSTextView`（TextKit 1 + 布局）
+/// 在第一次打开历史窗时会拉起整套 TextKit 初始化并且关窗后不归还（MEMORY §5.3 历史窗关后 +14 MB）。
+/// SwiftUI `Text` 走 CoreText 轻量排版，关窗即释放。
+struct HistoryTextBlock: View {
+    let text: String
+    let fontSize: Double
+
+    var body: some View {
+        ScrollView {
+            Text(text)
+                .font(.system(size: fontSize, design: .monospaced))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
     }
 }
 

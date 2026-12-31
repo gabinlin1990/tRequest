@@ -517,6 +517,10 @@ final class AppModel: ObservableObject {
     var versionHistoryPolicy: VersionHistoryPolicy = .default
     /// 可注入时钟（单测控制自动保存合并窗口 / 保留年龄；默认 `Date.init`）。
     var versionHistoryClock: () -> Date = Date.init
+    /// 自动保存类快照（`coalescable`）走后台串行队列，不阻塞主线程（扫盘 + sha256 + 写 blob）。
+    /// 显式动作（打开项目 / 保存 / 删除前 / 撤销 / 恢复 …）仍在主线程同步抓，结果马上可用；
+    /// 单测想同步断言自动保存快照时把它设 false。
+    var versionSnapshotCapturesInBackground = true
     /// 当前项目的快照总数（侧栏「版本历史」条 / 窗口统计用；捕获后轻量刷新）。
     @Published var versionSnapshotCount = 0
     /// 最近一次快照时间（同上）。

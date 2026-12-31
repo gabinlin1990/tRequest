@@ -246,6 +246,30 @@ func textAreaMaxLength(_ pid: pid_t) -> (maxLen: Int, count: Int) {
     return (maxLen, count)
 }
 
+/// 最大 AXTextArea 的长度 + 内容 FNV-1a 哈希（用于「文本内容变了」的等待；默认渲染上限下 Raw 与 Pretty 长度相同）。
+func textAreaMaxLenAndHash(_ pid: pid_t) -> (maxLen: Int, count: Int, hash: UInt64) {
+    var maxLen = 0
+    var count = 0
+    var hash: UInt64 = 0
+    let app = appRoot(pid)
+    walkAX(app, maxDepth: 14, maxNodes: 6000) { el, _ in
+        guard axRole(el) == "AXTextArea" else { return false }
+        let v = axString(el, kAXValueAttribute as String) ?? ""
+        count += 1
+        let len = v.utf16.count
+        if len > maxLen || (len == maxLen && len > 0 && hash == 0) {
+            maxLen = len
+            var h: UInt64 = 0xcbf29ce484222325
+            for u in v.utf16 {
+                h = (h ^ UInt64(u)) &* 0x100000001b3
+            }
+            hash = h
+        }
+        return false
+    }
+    return (maxLen, count, hash)
+}
+
 func parseOption(_ args: [String], _ name: String) -> String? {
     guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
     return args[i + 1]
@@ -593,6 +617,30 @@ case "ax-wait-textarea-change":
         sleepMS(30)
     }
     emit(["matched": matched, "rt_ms": Int((Double(nowNS() - sinceNS) / 1_000_000.0).rounded()), "new_len": newLen])
+
+case "ax-textarea-hash":
+    guard let pid = rest.first.flatMap({ Int32($0) }) else { fail("usage: ax-textarea-hash <pid>") }
+    let r = textAreaMaxLenAndHash(pid)
+    emit(["hash": String(r.hash), "max_len": r.maxLen, "count": r.count])
+
+case "ax-wait-textarea-hash-change":
+    guard rest.count >= 4, let pid = Int32(rest[0]), let initialHash = UInt64(rest[1]), let timeoutMs = Int(rest[3]) else {
+        fail("usage: ax-wait-textarea-hash-change <pid> <initial_hash> <try_len_unused> <timeout_ms> [--since-ns N]")
+    }
+    let sinceNS = UInt64(parseOption(rest, "--since-ns") ?? "") ?? nowNS()
+    let deadline = nowNS() + UInt64(timeoutMs) * 1_000_000
+    var matched = false
+    var newLen = 0
+    var newHash: UInt64 = initialHash
+    while nowNS() < deadline {
+        let r = textAreaMaxLenAndHash(pid)
+        newLen = r.maxLen
+        newHash = r.hash
+        if newHash != initialHash && newLen > 0 { matched = true; break }
+        sleepMS(30)
+    }
+    emit(["matched": matched, "rt_ms": Int((Double(nowNS() - sinceNS) / 1_000_000.0).rounded()),
+          "new_len": newLen, "new_hash": String(newHash)])
 
 case "ax-wait-textarea-minlen":
     guard rest.count >= 3, let pid = Int32(rest[0]), let minLen = Int(rest[1]), let timeoutMs = Int(rest[2]) else {

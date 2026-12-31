@@ -92,4 +92,42 @@ final class UpdaterConfigTests: XCTestCase {
         XCTAssertFalse(session.isAutoCheckDue(now: now.addingTimeInterval(3600)))
         XCTAssertTrue(session.isAutoCheckDue(now: now.addingTimeInterval(25 * 3600)))
     }
+
+    /// 启动自动检查更新**默认关**（冷启不联网、不拉起 CFNetwork ~30 MB 驻留）：
+    /// 首次运行（偏好快照还没落盘）→ `prepareAutoCheckPreference` 写入「不再提醒 / 不自动检查」并返回 false；
+    /// 之后用户在设置里打开 → 偏好落盘 `autoRemindersDisabled = false` → 返回 true，且不再被覆盖。
+    func testAutoCheckDefaultsOffOnFirstRunAndRespectsUserChoice() {
+        let suiteName = "tRequest.update.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 首次运行：没快照 → 默认关 + 写快照
+        XCTAssertFalse(AppUpdaterSupport.prepareAutoCheckPreference(defaults: defaults))
+        XCTAssertFalse(AppUpdaterSupport.isAutoCheckEnabled(defaults: defaults))
+        let configuration = AppUpdaterSupport.makeConfiguration(defaults: defaults)
+        XCTAssertNotNil(defaults.data(forKey: configuration.preferencesKey), "首次运行应落盘默认偏好快照")
+
+        // 再跑一次仍是关，不会反复写
+        XCTAssertFalse(AppUpdaterSupport.prepareAutoCheckPreference(defaults: defaults))
+
+        // 用户打开「自动检查更新」→ 下次启动照常自动检查
+        AppUpdaterSupport.setAutoCheckEnabled(true, defaults: defaults)
+        XCTAssertTrue(AppUpdaterSupport.isAutoCheckEnabled(defaults: defaults))
+        XCTAssertTrue(AppUpdaterSupport.prepareAutoCheckPreference(defaults: defaults))
+
+        // 用户关掉 → 又回到不自动检查
+        AppUpdaterSupport.setAutoCheckEnabled(false, defaults: defaults)
+        XCTAssertFalse(AppUpdaterSupport.isAutoCheckEnabled(defaults: defaults))
+        XCTAssertFalse(AppUpdaterSupport.prepareAutoCheckPreference(defaults: defaults))
+    }
+
+    /// 用户之前已经打开了自动检查（旧版本留下的偏好快照 `autoRemindersDisabled = false`）→ 不会被默认关覆盖。
+    func testAutoCheckExistingUserPreferenceIsPreserved() {
+        let suiteName = "tRequest.update.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        AppUpdaterSupport.setAutoCheckEnabled(true, defaults: defaults)
+        XCTAssertTrue(AppUpdaterSupport.prepareAutoCheckPreference(defaults: defaults))
+        XCTAssertTrue(AppUpdaterSupport.isAutoCheckEnabled(defaults: defaults))
+    }
 }

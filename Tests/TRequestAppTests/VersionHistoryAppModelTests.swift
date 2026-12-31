@@ -52,6 +52,8 @@ final class VersionHistoryAppModelTests: XCTestCase {
         let model = AppModel(preferences: defaults)
         model.versionHistoryClock = { clock.now }
         model.versionHistoryPolicy = policy
+        // 单测要立刻断言快照数：自动保存快照走同步路径（生产默认走后台队列，见 captureVersionSnapshot）。
+        model.versionSnapshotCapturesInBackground = false
         return model
     }
 
@@ -404,5 +406,53 @@ final class VersionHistoryAppModelTests: XCTestCase {
         XCTAssertEqual(model.versionSnapshotCount, 1)
         XCTAssertEqual(model.versionSnapshots().count, 1)
         XCTAssertEqual(model.versionStore?.projectRootURL.standardizedFileURL, rootB.standardizedFileURL)
+    }
+
+    // MARK: - 后台快照（自动保存不阻塞主线程）
+
+    /// 生产默认：自动保存类快照（`coalescable`）丢后台队列，`persistDraft(announce:false)` 立刻返回；
+    /// 后台完成后回主线程刷新 `versionSnapshotCount` / `versionSnapshots()`。
+    func testAutosaveSnapshotRunsInBackgroundAndRefreshesSummary() async throws {
+        let root = makeTemporaryDirectory()
+        try createProject(root)
+        let clock = TestClock()
+        let model = makeModel(clock: clock)
+        model.versionSnapshotCapturesInBackground = true
+        model.openOrCreateProject(at: root)
+        model.newRequest()
+        let baseCount = model.versionSnapshots().count
+
+        model.draftName = "后台改名"
+        clock.advance(30)
+        XCTAssertTrue(model.persistDraft(announce: false))
+
+        let deadline = Date().addingTimeInterval(3)
+        while model.versionSnapshots().count == baseCount && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let after = model.versionSnapshots()
+        XCTAssertEqual(after.count, baseCount + 1, "后台队列应把自动保存快照写完")
+        XCTAssertEqual(after.first?.action, "自动保存")
+        XCTAssertEqual(model.versionSnapshotCount, after.count, "完成后主线程刷新快照计数")
+    }
+
+    /// 显式动作（⌘S 保存请求）即使开了后台模式也同步拿到快照（与后台任务经同一串行队列互斥）。
+    func testExplicitSaveSnapshotStaysSynchronousInBackgroundMode() throws {
+        let root = makeTemporaryDirectory()
+        try createProject(root)
+        let clock = TestClock()
+        let model = makeModel(clock: clock)
+        model.versionSnapshotCapturesInBackground = true
+        model.openOrCreateProject(at: root)
+        model.newRequest()
+        let baseCount = model.versionSnapshots().count
+
+        model.draftName = "显式保存"
+        clock.advance(10)
+        XCTAssertTrue(model.persistDraft(announce: true))
+        let after = model.versionSnapshots()
+        XCTAssertEqual(after.count, baseCount + 1, "显式保存的快照同步落盘")
+        XCTAssertEqual(after.first?.action, "保存请求")
+        XCTAssertEqual(model.versionSnapshotCount, after.count)
     }
 }
