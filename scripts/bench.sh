@@ -15,15 +15,29 @@
 #   口径说明：allocator 保留（Malloc Large (empty)）与 SwiftUI/AppKit 一次性缓存不还给 OS 的部分都算在
 #   residual 里 —— residual ≈ 0 才是真回落；`leaks` 报 0 只说明没有泄漏，不等于内存已还给系统。
 #
-# 场景（保留 v1 的 10 个、全部改写成四段口径；新增 mode_switch_cycle）：
+# 场景（保留 v1 的 10 个、全部改写成四段口径；新增 mode_switch_cycle；r4 起追加 settings_helper / watchdog）：
 #   cold_idle / open_demo_project / send_local_request / json_200kb_pretty / mode_switch_cycle /
-#   history_window / idle_cpu_10s / image_preview_1200x800 + 无窗口 test_suite / self_test / core_json_200kb
+#   history_window / idle_cpu_10s / image_preview_1200x800 / settings_helper / watchdog
+#   + 无窗口 test_suite / self_test / core_json_200kb
 #
 # 释放动作（released 那一步做什么）：
 #   - 响应类（send_local_request / json_200kb_pretty / mode_switch_cycle / image_preview_1200x800）：
 #     在侧栏选中另一条请求（AXRow AXSelected=true）→ 响应区回到「还没有响应」（等同用户点别的请求：response = nil）。
 #   - history_window：AXPress 关窗按钮（AXCloseButton）→ 窗口数回到 1。
-#   - cold_idle / open_demo_project / idle_cpu_10s：没有释放动作，released = null。
+#   - settings_helper：AXPress helper 窗口关窗按钮 → helper 进程退出（等 2s 后采主进程 released）。
+#   - cold_idle / open_demo_project / idle_cpu_10s / watchdog：没有释放动作（released = null）。
+#
+# 进程守护（direct 变体默认开，docs/WATCHDOG.md）：每个 GUI 场景用 bench_helper 的 `quit`（NSRunningApplication.terminate，
+# 等价 ⌘Q）正常退出 app —— 正常退出删 running 标记 + 注销 LaunchAgent；SIGTERM/SIGKILL 不跑 willTerminate / atexit，
+# 会留下 running 标记被守护 3 秒后重新拉起。bench 自己启动的每个 app 实例都这样收尾。
+#
+# r4 追加的两个场景（schemaVersion 仍是 2，只在 scenarios 里多两项 + 各自的数值扩展字段，旧字段不变）：
+#   - settings_helper：主进程 baseline → 菜单「设置…」拉起 --settings-helper 子进程 → 主进程打开窗口期间 peak / steady、
+#     helper 自身 footprint / RSS / CPU → 关 helper 窗口（AXCloseButton）→ helper 进程退出 → 主进程 released
+#     （residual_delta_mb / recovered_percent）；再开/关 2 轮（cycle2_* / cycle3_*，helpers_distinct_pids）看主进程是否累计上涨。
+#   - watchdog：主进程 baseline（launchd 按 io.github.gabinlin1990.trequest.watchdog 拉起的守护 agent 同时在跑）→
+#     采样 agent 自身 footprint / RSS / CPU（10s）→ 正常退出（quit）→ 等 6s 确认 agent 注销、running 标记清掉、
+#     没有拉起新主进程 → 重启 app（peak / steady 四段）→ 确认守护 agent 重新拉起（agent_recreate_ms / pid 换新）。
 #
 # 说明：
 #   - footprint = phys_footprint（proc_pid_rusage，和「活动监视器内存」同口径），RSS 只作参考。
@@ -138,7 +152,13 @@ cleanup() {
   local pid
   if [[ -n "${SAMPLER_PID:-}" ]]; then kill -TERM "$SAMPLER_PID" 2>/dev/null || true; fi
   for pid in "${APP_PIDS[@]:-}"; do
-    if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      # 异常退出路径也先正常退出（否则 watchdog running 标记残留会把 app 重新拉起）；helper 还没编出来时退回 SIGTERM。
+      if [[ -n "${HELPER:-}" && -x "${HELPER:-}" ]]; then
+        "$HELPER" quit "$pid" 4000 >/dev/null 2>&1 || true
+      fi
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
   done
   if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
   rm -rf "$TMP"
@@ -468,7 +488,7 @@ if wanted core_json_200kb; then run_core_micro; fi
 
 # --- GUI 场景 ---
 
-GUI_NAMES=(cold_idle open_demo_project send_local_request json_200kb_pretty mode_switch_cycle history_window idle_cpu_10s image_preview_1200x800)
+GUI_NAMES=(cold_idle open_demo_project send_local_request json_200kb_pretty mode_switch_cycle history_window idle_cpu_10s image_preview_1200x800 settings_helper watchdog)
 
 skip_gui() { # <note>
   local n
@@ -497,14 +517,79 @@ spawn_app() { # [project path]
 stop_app() {
   local pid="${1:-$APP_PID}"
   [[ -z "$pid" ]] && return 0
-  kill -TERM "$pid" 2>/dev/null || true
+  kill -0 "$pid" 2>/dev/null || return 0
+  # 正常退出（NSRunningApplication.terminate → applicationWillTerminate / atexit）：direct 变体开着进程守护时，
+  # 只有正常退出删 running 标记 + 注销 LaunchAgent；SIGTERM / SIGKILL 会留标记，3 秒后守护把 app 重新拉起。
+  "$HELPER" quit "$pid" 6000 > /dev/null 2>&1 || true
   local k
-  for k in $(seq 1 60); do
+  for k in $(seq 1 40); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.05
   done
   kill -KILL "$pid" 2>/dev/null || true
   sleep 0.1
+}
+
+# ---- 进程发现（settings-helper 子进程 / watchdog agent / 主进程）----
+
+# 当前 APP_PID 的 settings-helper 子进程 pid（Process 直起 → ppid = 主进程；命令行带 --settings-helper）
+helper_child_pid() {
+  local c args
+  for c in $(pgrep -P "$APP_PID" 2>/dev/null || true); do
+    args="$(ps -o command= -p "$c" 2>/dev/null || true)"
+    case "$args" in *--settings-helper*) echo "$c"; return 0 ;; esac
+  done
+  return 1
+}
+
+wait_helper_pid() { # <timeout_ms> → 输出 pid
+  local n=$(( $1 / 20 + 1 )) i p
+  for i in $(seq 1 "$n"); do
+    if p="$(helper_child_pid)"; then echo "$p"; return 0; fi
+    sleep 0.02
+  done
+  return 1
+}
+
+wait_pid_gone() { # <pid> <timeout_ms>
+  local pid="$1" n=$(( ${2:-5000} / 20 + 1 )) i
+  for i in $(seq 1 "$n"); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.02
+  done
+  return 1
+}
+
+# launchd 管理的守护 agent pid（空的 = 没登记 / 没在跑）
+watchdog_agent_pid() {
+  launchctl list 2>/dev/null | awk '$3 == "io.github.gabinlin1990.trequest.watchdog" && $1 ~ /^[0-9]+$/ { print $1; exit }'
+}
+
+watchdog_label_registered() {
+  launchctl list 2>/dev/null | awk '$3 == "io.github.gabinlin1990.trequest.watchdog" { n++ } END { print (n > 0) ? 1 : 0 }'
+}
+
+wait_watchdog_pid() { # <timeout_ms> → 输出 agent pid
+  local n=$(( $1 / 50 + 1 )) i p
+  for i in $(seq 1 "$n"); do
+    if p="$(watchdog_agent_pid)"; then echo "$p"; return 0; fi
+    sleep 0.05
+  done
+  return 1
+}
+
+# 主进程（非 helper、非 agent，不带 --settings-helper）：argv 路径里带 tRequest.app/Contents/MacOS/tRequest
+app_main_pids() {
+  ps -axo pid=,command= | awk 'index($0, "tRequest.app/Contents/MacOS/tRequest") > 0 && index($0, "--settings-helper") == 0 { print $1 }'
+}
+
+# 守护 agent 进程数（同一二进制 watchdog 模式：argv 是相对的 Contents/MacOS/tRequest，无参数）
+watchdog_agent_count() {
+  ps -axo command= | awk '$0 == "Contents/MacOS/tRequest" { n++ } END { print n + 0 }'
+}
+
+watchdog_marker_present() {
+  [[ -f "$HOME/Library/Application Support/tRequest/watchdog/running.json" ]] && echo 1 || echo 0
 }
 
 wait_window() { # <min-count> [timeout_ms] → 输出 rt_ms
@@ -1078,6 +1163,210 @@ run_gui_image() {
   write_scenario "$name" ok "本地 /image（1200×800 PNG，132 KB）：baseline=静置稳态；peak=AXPress「发送请求」起 6s 窗口 50ms 轮询取 max（轮询 200 为完成信号）；steady=200 后等 2s（让缩略图解码）再采 2s 中位；released=侧栏选中「${OTHER_REQUEST_NAME}」清空响应后等 2s 再采 2s 中位"
 }
 
+# ---- r4 追加：settings-helper 开关 / watchdog 进程守护 ----
+
+# 触发应用菜单「设置…」（⌘, 同一个入口：SettingsHelperBridge.show → 按需拉起 --settings-helper 子进程）。
+# 输出 "<helper_pid> <proc_rt_ms> <window_rt_ms>"：proc=按下菜单项→helper 进程出现（ppid=主进程、argv 带 --settings-helper），
+# window=按下菜单项→helper 的 AX/CG 窗口出现。
+open_settings_helper() {
+  "$HELPER" ax-menu "$APP_PID" "设置…" > "$TMP/settings-menu.json" || return 1
+  [[ "$(jget "$TMP/settings-menu.json" 'd["pressed"]')" == "True" ]] || return 1
+  local pressed; pressed="$(jget "$TMP/settings-menu.json" 'd["pressed_ns"]')"
+  local hpid; hpid="$(wait_helper_pid 8000)" || return 1
+  local proc_ns proc_ms
+  proc_ns="$("$HELPER" now-ns)"
+  proc_ms=$(( (proc_ns - pressed) / 1000000 ))
+  "$HELPER" wait-window "$hpid" 10000 --since-ns "$pressed" --min-count 1 > "$TMP/settings-win.json" || return 1
+  [[ "$(jget "$TMP/settings-win.json" 'd["matched"]')" == "True" ]] || return 1
+  local win_ms; win_ms="$(jget "$TMP/settings-win.json" 'd["rt_ms"]')"
+  printf '%s %s %s\n' "$hpid" "$proc_ms" "$win_ms"
+}
+
+# 关 helper 窗口（AXCloseButton）→ helper 进程退出（窗口生命周期 = helper 生命周期）；输出关窗→进程消失 ms。
+close_settings_helper() { # <helper_pid>
+  local hpid="$1"
+  local t0; t0="$("$HELPER" now-ns)"
+  # 窗口标题跟 L10n：默认「设置」，切过 English 是 "Settings"；两个都试。
+  if ! "$HELPER" ax-close-window "$hpid" "设置" > "$TMP/settings-close.json" 2>/dev/null; then
+    if ! "$HELPER" ax-close-window "$hpid" "Settings" > "$TMP/settings-close.json" 2>/dev/null; then
+      return 1
+    fi
+  fi
+  [[ "$(jget "$TMP/settings-close.json" 'd["closed"]')" == "True" ]] || return 1
+  wait_pid_gone "$hpid" 8000 || return 1
+  local t1; t1="$("$HELPER" now-ns)"
+  echo $(( (t1 - t0) / 1000000 ))
+}
+
+run_gui_settings_helper() {
+  local name=settings_helper
+  mkdir -p "$RESULTS/$name.runs"
+  local i
+  for i in $(seq 1 "$RUNS"); do
+    local proj="$TMP/proj-settings-$i"
+    copy_demo_project "$proj"
+    spawn_app "$proj" || return 1
+    wait_window 1 20000 > /dev/null || { stop_app; return 1; }
+    restore_frontmost
+    settle_baseline || { stop_app; return 1; }
+    local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
+
+    # --- cycle 1：打开设置（拉起 helper）→ 主进程 peak / steady + helper 自身 footprint → 关窗 → helper 退出 → 主进程 released
+    start_sampler "$TMP/sh-open-sample.json" 3000
+    local info hpid proc_ms win_ms
+    info="$(open_settings_helper)" || { stop_sampler; stop_app; return 1; }
+    hpid="$(echo "$info" | awk '{print $1}')"
+    proc_ms="$(echo "$info" | awk '{print $2}')"
+    win_ms="$(echo "$info" | awk '{print $3}')"
+    stop_sampler
+    local main_peak
+    main_peak="$(python3 "$STATS" max "$TMP/sh-open-sample.json")" || { stop_app; return 1; }
+
+    "$HELPER" sample "$hpid" 2000 200 > "$TMP/sh-helper-sample.json" || { stop_app; return 1; }
+    local h_steady h_peak h_rss h_cpu h_cpuk
+    h_steady="$(python3 "$STATS" median "$TMP/sh-helper-sample.json")"
+    h_peak="$(python3 "$STATS" max "$TMP/sh-helper-sample.json")"
+    h_rss="$(python3 "$STATS" rss "$TMP/sh-helper-sample.json")"
+    h_cpu="$(jget "$TMP/sh-helper-sample.json" 'd["cpu_delta_s"]')"
+    h_cpuk="$(jget "$TMP/sh-helper-sample.json" 'd["cpu_peak_pct"]')"
+
+    sleep "$STEADY_WAIT_S"
+    local main_steady
+    main_steady="$(measure_window "$TMP/sh-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+    local main_rss; main_rss="$(python3 "$STATS" rss "$TMP/sh-steady.json")"
+
+    local close_ms
+    close_ms="$(close_settings_helper "$hpid")" || { stop_app; return 1; }
+    sleep "$RELEASE_WAIT_S"
+    local released1
+    released1="$(measure_window "$TMP/sh-released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
+
+    # --- cycle 2、3：再开/关各一轮（每次新 helper 进程），记录关窗后主进程 footprint 看是否累计上涨
+    local cyc2="" cyc3="" h2="" h3="" c2="" c3="" cpid="" cclose="" rm="" uniq="$hpid" distinct=1
+    for cyc in 2 3; do
+      info="$(open_settings_helper)" || { stop_app; return 1; }
+      cpid="$(echo "$info" | awk '{print $1}')"
+      case " $uniq " in *" $cpid "*) ;; *) uniq="$uniq $cpid"; distinct=$((distinct + 1)) ;; esac
+      "$HELPER" sample "$cpid" 2000 200 > "$TMP/sh-helper-$cyc.json" || { stop_app; return 1; }
+      cclose="$(close_settings_helper "$cpid")" || { stop_app; return 1; }
+      sleep "$RELEASE_WAIT_S"
+      rm="$(measure_window "$TMP/sh-released-$cyc.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
+      if [[ "$cyc" == 2 ]]; then
+        cyc2="$rm"; c2="$cclose"; h2="$(python3 "$STATS" median "$TMP/sh-helper-$cyc.json")"
+      else
+        cyc3="$rm"; c3="$cclose"; h3="$(python3 "$STATS" median "$TMP/sh-helper-$cyc.json")"
+      fi
+    done
+    local leftover=0
+    if helper_child_pid > /dev/null 2>&1; then leftover=1; fi
+    local helper_windows; helper_windows="$(jget "$TMP/settings-win.json" 'd["ax_windows"]')"
+    stop_app
+    mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
+      baseline_mb="$base_fp" peak_mb="$main_peak" steady_mb="$main_steady" released_mb="$released1" \
+      rt_ms="$win_ms" helper_proc_rt_ms="$proc_ms" rss_mb="$main_rss" \
+      helper_footprint_mb="$h_steady" helper_peak_footprint_mb="$h_peak" helper_rss_mb="$h_rss" \
+      helper_cpu_s="$h_cpu" helper_cpu_peak_pct="$h_cpuk" helper_window_count="$helper_windows" \
+      helper_exit_ms="$close_ms" \
+      cycle2_released_mb="$cyc2" cycle3_released_mb="$cyc3" \
+      helper2_footprint_mb="$h2" helper3_footprint_mb="$h3" helper2_exit_ms="$c2" helper3_exit_ms="$c3" \
+      helpers_distinct_pids="$distinct" helpers_leftover_processes="$leftover" \
+      idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
+  done
+  write_scenario "$name" ok "设置窗（--settings-helper 独立进程，docs/SETTINGS-HELPER.md）：baseline=打开项目后静置 10s 末 2s 中位；peak=AXPress 菜单「设置…」起 3s 窗口 50ms 轮询主进程 max（rt_ms=按下→helper 窗口出现，helper_proc_rt_ms=按下→helper 进程出现）；steady=helper 窗口就绪后再等 2s（中间先采 helper 自身 2s footprint/RSS/CPU）再采主进程 2s 中位；released=AXPress helper 窗口 AXCloseButton → helper 进程退出（helper_exit_ms）后等 2s 再采主进程 2s 中位。cycle2/3=再开/关各一轮后的主进程 footprint（helpers_distinct_pids=3 表示每次新 helper 进程、helpers_leftover_processes=0=关窗后无残留 helper）"
+}
+
+run_gui_watchdog() {
+  local name=watchdog
+  mkdir -p "$RESULTS/$name.runs"
+  local i
+  for i in $(seq 1 "$RUNS"); do
+    local proj="$TMP/proj-watchdog-$i"
+    copy_demo_project "$proj"
+    spawn_app "$proj" || return 1
+    local rt; rt="$(wait_window 1 20000)" || { stop_app; return 1; }
+    restore_frontmost
+    settle_baseline || { stop_app; return 1; }
+    local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
+    local helper_cnt_before=0
+    if helper_child_pid > /dev/null 2>&1; then helper_cnt_before=1; fi
+
+    # 守护 agent（launchd 管理的 io.github.gabinlin1990.trequest.watchdog：同二进制 + TREQUEST_WATCHDOG_AGENT=1）
+    local agent_pid=""; agent_pid="$(wait_watchdog_pid 8000 || true)"
+    local agent_present=0 agent_label=0 agent_count=0
+    local a_fp="" a_peak="" a_rss="" a_cpu="" a_cpuk=""
+    agent_label="$(watchdog_label_registered)"
+    agent_count="$(watchdog_agent_count)"
+    if [[ -n "$agent_pid" ]]; then
+      agent_present=1
+      "$HELPER" sample "$agent_pid" 10000 500 > "$TMP/wd-agent-sample.json" || { stop_app; return 1; }
+      a_fp="$(python3 "$STATS" median "$TMP/wd-agent-sample.json")"
+      a_peak="$(python3 "$STATS" max "$TMP/wd-agent-sample.json")"
+      a_rss="$(python3 "$STATS" rss "$TMP/wd-agent-sample.json")"
+      a_cpu="$(jget "$TMP/wd-agent-sample.json" 'd["cpu_delta_s"]')"
+      a_cpuk="$(jget "$TMP/wd-agent-sample.json" 'd["cpu_peak_pct"]')"
+    fi
+    local marker_while_running; marker_while_running="$(watchdog_marker_present)"
+
+    # 正常退出（quit = ⌘Q 路径）：守护应删标记 + 注销 agent，且 6s 内不拉起新主进程
+    local t_quit0; t_quit0="$("$HELPER" now-ns)"
+    if ! "$HELPER" quit "$APP_PID" 8000 > "$TMP/wd-quit.json" 2>/dev/null; then stop_app; return 1; fi
+    local agent_gone_ms=0
+    if [[ -n "$agent_pid" ]]; then
+      wait_pid_gone "$agent_pid" 8000 || true
+    fi
+    local t_gone; t_gone="$("$HELPER" now-ns)"
+    agent_gone_ms=$(( (t_gone - t_quit0) / 1000000 ))
+    sleep 6
+    local relaunched=0
+    if [[ -n "$(app_main_pids)" ]]; then relaunched=1; fi
+    local marker_after_quit label_after_quit agent_count_after_quit
+    marker_after_quit="$(watchdog_marker_present)"
+    label_after_quit="$(watchdog_label_registered)"
+    agent_count_after_quit="$(watchdog_agent_count)"
+
+    # 重启 app：重新登记 + 守护 agent 重新拉起（新 pid）
+    spawn_app "$proj" || return 1
+    local spawn2_ns="$SPAWN_NS"
+    start_sampler "$TMP/wd-restart.json" 12000
+    local rt2; rt2="$(wait_window 1 20000)" || { stop_sampler; stop_app; return 1; }
+    restore_frontmost
+    local agent2_pid=""; agent2_pid="$(wait_watchdog_pid 8000 || true)"
+    local agent_recreate_ms=""
+    if [[ -n "$agent2_pid" ]]; then
+      local t_now; t_now="$("$HELPER" now-ns)"
+      agent_recreate_ms=$(( (t_now - spawn2_ns) / 1000000 ))
+    fi
+    stop_sampler
+    local restart_peak restart_steady
+    restart_peak="$(python3 "$STATS" max "$TMP/wd-restart.json")" || { stop_app; return 1; }
+    restart_steady="$(python3 "$STATS" median "$TMP/wd-restart.json" 10000 12000)"
+    local agent2_present=0 agent_pid_changed=0 a2_fp="" a2_rss=""
+    if [[ -n "$agent2_pid" ]]; then
+      agent2_present=1
+      if [[ "$agent2_pid" != "$agent_pid" ]]; then agent_pid_changed=1; fi
+      "$HELPER" sample "$agent2_pid" 2000 200 > "$TMP/wd-agent2.json" || true
+      a2_fp="$(python3 "$STATS" median "$TMP/wd-agent2.json" 2>/dev/null || true)"
+      a2_rss="$(python3 "$STATS" rss "$TMP/wd-agent2.json" 2>/dev/null || true)"
+    fi
+    stop_app
+    mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
+      baseline_mb="$base_fp" peak_mb="$restart_peak" steady_mb="$restart_steady" released_mb=null \
+      rt_ms="$rt" restart_rt_ms="$rt2" rss_mb="$a_rss" \
+      watchdog_agent_present="$agent_present" watchdog_label_registered="$agent_label" \
+      watchdog_agent_processes="$agent_count" watchdog_footprint_mb="$a_fp" watchdog_peak_footprint_mb="$a_peak" \
+      watchdog_rss_mb="$a_rss" watchdog_cpu_s="$a_cpu" watchdog_cpu_peak_pct="$a_cpuk" \
+      watchdog_marker_while_running="$marker_while_running" settings_helper_count_before="$helper_cnt_before" \
+      watchdog_agent_gone_ms="$agent_gone_ms" watchdog_relaunched_after_quit="$relaunched" \
+      watchdog_marker_after_quit="$marker_after_quit" watchdog_label_after_quit="$label_after_quit" \
+      watchdog_agent_processes_after_quit="$agent_count_after_quit" \
+      watchdog_agent_recreate_ms="${agent_recreate_ms:-0}" watchdog_agent_after_restart_present="$agent2_present" \
+      watchdog_agent_pid_changed="$agent_pid_changed" watchdog_after_restart_footprint_mb="$a2_fp" \
+      watchdog_after_restart_rss_mb="$a2_rss" \
+      idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
+  done
+  write_scenario "$name" ok "进程守护（direct 默认开，docs/WATCHDOG.md）：baseline=打开项目静置 10s 末 2s 主进程中位（守护 agent 同时在跑，watchdog_agent_present=1）；watchdog_footprint_mb=launchd 管理的 agent 进程 10s 采样中位（watchdog_peak_footprint_mb 峰值、watchdog_rss_mb、watchdog_cpu_s=这 10s CPU 秒）；然后正常退出（quit=⌘Q 路径）等 6s 确认 watchdog_relaunched_after_quit=0、marker 清掉、label 注销（watchdog_agent_gone_ms=退出→agent 进程消失）；重启 app 后 peak=重启起 12s 50ms 轮询主进程 max、steady=10–12s 中位（对比 baseline 看重启后是否更高）、watchdog_agent_recreate_ms=spawn→agent 重新出现、watchdog_agent_pid_changed=1。released n/a（app 已退出）。watchdog_footprint/rss/cpu 是 agent 自己的开销（不计入主进程）"
+}
+
 # ---- GUI 阶段调度 ----
 
 if [[ "$HEADLESS" -eq 1 ]]; then
@@ -1105,6 +1394,8 @@ else
     if wanted history_window && ! run_gui_history; then write_scenario history_window failed "history_window 场景执行失败"; fi
     if wanted idle_cpu_10s && ! run_gui_idle_cpu; then write_scenario idle_cpu_10s failed "idle_cpu_10s 场景执行失败"; fi
     if wanted image_preview_1200x800 && ! run_gui_image; then write_scenario image_preview_1200x800 failed "image_preview_1200x800 场景执行失败"; fi
+    if wanted settings_helper && ! run_gui_settings_helper; then write_scenario settings_helper failed "settings_helper 场景执行失败"; fi
+    if wanted watchdog && ! run_gui_watchdog; then write_scenario watchdog failed "watchdog 场景执行失败"; fi
     restore_frontmost
     restore_recent_projects
   fi
@@ -1132,8 +1423,12 @@ cat > "$TMP/measurement.json" <<EOF
   "release_actions": {
     "response_scenarios": "send_local_request / json_200kb_pretty / mode_switch_cycle / image_preview_1200x800：侧栏选中另一条请求「${OTHER_REQUEST_NAME}」（AXRow AXSelected=true）→ 响应区回到「还没有响应」（response = nil）",
     "history_window": "AXPress 关窗按钮（AXCloseButton）→ 窗口数回到 1",
-    "none": "cold_idle / open_demo_project / idle_cpu_10s 没有释放动作（released = null）"
+    "settings_helper": "AXPress helper 窗口关窗按钮（AXCloseButton）→ --settings-helper 进程退出（等 2s 再采主进程 released）；再开/关 2 轮记 cycle2/cycle3_released_mb",
+    "watchdog": "无 released（released = null）：正常退出 app（bench_helper quit = NSRunningApplication.terminate / ⌘Q 路径）→ 守护 agent 注销、等 6s 确认不拉起 → 重启 app 记 peak / steady 与 agent 重建",
+    "none": "cold_idle / open_demo_project / idle_cpu_10s / watchdog 没有释放动作（released = null）"
   },
+  "app_termination": "所有 GUI 场景收尾用 bench_helper quit（NSRunningApplication.terminate，等价 ⌘Q）：direct 变体的进程守护只在正常退出时删 running 标记 + 注销 LaunchAgent，SIGTERM/SIGKILL 会被守卫在 3 秒后重新拉起",
+  "r4_extensions": "schemaVersion 2 内追加：新场景 settings_helper / watchdog；settings_helper 扩展字段 helper_footprint_mb / helper_peak_footprint_mb / helper_rss_mb / helper_cpu_s / helper_proc_rt_ms / helper_exit_ms / cycle2_released_mb / cycle3_released_mb / helpers_distinct_pids / helpers_leftover_processes；watchdog 扩展字段 watchdog_agent_present / watchdog_label_registered / watchdog_agent_processes / watchdog_footprint_mb / watchdog_peak_footprint_mb / watchdog_rss_mb / watchdog_cpu_s / watchdog_agent_gone_ms / watchdog_relaunched_after_quit / watchdog_marker_after_quit / watchdog_label_after_quit / watchdog_agent_recreate_ms / watchdog_agent_pid_changed / watchdog_after_restart_footprint_mb（agent 自身内存不计入主进程）",
   "stages": "json_200kb_pretty / mode_switch_cycle 是多步子场景：stages.<name>.{peak_mb, steady_mb, peak_delta_mb, steady_delta_mb} 相对同一场景的 baseline；顶层 peak = 各阶段最高、steady = 最后一个稳态",
   "recent_projects": "bench 用临时项目副本，结束把 tRequest 的 recentProjects 偏好恢复到开跑前的值（recentProjectsRestored）"
 }
@@ -1168,6 +1463,8 @@ ORDER = [
     ("history_window", "历史窗开关"),
     ("idle_cpu_10s", "闲时 CPU 10s"),
     ("image_preview_1200x800", "图片预览 1200×800"),
+    ("settings_helper", "设置 helper 开关"),
+    ("watchdog", "进程守护 watchdog"),
     ("test_suite", "scripts/test.sh"),
     ("self_test", "--self-test"),
     ("core_json_200kb", "Core JSON 微基准"),
