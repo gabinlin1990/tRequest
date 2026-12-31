@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/local-history` 合入后：本地版本历史库 + 撤掉 Git 面板 UI）· 单测：`scripts/test.sh` 1922 项全绿（Core 1476 + App 446）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/script-stdlib` 合入后：脚本沙箱内置模块 + 安全 require 白名单）· 单测：`scripts/test.sh` 1956 项全绿（Core 1510 + App 446）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`，手动验收清单见 [MANUAL-QA.md](MANUAL-QA.md)，gRPC / 公证评估见 [GRPC.md](GRPC.md) / [NOTARIZATION.md](NOTARIZATION.md)。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -78,10 +78,11 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 51,100 行（`Sources/` 155 个 Swift 文件），1922 个 XCTest（Core 1476 + App 446）。
+代码约 52,300 行（`Sources/` 156 个 Swift 文件），1956 个 XCTest（Core 1510 + App 446）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
+| 脚本沙箱内置模块 + 安全 require（0.4） | `TRequestCore/Scripting/ScriptStdlib.swift`：`require()` 白名单 6 个内置模块（`crypto-js` CryptoJS 子集 / `crypto` Node 子集 / `assert` / `url` / `jsonpath` / `querystring`）+ 7 个宿主运算桥接操作（CryptoKit SHA256·SHA512·HMAC + Insecure.MD5·SHA1、`SecRandomCopyBytes`、`URLComponents`、`JSONPath.values`）；未知 / 危险模块抛错并列出可用模块；4 MiB 摘要输入 / 8 MiB JSONPath / 1 MiB randomBytes 上限；`ScriptStdlibTests` 34 项（总 1956）；详见 CHANGELOG 与 `docs/SECURITY.md` 白名单表 | `feat/script-stdlib` |
 | 本地版本历史 + 撤掉 Git 面板 UI（0.3） | `TRequestCore/Versions/`（`VersionHistoryStore` / `VersionLineDiff` / 模型；`.trequest/versions/` 内容寻址 blob + 快照清单、自动保存合并、保留 GC、孤儿 blob、LCS 行级 diff、预检 + 恢复前快照的恢复）+ `AppModel+VersionHistory.swift`（打开 / 自动保存 / ⌘S / 集合动作 / 删除前 / 撤销 / 环境触发）+ `VersionHistorySupport.swift` + `VersionHistoryViews.swift`（⇧⌘G 版本历史窗口 + 侧栏版本历史条）；删除 Git 面板 UI 三文件与 `GitAppModelTests`（Core Git 保留）；Core +30 / App 22 项测试（总 1922）；详见 CHANGELOG | `feat/local-history` |
 | 首次引导 / 欢迎页 / 最近项目（0.3） | `TRequestApp/WelcomeSupport.swift`（`RecentProject` / `RecentProjectsStore` UserDefaults `recentProjects` 最多 5 条 / `WelcomeSupport.recentsState` / `OnboardingPolicy` `onboardingSeen` / `OnboardingContent` 4 页双语）+ `WelcomeView.swift`（欢迎页）+ `OnboardingView.swift`（`OnboardingSheet` 520×420）+ `AppModel(preferences:)`（`presentOnboardingIfNeeded` / `showOnboarding` / `dismissOnboarding(markSeen:)` / `openRecentProject` / `apply(store:)` 记最近项目）+ 帮助菜单「入门引导」「最近项目」；`WelcomeOnboardingTests` 23 项；详见 CHANGELOG 与 `docs/ARCHITECTURE.md` §0 | `feat/onboarding` |
 | 保存响应示例（0.3） | `TRequestCore/Examples/`（`ResponseExample` / `ResponseExampleBuilder` / `ResponseExampleManager`）+ App「保存为示例」按钮与「示例」tab（`ResponseExampleSupport.swift`）+ OpenAPI 导出响应示例；详见 `docs/ARCHITECTURE.md` §16 | `feat/saved-examples` |
@@ -161,6 +162,7 @@
 | ✅ 前置脚本（改参数 / 头 / 调凭证）与后置脚本（提取响应字段写 `context`） | P0 | PRD §5 · 架构§3 |
 | ✅ 断言：状态码、JSONPath、响应时间阈值、字段存在性（声明式 `AssertionRule` + 脚本 `assert.*`，合并显示在响应区「测试」tab） | P0 | PRD §5 · 架构§3 |
 | ✅ 上下文链式传递：上一请求输出变量给下一请求用（`context.set` → `.trequest/state.json`，重启恢复） | P0 | PRD §5 |
+| ✅ 内置模块 + 安全 `require` 白名单（0.4）：`crypto-js` / `crypto` / `assert` / `url` / `jsonpath` / `querystring`，未知 / 危险模块拒绝 | P1 | 用户反馈 2026-12-31 |
 
 ### 3.4 变量与组织
 

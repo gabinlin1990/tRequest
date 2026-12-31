@@ -8,6 +8,7 @@ tRequest 是本机运行、本地优先的 API 调试工具：请求、凭证、
 - **非 http / https 协议**：`file:` / `ftp:` / `gopher:` / `data:` 等在准备阶段与发送前直接报 `unsupportedScheme`；重定向到非 http(s) 目标不跟随（3xx 原样返回）；cURL 导入给 warning。唯一例外：`RequestMode.websocket`（非 `.http` / `.sse`）额外允许 `ws` / `wss`（`http` / `https` 映射成 `ws` / `wss` 握手），其它协议仍拒；`HTTPClient.send` 仍只放行 http(s)（`ws://` URL 不会被 HTTP 层发出去）；WebSocket 模式忽略请求体、不列 multipart 外部文件。
 - **跨 origin 重定向的凭据**：目标 host / 端口 / 协议与初始请求不同（含 `https → http` 降级）时剥离 `Authorization` / `Proxy-Authorization` / `Cookie`；同源保留（URLSession 会清掉凭据头，由初始请求补回）。
 - **脚本超出保护能力**：`ScriptLimits.requireTimeoutEnforcement`（默认开）下，拿不到 / 设不上执行超时上限时**拒绝执行脚本**（不会静默无超时地跑）；脚本源码超过 `maxScriptCharacters`（默认 200 000 字符）拒绝执行；日志条数 200 / 单条 4000 / 总长 20 000 封顶。
+- **脚本 `require` 白名单**：`require(name)` 只接受 6 个内置模块（`crypto-js` / `crypto` / `assert` / `url` / `jsonpath` / `querystring`；`node:` 前缀剥掉后按同一名单匹配）；`require('fs')` / `require('child_process')` / `require('lodash')` / 相对路径等一律抛错（错误消息列出可用模块，脚本不继续执行）。模块对象都在预置 JS 层用 `Object.create(null)` 现造、只经现有桥接操作取值，不返回任何宿主对象；没有文件 / 进程 / 网络 / 动态加载。摘要 / HMAC / 字节输入上限 4 MiB（超了报错不截断）、`jsonpath.query` 的 JSON 上限 8 MiB、`randomBytes` 上限 1 MiB。
 - **Git 参数注入 / 交互式凭据提示**：`GitClient` 调 `/usr/bin/git` 一律 argv 数组（不经 shell）；分支名在调用前校验（拒绝 `-` 开头、空白 / 控制字符 / `..` / `@{` 等），路径必须是仓库内相对路径且命令带 `--` 与 `--literal-pathspecs`（`-x`、`--force`、`:()` 魔法都只会被当普通名字或被拒绝）；子进程环境固定 `GIT_TERMINAL_PROMPT=0` + `GIT_ASKPASS=/usr/bin/true`（需要凭据直接失败报 `authFailed`，不弹终端 / 不等待输入），不提供 `--force` 推送，`diff` 关掉 `--no-ext-diff --no-textconv`（不执行仓库配置里的外部命令），超时 30 秒自动终止子进程。
 - **非法 multipart 文件路径**：为空、含 NUL、指向目录时报 `invalidFilePath`；multipart 的 `Content-Type` / 字段名 / 文件名去掉 CR / LF 与控制字符（引号、反斜杠转义），`Content-Type` 只保留第一个 CR/LF 之前的部分。
 
@@ -25,6 +26,20 @@ tRequest 是本机运行、本地优先的 API 调试工具：请求、凭证、
 - **OAuth2 授权码 + PKCE**：`code_verifier` 用 `SecRandomCopyBytes` 生成 43 个 URL-safe 字符，`code_challenge = BASE64URL(SHA256(verifier))`（S256）；`state` 同样随机且回调必须严格匹配（`OAuth2Callback.parse` / `OAuth2LoopbackServer` 的 state 不匹配直接拒绝 400）。loopback 回调服务只绑 `127.0.0.1` 随机端口、只接一次 `GET`、超时 / 取消 / 完成即关；界面授权用 `ASWebAuthenticationSession`（`prefersEphemeralWebBrowserSession=true`，不共享浏览器登录态）截获自定义 scheme 回调。token / refresh_token / client_secret 只存在 vault 的 AES-256-GCM 密文载荷里（`CredentialSecret.oauth2`），项目 `refs.json` 只有 id / name / kind；OAuth2 错误只解析 `error` / `error_description`（截 300 字），不把原始响应体、token 或 secret 写进错误文案 / 界面提示 / 历史。
 - **自定义 HTTP 凭证提供者（SSRF 限制）**：端点只允许 `http` / `https` 且 host 必须是回环（`127.0.0.1` / `localhost` / `[::1]`）——配置校验与构造请求双重检查；拒绝 `example.com`、`127.0.0.2`、`file:`、`ftp:`、公网 / 链路本地 IP 等。超时 5 秒、响应体上限 1 MB、只接受 2xx；错误文案不含响应体 / token / 模板变量值；配置（含模板变量里的密码）与缓存 token 加密存在 vault 密文里，密文文件不含明文。
 - **刷新与提示**：令牌过期前 60 秒提前刷新、并发刷新 single-flight（同一凭证只发一次请求）；刷新失败记未解析凭证（不拦发送、不加认证头）；界面「测试获取」/「刷新令牌」提示只显示过期时间与错误，绝不显示 token 明文。
+
+## 脚本沙箱内置模块白名单（0.4）
+
+`require('<name>')` 只认下表白名单；`node:` 前缀剥掉再匹配；模块对象是预置 JS 层现造的 null 原型对象，函数都是 JS 闭包，宿主运算通过既有桥接函数完成（`crypto.digest` / `crypto.hmac` / `crypto.randomBytes` / `crypto.randomUUID` / `url.parse` / `url.resolve` / `jsonpath.query`），不把 Swift / 宿主对象暴露给脚本。
+
+| `require(name)` | 能力 | 宿主运算 | 上限 / 拒绝 |
+|---|---|---|---|
+| `crypto-js` | CryptoJS 子集：`MD5` / `SHA1` / `SHA256` / `SHA512`、`HmacMD5` / `HmacSHA1` / `HmacSHA256` / `HmacSHA512`（返回 WordArray，`.toString()` 默认 hex、`.toString(CryptoJS.enc.Base64)`）、`enc.Hex/Base64/Utf8/Latin1` 的 `parse` / `stringify`、`lib.WordArray.create/random`、`algo.*.create()`、`algo.HMAC.create()` | CryptoKit `SHA256` / `SHA512` / `HMAC` + `Insecure.MD5` / `Insecure.SHA1` | 输入 > 4 MiB 报错（不截断） |
+| `crypto` | `createHash(alg).update(x[, enc]).digest('hex'\|'base64'\|无参→Uint8Array)`、`createHmac(alg, key)`、`randomUUID()`、`randomBytes(n)` | 同上 + `SecRandomCopyBytes` | 算法仅 md5 / sha1 / sha256 / sha512；输入 > 4 MiB；`randomBytes` > 1 MiB |
+| `assert` | `assert(value[, msg])`、`ok`、`equal`、`strictEqual`、`notEqual`、`notStrictEqual`、`deepEqual`、`deepStrictEqual`、`notDeepEqual`、`throws(fn[, RegExp\|构造函数\|对象\|msg])`（同步）、`ifError`、`fail(msg)` | 纯 JS | 失败抛 Error：脚本顶层 → 脚本错误（中止发送 / 后置出错）；`pm.test` 回调里 → 该条测试失败（不中止脚本） |
+| `url` | `parse(str, parseQueryString?)`、`format(obj)`、`resolve(from, to)`、`new URL(str[, base])`（只读 `searchParams.get/has/getAll/keys/toString`）、`URLSearchParams` | Foundation `URLComponents` / `URL` | 无法解析的 URL 报错 |
+| `jsonpath` | `query(obj, path)` 返回数组（`$.a.b[0]`、`[*]`、`..`；过滤 / 切片 / 并集不支持） | Core `JSONPath`（纯 Core 求值器） | 非法路径 / 输入非 JSON / 输入 > 8 MiB 报错；无匹配返回 `[]` |
+| `querystring` | `parse(str[, sep, eq])`、`stringify(obj[, sep, eq])`、`escape`、`unescape` | 纯 JS | null 原型对象，`__proto__` 不污染 `Object.prototype` |
+| 其它任何名字（`fs`、`child_process`、`http`、`net`、`lodash`、`./local`…） | **拒绝** | — | 抛错并列出可用模块（`crypto-js, crypto, assert, url, jsonpath, querystring`），脚本不继续执行 |
 
 ## 网络设置（代理 / 客户端证书 / TLS）
 

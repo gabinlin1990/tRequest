@@ -150,7 +150,9 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 | `assert` | `status(code?)` / `isOk()` / `jsonPath(path, expected?)` / `responseTime(maxMs)` / `header(name, expected?)` / `bodyContains(text)` / `fail(msg)` | 后置脚本 |
 | `console` | `log` / `info` / `warn` / `error`（进「测试」tab 的脚本日志） | 两者 |
 | `credential` | `credential(id)` 按凭证 ID 取本机凭证仓库里的值（与 `{{cred:id}}` 同值） | 两者 |
+| `require` | 只能加载内置模块：`crypto-js`（CryptoJS 子集：`SHA256` / `SHA1` / `SHA512` / `MD5`、`HmacSHA256` / `HmacSHA1` / `HmacSHA512`、`enc.Hex/Base64/Utf8`、`WordArray`）、`crypto`（Node 子集：`createHash` / `createHmac` / `randomUUID` / `randomBytes`）、`assert`、`url`（`parse` / `format` / `resolve` / `URL`）、`jsonpath`（`query`）、`querystring`（`parse` / `stringify`）；其它名字（`fs` / `child_process` / npm 包…）直接报错并列出可用模块 | 两者 |
 
+- **内置模块**：`const CryptoJS = require('crypto-js'); CryptoJS.HmacSHA256(text, key).toString(CryptoJS.enc.Base64)`。沙箱仍没有文件 / 进程 / 网络能力；`require('fs')` 之类会抛错（消息里给出可用模块列表）。摘要 / HMAC 输入上限 4 MiB（超了报错，不截断）。`require('assert')` 抛出的断言失败在顶层算脚本错误，写在 `pm.test` 回调里则是该条测试失败。
 - **变量优先级**：`{{变量}}` 解析时 **运行时上下文（context）> 环境变量**；`{{cred:<id>}}` 仍只走凭证仓库。
 - **前置脚本出错**（语法 / 运行期 / 超时）→ **中止发送**，结果与「测试」tab 显示脚本错误与出错前的日志 / context；**后置脚本出错**不影响已拿到的响应，断言结果照样保留。
 - **上下文变量（链式传递）**：后置脚本 `context.set("token", ...)` 的值会写进项目 `.trequest/state.json`（不进 Git，重启恢复），下一个请求的 `{{token}}` 和前置脚本 `context.get("token")` 都能用；环境菜单「**清空变量上下文**」或脚本 tab 底部的「清除上下文变量」可一键清空。

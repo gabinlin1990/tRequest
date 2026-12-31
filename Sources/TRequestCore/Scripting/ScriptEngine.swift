@@ -91,8 +91,9 @@ public struct ScriptTimeoutEnforcer: @unchecked Sendable {
 ///
 /// 安全模型（见 `docs/ARCHITECTURE.md` §3）：
 /// - 每次执行新建 `JSVirtualMachine` + `JSContext`，用完即丢，不在多次执行间共享全局对象；
-/// - 只注入白名单桥接对象：`request`（仅前置）、`response`（仅后置）、`env`、`context`、`assert`、`console`、`credential`；
-///   没有 `require` / `fetch` / `process` / 文件系统 / 进程 / 网络；
+/// - 只注入白名单桥接对象：`request`（仅前置）、`response`（仅后置）、`env`、`context`、`assert`、`console`、`credential`、
+///   `require`（仅白名单内置模块 `crypto-js` / `crypto` / `assert` / `url` / `jsonpath` / `querystring`，见 `ScriptStdlib`）；
+///   没有 `fetch` / `process` / 文件系统 / 进程 / 网络 / 动态加载；
 /// - 宿主 ↔ 脚本只有一个临时注进去的 native 派发函数，预置脚本安装完就 `delete` 掉，不留在全局；
 /// - 脚本里能拿到的响应体只是按字节上限读出来的前缀（默认 64 KB），不是整份大响应；
 /// - 死循环靠 `JSContextGroupSetExecutionTimeLimit` 打断（默认 2000 ms；符号是否存在见 `supportsExecutionTimeout`）；
@@ -865,6 +866,68 @@ final class ScriptSession {
             guard !id.isEmpty else { return .success(jsString(nil)) }
             return .success(jsString(credentialProvider?(id)))
 
+        // MARK: stdlib（require 内置模块的运算桥，见 ScriptStdlib）
+        case "crypto.digest":
+            guard let algorithm = stringArgument(args, 0), let hexInput = stringArgument(args, 1) else {
+                return .failure("crypto.digest 需要算法名与输入")
+            }
+            do {
+                let data = try ScriptStdlib.decodeHexInput(hexInput, label: "输入")
+                return .success(jsString(try ScriptStdlib.digestHex(algorithm: algorithm, data: data)))
+            } catch {
+                return .failure(ScriptStdlib.describe(error))
+            }
+        case "crypto.hmac":
+            guard let algorithm = stringArgument(args, 0),
+                  let hexKey = stringArgument(args, 1),
+                  let hexInput = stringArgument(args, 2) else {
+                return .failure("crypto.hmac 需要算法名、密钥与输入")
+            }
+            do {
+                let key = try ScriptStdlib.decodeHexInput(hexKey, label: "密钥")
+                let data = try ScriptStdlib.decodeHexInput(hexInput, label: "输入")
+                return .success(jsString(try ScriptStdlib.hmacHex(algorithm: algorithm, key: key, data: data)))
+            } catch {
+                return .failure(ScriptStdlib.describe(error))
+            }
+        case "crypto.randomBytes":
+            guard let rawCount = numberArgument(args, 0), rawCount.isFinite, rawCount >= 0,
+                  rawCount <= Double(ScriptStdlib.maxRandomBytes), rawCount == rawCount.rounded() else {
+                return .failure("randomBytes 的字节数必须是 0–\(ScriptStdlib.maxRandomBytes) 的整数")
+            }
+            do {
+                return .success(jsString(try ScriptStdlib.randomHex(count: Int(rawCount))))
+            } catch {
+                return .failure(ScriptStdlib.describe(error))
+            }
+        case "crypto.randomUUID":
+            return .success(jsString(ScriptStdlib.randomUUID()))
+        case "url.parse":
+            guard let raw = stringArgument(args, 0) else { return .failure("url.parse 需要传入 URL 字符串") }
+            do {
+                return .success(jsString(try ScriptStdlib.urlParseJSON(raw)))
+            } catch {
+                return .failure(ScriptStdlib.describe(error))
+            }
+        case "url.resolve":
+            guard let base = stringArgument(args, 0), let relative = stringArgument(args, 1) else {
+                return .failure("url.resolve 需要基准 URL 与相对 URL")
+            }
+            do {
+                return .success(jsString(try ScriptStdlib.urlResolve(base: base, relative: relative)))
+            } catch {
+                return .failure(ScriptStdlib.describe(error))
+            }
+        case "jsonpath.query":
+            guard let jsonText = stringArgument(args, 0), let path = stringArgument(args, 1) else {
+                return .failure("jsonpath.query 需要 JSON 文本与路径")
+            }
+            do {
+                return .success(jsString(try ScriptStdlib.jsonPathQueryJSON(jsonText: jsonText, path: path)))
+            } catch {
+                return .failure(ScriptStdlib.describe(error))
+            }
+
         // MARK: response
         case "response.getStatus":
             return .success(jsNumber(Double(response?.statusCode ?? 0)))
@@ -1192,6 +1255,10 @@ final class ScriptSession {
   // Postman pm.* 兼容垫片（见 PmShim.swift）：只在脚本层实现，全部走现有 native 桥接操作。
   var installPmShim = \#(PmShim.source);
   installPmShim(call, hostError, logWith, withRequest, withResponse, withPmRequest);
+
+  // 内置模块与安全 require 白名单（见 ScriptStdlib.swift）：只暴露 JS 层现造的对象，运算走 native 桥接。
+  var installStdlib = \#(ScriptStdlib.source);
+  installStdlib(call, hostError);
 
   if (withRequest) {
     globalThis.request = {

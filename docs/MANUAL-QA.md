@@ -78,6 +78,7 @@
 - [ ] F6（必做）后置脚本出错：响应照常显示，测试 tab 显示后置脚本错误，断言结果仍在。
 - [ ] F7（必做）响应区「测试」tab 的摘要：状态行旁显示「断言 2/3 通过」或「脚本出错」；「测试 ✓ / ✗ / ⚠」角标正确。
 - [ ] F8（可选）脚本里 `console.log` 出现在脚本日志里；`assert.status(500)` 这类脚本断言失败时合并显示在声明式断言之后。
+- [ ] F9（必做）脚本内置模块：后置脚本写 `const CryptoJS = require('crypto-js'); pm.test('sha256', function () { pm.expect(CryptoJS.SHA256(pm.response.text()).toString()).to.equal('<响应体 SHA256>'); });` 能通过；再写 `require('fs')` → 保存后发送，脚本报错且错误里列出可用模块（`crypto-js, crypto, assert, url, jsonpath, querystring`）。
 
 ## G. 环境与变量 / 继承 / secret（必做）
 

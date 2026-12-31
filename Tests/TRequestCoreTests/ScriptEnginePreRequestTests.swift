@@ -18,7 +18,7 @@ final class ScriptEnginePreRequestTests: XCTestCase {
 
     func testSandboxDoesNotExposeHostObjects() {
         let script = """
-        var hostNames = ["require", "fetch", "process", "NSFileManager", "XMLHttpRequest", "readFile", "writeFile", "child_process", "import", "module", "exports", "Bun", "Deno"];
+        var hostNames = ["fetch", "process", "NSFileManager", "XMLHttpRequest", "readFile", "writeFile", "child_process", "import", "module", "exports", "Bun", "Deno"];
         var found = [];
         for (var i = 0; i < hostNames.length; i++) {
           if (typeof this[hostNames[i]] !== "undefined") { found.push(hostNames[i]); }
@@ -30,7 +30,7 @@ final class ScriptEnginePreRequestTests: XCTestCase {
         let result = ScriptEngine.runPreRequest(script: script, request: makeRequest())
         XCTAssertNil(result.error, result.error?.message ?? "")
         XCTAssertEqual(result.logs.first, "clean")
-        XCTAssertEqual(result.logs.dropFirst().first, "undefined,undefined,undefined,undefined")
+        XCTAssertEqual(result.logs.dropFirst().first, "function,undefined,undefined,undefined")
         XCTAssertEqual(result.logs.last, "undefined")
     }
 

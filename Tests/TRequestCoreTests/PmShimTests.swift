@@ -735,7 +735,7 @@ final class PmShimTests: XCTestCase {
         XCTAssertEqual(result.logs, [
             "suspect=",
             "pm=true,true",
-            "host=undefined,undefined,undefined,undefined"
+            "host=function,undefined,undefined,undefined"
         ])
     }
 
