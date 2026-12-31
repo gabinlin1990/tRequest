@@ -32,6 +32,10 @@ struct SettingsView: View {
         _updater = StateObject(wrappedValue: UpdaterSettingsModel(controller: AppUpdaterSupport.shared))
     }
     #endif
+    /// 进程守护（direct 变体）：设置开关 + 状态（默认开；只恢复异常退出。见 `WatchdogController.swift`、`docs/WATCHDOG.md`）。
+    #if !TREQUEST_STORE
+    @ObservedObject private var watchdog = WatchdogController.shared
+    #endif
 
     var body: some View {
         Form {
@@ -53,6 +57,9 @@ struct SettingsView: View {
             }
             cookieSection
             NetworkSettingsSection(model: networkModel)
+            #if !TREQUEST_STORE
+            watchdogSection
+            #endif
             #if !TREQUEST_STORE
             Section(L10n.t("更新", "Updates")) {
                 Toggle(updater.autoCheckLabel, isOn: Binding(
@@ -149,6 +156,39 @@ struct SettingsView: View {
             ? L10n.t("未打开项目：Cookie 只记在内存里", "No project: cookies are kept in memory only")
             : L10n.t("当前项目有 \(model.cookieCount) 条 Cookie", "\(model.cookieCount) cookie(s) in this project")
     }
+
+    #if !TREQUEST_STORE
+    /// 进程守护区（direct 变体）：开关 + 说明 + 当前状态（默认开；只恢复异常退出）。
+    private var watchdogSection: some View {
+        Section(L10n.t("进程守护", "Process Watchdog")) {
+            Toggle(
+                L10n.t("异常退出后自动重新打开", "Reopen automatically after an unexpected exit"),
+                isOn: Binding(
+                    get: { watchdog.enabled },
+                    set: { watchdog.setEnabled($0) }
+                )
+            )
+            Text(L10n.t(
+                "开启后由系统后台（launchd）看守：应用崩溃或被强制退出时自动重新打开；正常退出（⌘Q）、更新替换与关机 / 注销不会触发。重新打开只做普通冷启动，不恢复未完成的请求。",
+                "When on, a system background agent (launchd) watches the app and reopens it after a crash or force-quit. A normal quit (⌘Q), an update hand-off, and shutdown/logout do not trigger it. Reopening is a plain cold start: unfinished requests are not restored."
+            ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            LabeledContent(L10n.t("状态", "Status")) {
+                Text(watchdog.statusText)
+                    .foregroundStyle(.secondary)
+            }
+            if watchdog.pausedRecoveredAtLaunch {
+                Text(L10n.t(
+                    "上次因多次异常退出已暂停自动恢复；本次手动启动已清零并重新启用。",
+                    "Auto-recovery was paused after repeated unexpected exits. This manual launch reset the counter and re-enabled it."
+                ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+    #endif
 }
 
 /// 辅助窗口宿主（历史 / 凭证 / 环境 / 导入 cURL / 帮助）：**关窗即释放**。

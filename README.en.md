@@ -315,6 +315,10 @@ In-app updates use the self-maintained [AppUpdater](https://github.com/gabinlin1
 - **Direct variant only**: the store variant (`-D TREQUEST_STORE`) compiles out `UpdateSupport.swift` together with the menu item, Settings section, and launch auto-check — no update entry points, no update checks (see `docs/DISTRIBUTION.md`).
 - `Config/Info.plist` needs no `SUFeedURL` (all update parameters live in code). Signing / appcast / uploading are covered in `docs/RELEASE.md`.
 
+## Process watchdog (direct variant)
+
+The direct build turns on **"reopen automatically after an unexpected exit"** by default (Settings → Process Watchdog to turn it off): after a crash or a force-quit (including `kill -9`), a lightweight watchdog registered with the system `launchd` (`SMAppService.agent`, same binary in watchdog mode, no UI initialised) cold-starts the app again. **A normal quit (⌘Q), an update hand-off, and shutdown/logout never trigger it.** Three abnormal exits within 60 seconds pause auto-recovery until the next manual launch. Reopening is a plain cold start: unfinished requests, drafts, and connections are not restored. The store variant has no watchdog and no such setting. See [`docs/WATCHDOG.md`](docs/WATCHDOG.md) for the mechanism, file locations, and how to turn it off.
+
 ## Open source and license
 
 tRequest is open source under the [Apache License 2.0](LICENSE); all core features are free and open source. The commercial boundary for later paid features (parallel batch testing, data-driven Runner, report export, credential audit, etc.) is described in section 4 of `docs/PRD.md`.

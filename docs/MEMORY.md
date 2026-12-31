@@ -350,6 +350,7 @@ kill "$PID"
 - **图片预览**：见 R5；缩略图 + 按需解码原图（用户点开才解）。
 - **二进制请求体 / 历史快照（2026-12-31 已落地，`perf/body-storage`）**：大二进制（≥ 16 KB）存 `.trequest/files/<sha256>.bin` 只留引用（`RequestBody.binaryFile`），小文件内联 base64；历史快照按 §3.2 N4 上限瘦身（binary 不存数据、raw/GraphQL 4 KB、form/multipart 8 KB、单条 64 KB）。新增落盘大字段照这两条：大二进制进 `.trequest/files/` + 引用，历史里只留字节数 / sha256。
 - **本地版本历史（2026-12-31 已落地，`feat/local-history`）**：`.trequest/versions/blobs/<sha256>`（去重、0600/0700）+ `snapshots/<id>.json`（只引用 blob，不嵌内容）；`capture` 只扫白名单文本 JSON（≤ 1 MB），跳过 `.trequest/`、README、`.git/`、二进制 / 非 UTF-8；自动保存 2 分钟窗口合并，同一内容只存一份 blob；保留上限 200 条 / 30 天 / 100 MB（最近 10 条 + 24h 保护底线），超限自动 GC + 回收无引用 blob；坏 manifest 保守不删；恢复前预检全部 blob 并抓「恢复前」；行级 diff 自写 LCS（中间段 > 1M 单元退化、最多输出 4000 行）。内存上不常驻快照内容（窗口只持有当前选中文件的 diff）。
+- **进程守护（2026-12-31 已落地，`feat/resident-watchdog`，direct-only）**：不随主进程常驻内存；开启时多一个**同二进制 watchdog 模式**的轻量 LaunchAgent 进程（`SMAppService.agent`，不初始化 AppKit / SwiftUI，只 Foundation + libproc）：实测 RSS **≈ 12.3–12.9 MB**、CPU 0–0.5%（1 秒一跳；标记 pid 命中时只做 1 次 `proc_pidpath`）。主进程侧只多两个小 JSON 文件（`~/Library/Application Support/tRequest/watchdog/running.json` / `state.json`，各 ~100 B）；正常退出（⌘Q）即注销 agent，不占常驻。不写轮询 daemon。
 
 ---
 

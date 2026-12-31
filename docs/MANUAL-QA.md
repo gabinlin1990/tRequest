@@ -316,3 +316,17 @@
 - [ ] Z4（必做）虚拟化视图里单击选中行、⇧ 点选范围、方向键 / PageUp / PageDown 移动、⌘A 全选；⌘C 复制选中行（续行是独立显示行），没选中时 ⌘C 复制全部；右键菜单有「复制选中行 / 复制全部 / 全选」；工具条「复制」复制当前模式完整文本（≤200,000 字符）。
 - [ ] Z5（必做）小响应（≤32,000 字符，例如 `/small`）：行为与以前完全一致 —— 仍是 `NSTextView`（字符级选中、⌘F 查找条、行号尺、右键复制），切 Pretty / Raw 正常。
 - [ ] Z6（可选）换响应 / 换请求 / 切到树状 / 清空响应后：`.trequest/cache/`（或系统临时目录的 `tRequest-response-cache/`）里不再留本次 `display-*.txt`（已删）；App 不崩、无残留旧文本。
+## AA. 进程守护（主进程异常退出后自动恢复，direct-only，必做）
+
+> 对应 `docs/WATCHDOG.md`、`docs/ARCHITECTURE.md` §19 与 CHANGELOG `feat/resident-watchdog` 一节；只在 **direct 打包后的 .app**（`bash scripts/build-app.sh` → `build/tRequest.app`）里测，store 变体应整块没有。测试前记下当前 app 进程与偏好，测完把开关恢复为默认「开」并留一个正常实例。
+
+- [ ] AA1（必做）**开关与状态**：设置（⌘,）→「进程守护」分区有「异常退出后自动重新打开」开关（默认开）、说明文案与「状态」行显示「运行中（系统后台已登记）」；`launchctl print gui/$UID/io.github.gabinlin1990.trequest.watchdog` 查得到 job，`pgrep -fl tRequest` 除主进程外有一个守护进程（同二进制，环境变量 `TREQUEST_WATCHDOG_AGENT` 可在 `ps eww` 看到）。
+- [ ] AA2（必做）**正常退出不拉起**：⌘Q 或 `osascript -e 'tell application "tRequest" to quit'` → 进程退出后等 10 秒不再出现（`pgrep -fl tRequest` 空）；`launchctl print gui/$UID/io.github.gabinlin1990.trequest.watchdog` 也查不到（agent 已注销）。
+- [ ] AA3（必做）**异常退出自动恢复**：重新打开 app（等「状态：运行中」）→ 记录 pid → `kill -9 <pid>` → 约 4–6 秒内出现同路径新 pid（`pgrep -fl tRequest.app`），新实例窗口正常、菜单 / 设置可用；统一日志有一条 `Watchdog` 的「主进程异常退出 … 已重新拉起」。重复一次 `kill -9` 也拉起。
+- [ ] AA4（必做）**不重复 / 不叠加**：AA3 之后 `pgrep -fl tRequest.app` 只有一个主进程 + 一个守护进程，`launchctl list | grep -i trequest` 只有 1 条 `io.github.gabinlin1990.trequest.watchdog`。
+- [ ] AA5（必做）**崩溃循环暂停 + 手动启动清零**：60 秒内连续 `kill -9` 三次（每次等它拉起再杀下一个）→ 第三次后**不再**拉起（等 10 秒无新进程），`~/Library/Application Support/tRequest/watchdog/state.json` 里 `paused = true`、`abnormalExits` 3 条；手动 `open build/tRequest.app` → 设置「进程守护」区出现「上次因多次异常退出已暂停自动恢复；本次手动启动已清零并重新启用」；再 `kill -9` 一次 → 又被拉起（清零生效）。
+- [ ] AA6（必做）**开关关闭**：设置 → 关掉「异常退出后自动重新打开」→ 状态显示「已关闭」、`launchctl print` 查不到 job、守护进程消失；重启 app 后 `kill -9` → 不再拉起；重新打开开关 → 状态「运行中」、`kill -9` → 拉起。
+- [ ] AA7（必做）**只恢复不做状态续跑**：`kill -9` 后重新打开的实例是普通冷启动（主窗口、已持久化偏好 / 最近项目在；编辑器里未保存的草稿、进行中的请求 / SSE 连接不恢复）。
+- [ ] AA8（必做）**store 变体没有守护**：`bash scripts/build-app.sh --variant store` 的包没有 `Contents/Library/LaunchAgents`，设置里没有「进程守护」分区（`strings build/tRequest-store.app/Contents/MacOS/tRequest | grep -c 'TREQUEST_WATCHDOG_AGENT\|trequest\.watchdog'` 为 0）。
+- [ ] AA9（可选）**英文界面**：设置切 English →「Process Watchdog」分区标题、开关「Reopen automatically after an unexpected exit」、说明 / 状态行全英文，无中文残留。
+- [ ] AA10（可选）**更新替换**：走一遍 direct 自更新（或本地假 appcast）→ 旧版退出后不复活、新版单实例；更新后 `kill -9` 新版仍能被守护拉起（登记版本变了会重新登记 agent）。

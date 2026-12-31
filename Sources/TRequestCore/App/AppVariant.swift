@@ -38,6 +38,16 @@ public enum AppVariant: String, CaseIterable, Sendable {
     /// 当前编译产物是否启用更新器入口。
     public static var updaterEnabled: Bool { updaterEnabled(for: current) }
 
+    /// 进程守护（主进程异常退出后自动恢复，LaunchAgent + 同二进制 watchdog 模式）是否启用：
+    /// 只有 direct 变体保留；store 变体编译期整块裁剪（无守护代码、无 LaunchAgent plist、无设置项）。
+    /// 详见 `docs/WATCHDOG.md` 与 `TRequestCore/App/ProcessWatchdog.swift`。
+    public static func supportsProcessWatchdog(for variant: AppVariant) -> Bool {
+        variant == .direct
+    }
+
+    /// 当前编译产物是否启用进程守护。
+    public static var supportsProcessWatchdog: Bool { supportsProcessWatchdog(for: current) }
+
     /// store 变体注入的 Swift 编译条件名（与 scripts/build-app.sh、scripts/make-release.sh、CI 一致）。
     public static let storeCompilationCondition = "TREQUEST_STORE"
     /// 两个变体共用的 bundle id。

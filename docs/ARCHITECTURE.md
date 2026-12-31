@@ -21,7 +21,7 @@
 ```
 Sources/
   TRequestCore/          纯逻辑库，不 import AppKit/SwiftUI，全部可单测
-    App/                 双变体与数据迁移：AppVariant（TREQUEST_STORE 编译条件 / entitlements 路径）、AppDataMigrator（direct 首次启动迁旧沙盒容器偏好 + vault）
+    App/                 双变体与数据迁移：AppVariant（TREQUEST_STORE 编译条件 / entitlements 路径）、AppDataMigrator（direct 首次启动迁旧沙盒容器偏好 + vault）、ProcessWatchdog（direct-only 进程守护纯逻辑：异常退出判定 / 宽限期 / 崩溃循环 / 标记与状态文件 / plist 常量）
     Models/              请求 / 集合 / 环境 / 凭证引用 / 用例 / 报告（Codable）
     Store/               ProjectStore：项目目录、project.json、.gitignore 模板、读写与迁移
     Versions/            本地版本历史：VersionHistoryStore（.trequest/versions/ 内容寻址 blob + 快照清单、合并 / GC / 恢复）、VersionLineDiff（零依赖 LCS 行级 diff）
@@ -47,6 +47,7 @@ Tests/
   TRequestAppTests/      XCTest（更新器配置与发版脚本一致性）
 scripts/                 test.sh / build-app.sh / release.sh
 Config/Info.plist
+Config/io.github.gabinlin1990.trequest.watchdog.plist   direct 变体的进程守护 LaunchAgent（打包拷进 bundle 的 Contents/Library/LaunchAgents/）
 docs/
 ```
 
@@ -561,3 +562,16 @@ JSON 响应的响应体查看器在 Pretty / Raw 之外多一个「**树状**」
 - **脚本**：`build-app.sh [--variant direct|store]`（默认 direct → `build/tRequest.app`；store → `build/tRequest-store.app`，ad-hoc + 对应 entitlements，store 断言 app-sandbox / network.client 且在二进制里查不到更新器痕迹）；`make-release.sh [--variant direct|store]`（direct 默认走现有 Apple Development + Hardened Runtime + zip + appcast + Ed25519 流程，断言无 app-sandbox；store 注入 `-DTREQUEST_STORE`、只产 `build/store-release/tRequest-<版本>-store.zip`、不生成 appcast、断言 app-sandbox + network.client + 无更新器符号 / 字符串，签名默认同样自动挑 Apple Development、可 `TREQUEST_STORE_SIGN_IDENTITY` 覆盖）；`release.sh --variant`（store 强制 `SKIP_PUBLISH=1`；`release.conf` 按 `VARIANT` 选 `BUILD_CMD` 与 `RELEASE_ASSETS`）。
 - **旧沙盒容器数据迁移**（`TRequestCore/App/AppDataMigrator.swift`，App 层 `AppDataMigration.runIfNeeded()` 在 `TRequestLauncher.main()` 进 GUI 前调用，`#if !TREQUEST_STORE`）：读 `~/Library/Containers/io.github.gabinlin1990.trequest/Data/Library/Preferences/io.github.gabinlin1990.trequest.plist` 把当前 `UserDefaults` 里还不存在的键搬进来（不覆盖新值）；把容器 `Application Support/tRequest/vault/` 目录树按「目标不存在才复制」搬到真实 `~/Library/Application Support/tRequest/vault/`（不搬缓存 / 其它目录，旧容器保留）；成功后写标记 `appDataMigration.directFromSandbox.v1 = true`（幂等），旧容器不存在也写标记；读 / 复制失败返回 `.failed` 只记日志（不写标记、下次启动重试）。所有路径与 `UserDefaults` 可注入，单测 `Tests/TRequestCoreTests/AppDataMigratorTests.swift`。
 - **一致性测试**（`Tests/TRequestAppTests/AppVariantSupportTests.swift` + `AppDataMigratorTests.swift`）：变体枚举 / 更新器开关、两套 entitlements 内容、`build-app.sh` / `make-release.sh` / `release.conf` / `release.sh` / `ci.yml` 的变体开关与断言、所有引用更新器的 App 源码必须带 `#if !TREQUEST_STORE`、`AppDataMigration` 注入临时目录接线。
+
+## 19. 进程守护（主进程异常退出后自动恢复，direct-only）
+
+用户全局规范：桌面 / 常驻类 macOS app 默认开启「主进程异常退出后自动恢复」守护、设置里可关。tRequest 照 tShot #135 调研结论（方案 B）落地，细节、文件位置、限制见 [`docs/WATCHDOG.md`](WATCHDOG.md)。
+
+- **范围**：只 direct 变体（`#if !TREQUEST_STORE` 编译期整块裁剪；store 无守护代码 / 无 LaunchAgent plist / 无设置项）；只守护**主进程**（tRequest 没有常驻 helper）；只恢复**异常退出**（崩溃 / `kill -9` 等不走清理路径的退出），正常退出（⌘Q / 菜单退出 / 更新替换）/ 关机注销不拉起；**重启只做普通冷启动**（不恢复未完成请求 / 草稿 / 连接）。
+- **同二进制 watchdog 模式**：`Config/io.github.gabinlin1990.trequest.watchdog.plist`（`Label = io.github.gabinlin1990.trequest.watchdog`、`BundleProgram = Contents/MacOS/tRequest`、`EnvironmentVariables = { TREQUEST_WATCHDOG_AGENT = 1 }`、`RunAtLoad` + `KeepAlive` + `ThrottleInterval = 10` + `LimitLoadToSessionType = Aqua`）在打包时拷进 `Contents/Library/LaunchAgents/`（签名之前）；`TRequestLauncher.main()` 最前面 `if WatchdogAgent.shouldRun() { WatchdogAgent.runAndExit() }`（早于 CLI / `--self-test` / `AppDataMigration`），`WatchdogLoop`（`WatchdogAgent.swift`）1 秒一跳：`WatchdogPolicy.evaluate`（Core 纯逻辑）决定 idle / wait / relaunch / pause；拉起用 `/usr/bin/open -g <bundle> --args --watchdog-relaunch`。
+- **正常 vs 异常**：主进程 `applicationDidFinishLaunching` 写 running 标记 `~/Library/Application Support/tRequest/watchdog/running.json`（pid / startedAt / version）；`applicationWillTerminate` + `atexit`（覆盖裸 `exit(0)`，按 pid 只删自己的）删标记；崩溃 / `kill -9` 留标记 → 守护宽限期 3 秒后拉起。状态文件 `state.json` 记 60 秒窗口内异常退出时刻、`paused`、`relaunchCount`。
+- **退避 / 上限**：60 秒内异常退出达到 3 次 → `paused = true` 暂停自动恢复（第 3 次起不拉起）；**下次手动启动**（不带 `--watchdog-relaunch`）清零状态、设置页提示上次已暂停；守护拉起的实例保留计数（崩溃循环保护）。
+- **登记**：`WatchdogController`（主进程侧）用 `SMAppService.agent(plistName:)`：启动时开关开 → 写标记 + 按版本 `register`（已登记且版本一致跳过；**更新替换后版本变了 → 先 `unregister` 再 `register`**）；正常退出 → 删标记 + 注销 agent（若同可执行路径的新版已在跑 = 更新交接 → 不注销，交给新版）；设置开关（`crashWatchdogEnabled`，默认开）即时写偏好 + 登记 / 注销。`isSupported` 只在「打包 .app 且 bundle 内有 plist」为真（测试 runner / 裸可执行文件 / store 不调用 `SMAppService`）。
+- **设置项**：`AppWindows.swift` 设置「进程守护」分区（direct 才有）：Toggle「异常退出后自动重新打开」+ 说明 + 状态（运行中 / 已关闭 / 需在系统设置允许 / 不支持 / 登记失败）+「上次已暂停，本次手动启动已清零」提示，全部 `L10n.t` 双语。
+- **打包断言**：`build-app.sh` / `make-release.sh` direct 断言 bundle 内有 plist（Label / BundleProgram / `plutil -lint`）且二进制含 `TREQUEST_WATCHDOG_AGENT`；store 断言无 `Library/LaunchAgents` 目录、二进制无 `WatchdogAgent` / `WatchdogController` / `WatchdogLoop` 符号、无 `TREQUEST_WATCHDOG_AGENT` / `trequest.watchdog` 字符串；CI `app-build` 同步校验。
+- **测试**：`Tests/TRequestCoreTests/ProcessWatchdogTests.swift`（19 项，纯逻辑 + plist 契约）+ `Tests/TRequestAppTests/WatchdogSupportTests.swift`（16 项，主进程生命周期 / 开关 / 源码与脚本一致性）。

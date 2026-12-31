@@ -12,8 +12,9 @@
 #     direct 不带沙盒（调试时常用 `TREQUEST_PROJECT_PATH=/some/dir` 指定项目目录，没开沙盒才不会被挡住）；
 #     store 带沙盒（按 App Store 约束跑：数据落在 ~/Library/Containers/io.github.gabinlin1990.trequest/）。
 #     要测正式发布包签名（Apple Development + Hardened Runtime + 无 get-task-allow）请用 scripts/make-release.sh。
-#   - 产物（direct）：build/tRequest.app（Contents/MacOS/tRequest、Contents/Info.plist、Contents/Resources/、PkgInfo）。
-#   - 产物（store）： build/tRequest-store.app（同结构；Info.plist 的 TRequestVariant = store）。
+#   - 产物（direct）：build/tRequest.app（Contents/MacOS/tRequest、Contents/Info.plist、Contents/Resources/、
+#     Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist 进程守护 LaunchAgent、PkgInfo）。
+#   - 产物（store）： build/tRequest-store.app（同结构但没有 LaunchAgents / 无守护；Info.plist 的 TRequestVariant = store）。
 #
 # 工具链：默认工具链是 CommandLineTools 时也能编，但 CommandLineTools 的 swift 对
 # SwiftUI 代码会报误判（如 Sources/TRequestApp/SidebarView.swift 的 @State 赋值报
@@ -95,6 +96,20 @@ fi
 /usr/libexec/PlistBuddy -c "Add :TRequestVariant string ${VARIANT}" "${CONTENTS_DIR}/Info.plist" >/dev/null 2>&1 \
   || /usr/libexec/PlistBuddy -c "Set :TRequestVariant ${VARIANT}" "${CONTENTS_DIR}/Info.plist"
 
+# 进程守护 LaunchAgent（仅 direct）：SMAppService.agent 要求 plist 在 Contents/Library/LaunchAgents/<label>.plist，
+# 且必须**在签名之前**放进去（签名会封存 bundle 内容；之后再加文件签名校验会失败）。store 变体不放。
+WATCHDOG_LABEL="io.github.gabinlin1990.trequest.watchdog"
+WATCHDOG_PLIST_SRC="Config/${WATCHDOG_LABEL}.plist"
+if [ "$VARIANT" = "direct" ]; then
+  if [[ ! -f "${WATCHDOG_PLIST_SRC}" ]]; then
+    echo "找不到进程守护 LaunchAgent plist：${WATCHDOG_PLIST_SRC}" >&2
+    exit 1
+  fi
+  mkdir -p "${CONTENTS_DIR}/Library/LaunchAgents"
+  cp "${WATCHDOG_PLIST_SRC}" "${CONTENTS_DIR}/Library/LaunchAgents/${WATCHDOG_LABEL}.plist"
+  plutil -lint "${CONTENTS_DIR}/Library/LaunchAgents/${WATCHDOG_LABEL}.plist" >/dev/null
+fi
+
 echo "==> codesign (ad-hoc，开发用，${VARIANT} 变体)"
 codesign --force --sign - --timestamp=none --entitlements "${ENTITLEMENTS}" "${APP_DIR}"
 codesign --verify --verbose "${APP_DIR}"
@@ -131,9 +146,42 @@ if [ "$VARIANT" = "store" ]; then
     printf '%s\n' "${STORE_UPDATER_STRINGS}" | head -5 >&2
     exit 1
   fi
+  # 进程守护必须已在编译期整体裁剪：bundle 里没有 LaunchAgents plist，二进制没有守护符号 / 环境变量 / 标签
+  if [[ -e "${CONTENTS_DIR}/Library/LaunchAgents" ]]; then
+    echo "签名校验失败：store 变体不应包含 Contents/Library/LaunchAgents（进程守护只给 direct）" >&2
+    exit 1
+  fi
+  if [ -n "$(nm "${STORE_BINARY}" 2>/dev/null | grep -E 'WatchdogAgent|WatchdogController|WatchdogLoop' || true)" ]; then
+    echo "签名校验失败：store 变体二进制仍含进程守护符号（检查 -D TREQUEST_STORE 与 #if !TREQUEST_STORE）" >&2
+    exit 1
+  fi
+  STORE_WATCHDOG_STRINGS="$(strings "${STORE_BINARY}" | grep -E 'TREQUEST_WATCHDOG_AGENT|trequest\.watchdog' || true)"
+  if [ -n "${STORE_WATCHDOG_STRINGS}" ]; then
+    echo "签名校验失败：store 变体二进制仍含进程守护字符串（环境变量 / LaunchAgent 标签）" >&2
+    printf '%s\n' "${STORE_WATCHDOG_STRINGS}" | head -5 >&2
+    exit 1
+  fi
 else
   if grep -q "com.apple.security.app-sandbox" <<<"${SIGN_ENTITLEMENTS}"; then
     echo "签名校验失败：direct 变体不应带 app-sandbox（检查 ${ENTITLEMENTS}）" >&2
+    exit 1
+  fi
+  # direct：进程守护 LaunchAgent plist 必须在 bundle 内（SMAppService.agent 要求的位置与 Label）
+  WATCHDOG_PLIST_DST="${CONTENTS_DIR}/Library/LaunchAgents/${WATCHDOG_LABEL}.plist"
+  if [[ ! -f "${WATCHDOG_PLIST_DST}" ]]; then
+    echo "签名校验失败：direct 变体缺少进程守护 plist（${WATCHDOG_PLIST_DST}）" >&2
+    exit 1
+  fi
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :Label' "${WATCHDOG_PLIST_DST}" 2>/dev/null || true)" != "${WATCHDOG_LABEL}" ]; then
+    echo "签名校验失败：LaunchAgent plist 的 Label 不是 ${WATCHDOG_LABEL}" >&2
+    exit 1
+  fi
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "${WATCHDOG_PLIST_DST}" 2>/dev/null || true)" != "Contents/MacOS/${APP_NAME}" ]; then
+    echo "签名校验失败：LaunchAgent plist 的 BundleProgram 不是 Contents/MacOS/${APP_NAME}" >&2
+    exit 1
+  fi
+  if [ -z "$(strings "${CONTENTS_DIR}/MacOS/${APP_NAME}" | grep -F 'TREQUEST_WATCHDOG_AGENT' || true)" ]; then
+    echo "签名校验失败：direct 变体二进制里找不到守护入口环境变量 TREQUEST_WATCHDOG_AGENT" >&2
     exit 1
   fi
 fi
