@@ -389,6 +389,176 @@ final class JSONTreeTests: XCTestCase {
         XCTAssertEqual(viewModel.expandedNodeCount, 0)
     }
 
+    // MARK: - 键盘导航（选中行 / 上下 / 左右 / 回车 / ⌘C）
+
+    func testMoveSelectionStartsAtFirstOrDefaultLastRow() {
+        let doc = parseDocument(#"{"a":{"b":1},"c":2}"#)!
+        let viewModel = JSONTreeViewModel(document: doc)
+        XCTAssertNil(viewModel.selectedRowID)
+        XCTAssertNil(viewModel.selectedRowIndex)
+
+        // 没选中时 ↓ 从第一行开始
+        XCTAssertTrue(viewModel.moveSelection(by: 1))
+        XCTAssertEqual(viewModel.selectedRowID, "$")
+        XCTAssertEqual(viewModel.selectedRowIndex, 0)
+
+        // ↓ 逐行往下；到底后停住（不再变化）
+        XCTAssertTrue(viewModel.moveSelection(by: 1))
+        XCTAssertEqual(viewModel.selectedRowID, viewModel.rows[1].id)
+        XCTAssertTrue(viewModel.selectLastRow())
+        let last = viewModel.rows.last!.id
+        XCTAssertEqual(viewModel.selectedRowID, last)
+        XCTAssertFalse(viewModel.moveSelection(by: 1), "已在最后一行 → 不变")
+        XCTAssertEqual(viewModel.selectedRowID, last)
+
+        // ↑ 往回走；到顶停住
+        XCTAssertTrue(viewModel.moveSelection(by: -1))
+        XCTAssertNotEqual(viewModel.selectedRowID, last)
+        XCTAssertTrue(viewModel.selectFirstRow())
+        XCTAssertEqual(viewModel.selectedRowID, "$")
+        XCTAssertFalse(viewModel.moveSelection(by: -1))
+
+        // 没选中时 ↑ 从最后一行开始
+        let fresh = JSONTreeViewModel(document: doc)
+        XCTAssertTrue(fresh.moveSelection(by: -1))
+        XCTAssertEqual(fresh.selectedRowID, fresh.rows.last?.id)
+    }
+
+    func testSelectRowIgnoresInvisibleIDs() {
+        let doc = parseDocument(#"{"a":{"b":1}}"#)!
+        let viewModel = JSONTreeViewModel(document: doc, defaultExpanded: false)
+        XCTAssertEqual(rowIDs(viewModel), ["$"])
+        XCTAssertFalse(viewModel.selectRow(id: "$/0"), "折叠着看不到的子行不能选中")
+        XCTAssertNil(viewModel.selectedRowID)
+        XCTAssertTrue(viewModel.selectRow(id: "$"))
+        XCTAssertEqual(viewModel.selectedRowID, "$")
+    }
+
+    func testExpandOrGoToFirstChildAndCollapseOrGoToParent() {
+        let doc = parseDocument(#"{"a":{"b":1},"c":2}"#)!
+        let viewModel = JSONTreeViewModel(document: doc, defaultExpanded: false)
+        viewModel.selectRow(id: "$")
+
+        // → 展开根（折叠 → 展开）
+        XCTAssertTrue(viewModel.expandOrGoToFirstChild())
+        XCTAssertEqual(rowIDs(viewModel), ["$", "$/0", "$/1"])
+        XCTAssertEqual(viewModel.selectedRowID, "$", "展开时选中行不动")
+        // → 已展开 → 选中第一个子行
+        XCTAssertTrue(viewModel.expandOrGoToFirstChild())
+        XCTAssertEqual(viewModel.selectedRowID, "$/0")
+        // → 子行是折叠容器 → 展开它
+        XCTAssertTrue(viewModel.expandOrGoToFirstChild())
+        XCTAssertEqual(rowIDs(viewModel), ["$", "$/0", "$/0/0", "$/1"])
+        // → 已展开 → 进入第一个子行（叶子）
+        XCTAssertTrue(viewModel.expandOrGoToFirstChild())
+        XCTAssertEqual(viewModel.selectedRowID, "$/0/0")
+        // 叶子 → 无动作（选中不变）
+        XCTAssertFalse(viewModel.expandOrGoToFirstChild())
+        XCTAssertEqual(viewModel.selectedRowID, "$/0/0")
+
+        // ← 叶子 → 选父行
+        XCTAssertTrue(viewModel.collapseOrGoToParent())
+        XCTAssertEqual(viewModel.selectedRowID, "$/0")
+        // ← 展开着的容器 → 折叠（选中留在容器上）
+        XCTAssertTrue(viewModel.collapseOrGoToParent())
+        XCTAssertEqual(rowIDs(viewModel), ["$", "$/0", "$/1"])
+        XCTAssertEqual(viewModel.selectedRowID, "$/0")
+        XCTAssertFalse(viewModel.rows[1].isExpanded)
+        // 再 ←（已折叠）→ 选父行（根）
+        XCTAssertTrue(viewModel.collapseOrGoToParent())
+        XCTAssertEqual(viewModel.selectedRowID, "$")
+        // 根还展开着 → ← 折叠根
+        XCTAssertTrue(viewModel.collapseOrGoToParent())
+        XCTAssertEqual(viewModel.selectedRowID, "$")
+        XCTAssertFalse(viewModel.rows[0].isExpanded)
+        // 根已折叠 → ← 无动作（没有父行）
+        XCTAssertFalse(viewModel.collapseOrGoToParent())
+        XCTAssertEqual(viewModel.selectedRowID, "$")
+    }
+
+    func testToggleSelectedRowOnContainerLeafAndLoadMore() {
+        let doc = parseDocument(#"{"a":{"b":1},"c":2}"#)!
+        let viewModel = JSONTreeViewModel(document: doc, defaultExpanded: false)
+        XCTAssertFalse(viewModel.toggleSelectedRow(), "没选中 → 无动作")
+
+        viewModel.selectRow(id: "$/0")
+        viewModel.selectRow(id: "$") // 先选中根，再展开/折叠
+        XCTAssertTrue(viewModel.toggleSelectedRow())
+        XCTAssertEqual(rowIDs(viewModel), ["$", "$/0", "$/1"])
+        viewModel.selectRow(id: "$/1") // 叶子
+        XCTAssertFalse(viewModel.toggleSelectedRow(), "叶子不切换")
+        viewModel.selectRow(id: "$/0")
+        XCTAssertTrue(viewModel.toggleSelectedRow())
+        XCTAssertEqual(rowIDs(viewModel), ["$", "$/0", "$/0/0", "$/1"])
+        XCTAssertTrue(viewModel.toggleSelectedRow())
+        XCTAssertEqual(rowIDs(viewModel), ["$", "$/0", "$/1"])
+
+        // 大数组的「…还有 N 项」行：回车 = 展开全部
+        let big = "[" + (0..<120).map(String.init).joined(separator: ",") + "]"
+        let bigModel = JSONTreeViewModel(document: parseDocument(big)!)
+        let moreID = bigModel.rows.last!.id
+        XCTAssertTrue(moreID.hasSuffix("#more"))
+        bigModel.selectRow(id: moreID)
+        XCTAssertTrue(bigModel.toggleSelectedRow())
+        XCTAssertEqual(bigModel.rows.count, 121)
+    }
+
+    func testSelectionFallsBackToNearestVisibleAncestorAfterCollapse() {
+        let doc = parseDocument(#"{"a":{"b":{"c":1}},"d":2}"#)!
+        let viewModel = JSONTreeViewModel(document: doc, defaultExpanded: false)
+        viewModel.selectRow(id: "$")
+        viewModel.expandOrGoToFirstChild() // 展开 $
+        viewModel.selectRow(id: "$/0")
+        viewModel.expandOrGoToFirstChild() // 展开 $/0
+        viewModel.selectRow(id: "$/0/0")
+        viewModel.expandOrGoToFirstChild() // 展开 $/0/0
+        viewModel.selectRow(id: "$/0/0/0")
+        XCTAssertEqual(viewModel.selectedRowID, "$/0/0/0")
+
+        // 直接折叠 $/0：选中的深孙子不可见 → 回退到 $/0
+        viewModel.toggle("$/0")
+        XCTAssertEqual(viewModel.selectedRowID, "$/0")
+        // 全部折叠：选中的 $/0 也看不到了 → 回退到根
+        viewModel.collapseAll()
+        XCTAssertEqual(viewModel.selectedRowID, "$")
+
+        // 搜索过滤掉选中行 → 回退到最近的可见祖先
+        let vm2 = JSONTreeViewModel(document: doc)
+        vm2.expandAll()
+        XCTAssertTrue(vm2.selectRow(id: "$/0/0/0"))
+        vm2.setSearchQuery("d")
+        XCTAssertEqual(vm2.selectedRowID, "$", "被过滤掉的选中行回退到仍可见的根")
+        vm2.setSearchQuery("")
+        XCTAssertEqual(vm2.selectedRowID, "$")
+    }
+
+    func testCopySelectedValueForLeafContainerAndPseudoRow() {
+        let doc = parseDocument(#"{"a":"hello","b":[1,2],"c":null}"#)!
+        let viewModel = JSONTreeViewModel(document: doc)
+        XCTAssertNil(viewModel.copySelectedValue(), "没选中 → nil")
+
+        viewModel.selectRow(id: "$/0")
+        XCTAssertEqual(viewModel.copySelectedValue(), "hello", "字符串原文不带引号")
+        viewModel.selectRow(id: "$/1")
+        XCTAssertEqual(viewModel.copySelectedValue(), "[1,2]", "容器 → 紧凑 JSON")
+        viewModel.selectRow(id: "$/2")
+        XCTAssertEqual(viewModel.copySelectedValue(), "null")
+
+        // 伪行（…还有 N 项）不可复制
+        let big = "[" + (0..<120).map(String.init).joined(separator: ",") + "]"
+        let bigModel = JSONTreeViewModel(document: parseDocument(big)!)
+        bigModel.selectRow(id: bigModel.rows.last!.id)
+        XCTAssertNil(bigModel.copySelectedValue())
+    }
+
+    func testParentIDDerivation() {
+        XCTAssertEqual(JSONTreeViewModel.parentID(of: "$/0/2"), "$/0")
+        XCTAssertEqual(JSONTreeViewModel.parentID(of: "$/0"), "$")
+        XCTAssertNil(JSONTreeViewModel.parentID(of: "$"))
+        XCTAssertEqual(JSONTreeViewModel.parentID(of: "$/0#more"), "$/0", "伪行的父行 = 所属容器")
+        XCTAssertEqual(JSONTreeViewModel.parentID(of: "$#omitted"), "$")
+    }
+
     func testNodeLimitTruncatesAndCountsOmittedNodes() throws {
         let count = 60_000
         let body = "[" + (0..<count).map(String.init).joined(separator: ",") + "]"

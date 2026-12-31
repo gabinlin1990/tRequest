@@ -960,6 +960,8 @@ final class JSONTreeViewModel: ObservableObject {
     @Published private(set) var searchQuery: String = ""
     /// 搜索结果（nil = 未搜索）。
     @Published private(set) var searchResult: JSONTreeSearchResult?
+    /// 键盘导航当前选中的行 id（nil = 未选中）。行被折叠 / 过滤掉时自动回退到最近的可见祖先。
+    @Published private(set) var selectedRowID: String?
 
     init(document: JSONTreeDocument, defaultExpanded: Bool = true) {
         self.document = document
@@ -1060,6 +1062,133 @@ final class JSONTreeViewModel: ObservableObject {
     /// 语言切换后重算行文字（摘要 / 预览文案走 L10n）。
     func refreshLocalizedRows() {
         recomputeRows()
+    }
+
+    // MARK: 键盘导航（选中行 / 上下移动 / 左右折叠展开；纯逻辑可单测）
+
+    /// 当前选中行在 `rows` 里的下标（未选中或已不可见 → nil）。
+    var selectedRowIndex: Int? {
+        guard let selectedRowID else { return nil }
+        return rows.firstIndex { $0.id == selectedRowID }
+    }
+
+    /// 当前选中的行（nil = 未选中）。
+    var selectedRow: JSONTreeRow? {
+        guard let index = selectedRowIndex else { return nil }
+        return rows[index]
+    }
+
+    /// 选中指定行（不在当前可见行里 → 忽略，返回 false）。
+    @discardableResult
+    func selectRow(id: String) -> Bool {
+        guard rows.contains(where: { $0.id == id }) else { return false }
+        selectedRowID = id
+        return true
+    }
+
+    /// 上下移动选中行（`delta` > 0 向下 / < 0 向上）；还没选中时 ↓ 从第一行开始、↑ 从最后一行开始。
+    /// 返回选中行是否真的变了。
+    @discardableResult
+    func moveSelection(by delta: Int) -> Bool {
+        guard !rows.isEmpty, delta != 0 else { return false }
+        let target: Int
+        if let current = selectedRowIndex {
+            target = min(max(current + delta, 0), rows.count - 1)
+        } else {
+            target = delta > 0 ? 0 : rows.count - 1
+        }
+        let newID = rows[target].id
+        let changed = newID != selectedRowID
+        selectedRowID = newID
+        return changed
+    }
+
+    /// 跳到第一行（没有行 → false）。
+    @discardableResult
+    func selectFirstRow() -> Bool {
+        guard let first = rows.first else { return false }
+        let changed = selectedRowID != first.id
+        selectedRowID = first.id
+        return changed
+    }
+
+    /// 跳到最后一行（没有行 → false）。
+    @discardableResult
+    func selectLastRow() -> Bool {
+        guard let last = rows.last else { return false }
+        let changed = selectedRowID != last.id
+        selectedRowID = last.id
+        return changed
+    }
+
+    /// 回车 / 空格：切换选中行——可展开容器展开 / 折叠；「…还有 N 项」展开全部；叶子 / 截断行无动作。
+    @discardableResult
+    func toggleSelectedRow() -> Bool {
+        guard let row = selectedRow else { return false }
+        switch row.role {
+        case .node:
+            guard row.isExpandable else { return false }
+            toggle(row.id)
+            return true
+        case .loadMore:
+            revealAll(moreRowID: row.id)
+            return true
+        case .truncated:
+            return false
+        }
+    }
+
+    /// ←：展开着的容器 → 折叠；否则 → 选中父行（父行也看不到时停在原地）；根 → 无动作。
+    @discardableResult
+    func collapseOrGoToParent() -> Bool {
+        guard let row = selectedRow else { return false }
+        if row.role == .node, row.isExpandable, row.isExpanded {
+            toggle(row.id)
+            return true
+        }
+        guard let parent = Self.parentID(of: row.id) else { return false }
+        return selectRow(id: parent)
+    }
+
+    /// →：折叠着的容器 → 展开；已展开的容器 → 选中第一个子行；「…还有 N 项」→ 展开全部；叶子 → 无动作。
+    @discardableResult
+    func expandOrGoToFirstChild() -> Bool {
+        guard let row = selectedRow else { return false }
+        switch row.role {
+        case .node:
+            guard row.isExpandable else { return false }
+            if row.isExpanded {
+                guard let index = selectedRowIndex, index + 1 < rows.count,
+                      rows[index + 1].depth > row.depth else { return false }
+                let childID = rows[index + 1].id
+                guard childID != selectedRowID else { return false }
+                selectedRowID = childID
+                return true
+            }
+            toggle(row.id)
+            return true
+        case .loadMore:
+            revealAll(moreRowID: row.id)
+            return true
+        case .truncated:
+            return false
+        }
+    }
+
+    /// ⌘C：复制选中节点的值（未选中 / 伪行 → nil）。
+    func copySelectedValue() -> String? {
+        guard let row = selectedRow, row.role == .node else { return nil }
+        return copyValue(forID: row.id)
+    }
+
+    /// 行的父行 id：节点行按路径去掉最后一段（`$/0/2` → `$/0`、`$/0` → `$`、根 `$` → nil）；
+    /// 伪行（`…#more` / `…#omitted`）的父行就是它所属的容器。
+    static func parentID(of id: String) -> String? {
+        for suffix in ["#more", "#omitted"] where id.hasSuffix(suffix) {
+            return String(id.dropLast(suffix.count))
+        }
+        guard let slash = id.lastIndex(of: "/"), slash != id.startIndex else { return nil }
+        return String(id[..<slash])
     }
 
     // MARK: 取值 / 复制
@@ -1185,6 +1314,18 @@ final class JSONTreeViewModel: ObservableObject {
         let computed = computeVisibleRows()
         rows = computed
         expandedNodeCount = computed.filter { $0.role == .node && $0.isExpandable && $0.isExpanded }.count
+        normalizeSelection(against: computed)
+    }
+
+    /// 选中行被折叠 / 搜索过滤掉后，回退到最近的仍可见的祖先行；都不在就清空选中。
+    private func normalizeSelection(against visible: [JSONTreeRow]) {
+        guard let current = selectedRowID else { return }
+        if visible.contains(where: { $0.id == current }) { return }
+        var candidate = Self.parentID(of: current)
+        while let id = candidate, !visible.contains(where: { $0.id == id }) {
+            candidate = Self.parentID(of: id)
+        }
+        selectedRowID = candidate
     }
 
     private func computeVisibleRows() -> [JSONTreeRow] {

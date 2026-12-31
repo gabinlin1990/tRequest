@@ -13,6 +13,7 @@ struct JSONTreeView: View {
     let fontSize: Double
     @StateObject private var viewModel: JSONTreeViewModel
     @State private var searchText: String = ""
+    @FocusState private var treeFocused: Bool
 
     init(document: JSONTreeDocument, fontSize: Double) {
         self.fontSize = fontSize
@@ -27,21 +28,66 @@ struct JSONTreeView: View {
             }
             toolbar
             Hairline()
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    ForEach(viewModel.rows) { row in
-                        JSONTreeRowView(
-                            row: row,
-                            fontSize: fontSize,
-                            onToggle: { viewModel.toggle(row.id) },
-                            onRevealAll: { viewModel.revealAll(moreRowID: row.id) },
-                            onCopyPath: { copyPath(row) },
-                            onCopyValue: { copyValue(row) }
-                        )
+            GeometryReader { geo in
+                ScrollViewReader { proxy in
+                    ScrollView([.vertical, .horizontal]) {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(viewModel.rows) { row in
+                                JSONTreeRowView(
+                                    row: row,
+                                    fontSize: fontSize,
+                                    minWidth: geo.size.width,
+                                    isSelected: row.id == viewModel.selectedRowID,
+                                    onSelect: {
+                                        viewModel.selectRow(id: row.id)
+                                        treeFocused = true
+                                    },
+                                    onToggle: { viewModel.toggle(row.id) },
+                                    onRevealAll: { viewModel.revealAll(moreRowID: row.id) },
+                                    onCopyPath: { copyPath(row) },
+                                    onCopyValue: { copyValue(row) }
+                                )
+                                .id(row.id)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    // 键盘导航：↑↓ 选择行、←→ 折叠 / 展开（或跳父 / 首个子行）、回车 / 空格切换、⌘C 复制选中值。
+                    .focusable()
+                    .focused($treeFocused)
+                    .focusEffectDisabled()
+                    .onKeyPress(.upArrow) {
+                        scrollToSelectionIfMoved(viewModel.moveSelection(by: -1), proxy: proxy)
+                        return .handled
+                    }
+                    .onKeyPress(.downArrow) {
+                        scrollToSelectionIfMoved(viewModel.moveSelection(by: 1), proxy: proxy)
+                        return .handled
+                    }
+                    .onKeyPress(.leftArrow) {
+                        scrollToSelectionIfMoved(viewModel.collapseOrGoToParent(), proxy: proxy)
+                        return .handled
+                    }
+                    .onKeyPress(.rightArrow) {
+                        scrollToSelectionIfMoved(viewModel.expandOrGoToFirstChild(), proxy: proxy)
+                        return .handled
+                    }
+                    .onKeyPress(.return) {
+                        scrollToSelectionIfMoved(viewModel.toggleSelectedRow(), proxy: proxy)
+                        return .handled
+                    }
+                    .onKeyPress(.space) {
+                        scrollToSelectionIfMoved(viewModel.toggleSelectedRow(), proxy: proxy)
+                        return .handled
+                    }
+                    .onKeyPress(keys: [KeyEquivalent("c")], phases: .down) { press in
+                        guard press.modifiers.contains(.command) else { return .ignored }
+                        guard let text = viewModel.copySelectedValue() else { return .ignored }
+                        writeToPasteboard(text)
+                        model.message = L10n.t("已复制值", "Copied value")
+                        return .handled
                     }
                 }
-                .padding(.vertical, 6)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Hairline()
@@ -51,6 +97,11 @@ struct JSONTreeView: View {
             // 语言切换：摘要 / 伪行 / 页脚文案走 L10n，重算一次行文字。
             viewModel.refreshLocalizedRows()
         }
+    }
+
+    private func scrollToSelectionIfMoved(_ changed: Bool, proxy: ScrollViewProxy) {
+        guard changed, let id = viewModel.selectedRowID else { return }
+        proxy.scrollTo(id)
     }
 
     // MARK: - 非标准 JSON 提示条
@@ -143,7 +194,10 @@ struct JSONTreeView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Text(L10n.t("右键复制路径 / 值 · 双击叶子复制值", "Right-click to copy path / value · double-click a leaf to copy its value"))
+            Text(L10n.t(
+                "↑↓ 选择 · ←→ 折叠 / 展开 · 回车切换 · 右键复制路径 / 值 · 双击叶子复制值",
+                "↑↓ select · ←→ collapse / expand · Return toggles · right-click to copy path / value · double-click a leaf to copy its value"
+            ))
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
@@ -177,6 +231,10 @@ struct JSONTreeView: View {
 private struct JSONTreeRowView: View {
     let row: JSONTreeRow
     let fontSize: Double
+    /// 视口宽度：行高亮底色至少铺满可见区域（内容更宽时按内容宽度）。
+    let minWidth: CGFloat
+    let isSelected: Bool
+    let onSelect: () -> Void
     let onToggle: () -> Void
     let onRevealAll: () -> Void
     let onCopyPath: () -> Void
@@ -198,16 +256,19 @@ private struct JSONTreeRowView: View {
             }
             Spacer(minLength: 0)
         }
+        // 两轴 ScrollView 里不给宽度提案：按内容取自然宽度，否则每个 Text 会被压到 ~30pt 截断成「tot… / ite…」。
+        .fixedSize(horizontal: true, vertical: false)
         .padding(.leading, 12 + CGFloat(row.depth) * 16)
         .padding(.trailing, 12)
         .padding(.vertical, 1.5)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: minWidth, alignment: .leading)
         .background(rowBackground)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .help(row.role == .node ? row.path : (row.valueText ?? ""))
         // 双击在前：叶子复制值；「还有 N 项」展开全部。
         .onTapGesture(count: 2) {
+            onSelect()
             switch row.role {
             case .node:
                 if row.kind?.isContainer == false { onCopyValue() }
@@ -218,6 +279,7 @@ private struct JSONTreeRowView: View {
             }
         }
         .onTapGesture(count: 1) {
+            onSelect()
             switch row.role {
             case .node:
                 if row.isExpandable { onToggle() }
@@ -313,6 +375,9 @@ private struct JSONTreeRowView: View {
     }
 
     private var rowBackground: Color {
+        if isSelected {
+            return Color.accentColor.opacity(0.24)
+        }
         if row.isSearchMatch {
             return Color.yellow.opacity(0.22)
         }
