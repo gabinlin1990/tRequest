@@ -189,6 +189,29 @@ extension CollectionGroup {
         return false
     }
 
+    /// 在指定分组（`groupID == nil` 表示集合顶层）末尾追加一个子分组；目标分组不存在返回 false。
+    /// 侧栏「新建分组 / 新建子分组」按钮用（空分组也能单独存在，和 Context 菜单里的「用所选请求建分组」不同）。
+    @discardableResult
+    public mutating func appendGroup(_ group: CollectionGroup, toGroup groupID: UUID?) -> Bool {
+        guard let groupID else {
+            items.append(.group(group))
+            return true
+        }
+        for index in items.indices {
+            guard case .group(var existing) = items[index] else { continue }
+            if existing.id == groupID {
+                existing.items.append(.group(group))
+                items[index] = .group(existing)
+                return true
+            }
+            if existing.appendGroup(group, toGroup: groupID) {
+                items[index] = .group(existing)
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: 分组操作
 
     /// 用树里选中的请求新建分组并包住它们。
@@ -339,7 +362,9 @@ extension CollectionGroup {
         return names
     }
 
-    private func uniqueGroupName(base: String) -> String {
+    /// 给新分组起一个在整棵树里不重复的名字（集合名也算占用）：空名回退 `defaultGroupName`，
+    /// 重名自动追加「 2」「 3」…。侧栏「新建分组」按钮先取名再用 `appendGroup` 写入时用。
+    public func uniqueGroupName(base: String) -> String {
         let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
         let stem = trimmed.isEmpty ? CollectionGroup.defaultGroupName : trimmed
         let taken = allGroupNamesIncludingSelf()

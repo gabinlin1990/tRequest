@@ -8,12 +8,21 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
+                .navigationSplitViewColumnWidth(
+                    min: MainWindowLayout.sidebarMinWidth,
+                    ideal: MainWindowLayout.sidebarIdealWidth,
+                    max: MainWindowLayout.sidebarMaxWidth
+                )
         } detail: {
             detail
         }
-        .navigationTitle(model.projectURL == nil ? "tRequest" : model.projectName)
-        .navigationSubtitle(model.projectURL?.path ?? "")
+        .navigationTitle(ProjectPathPresentation.windowTitle(
+            projectName: model.projectName,
+            hasProject: model.projectURL != nil
+        ))
+        // 项目路径不再放进工具栏副标题（会把主工具栏 / 发送按钮挤没）：
+        // 标题栏只留项目名 + 代理图标（⌘ 点可看路径层级），完整路径在侧栏顶部项目区。
+        .background(ProjectWindowAccessor(representedURL: ProjectPathPresentation.representedURL(for: model.projectURL)))
         .toolbar { toolbar }
         .overlay(alignment: .bottom) {
             if let message = model.message {
@@ -102,7 +111,7 @@ struct RequestToolbar: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: RequestToolbarLayout.spacing) {
             Picker(L10n.t("方法", "Method"), selection: $model.draftMethod) {
                 ForEach(HTTPMethod.allCases, id: \.self) { method in
                     Text(method.displayName)
@@ -111,11 +120,13 @@ struct RequestToolbar: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 96)
+            .frame(width: RequestToolbarLayout.methodWidth)
             .help(isWebSocketMode
                 ? L10n.t("WebSocket 握手固定用 GET（方法选择不影响发送）", "WebSocket handshakes always use GET (the method picker does not affect sending)")
                 : L10n.t("HTTP 方法", "HTTP method"))
 
+            // URL 输入框是主工具栏里唯一可压缩的一段：窗口变窄先压它（最低 urlMinWidth），
+            // 方法下拉和发送 / 取消按钮固定不缩 —— 发送按钮永远不会被挤没。
             TextField(L10n.t("请求 URL", "Request URL"), text: $model.draftURL, prompt: Text(verbatim: urlPlaceholder))
                 .textFieldStyle(.plain)
                 .font(.system(.body, design: .monospaced))
@@ -130,40 +141,48 @@ struct RequestToolbar: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
-                .frame(minWidth: 220, maxWidth: 560)
+                .frame(
+                    minWidth: RequestToolbarLayout.urlMinWidth,
+                    idealWidth: RequestToolbarLayout.urlIdealWidth,
+                    maxWidth: RequestToolbarLayout.urlMaxWidth
+                )
+                .layoutPriority(0)
                 .help(isWebSocketMode
                     ? L10n.t("WebSocket 地址：ws:// 或 wss://（http/https 会按 ws/wss 处理）；可以用 {{变量}} 引用环境变量", "WebSocket URL: ws:// or wss:// (http/https are treated as ws/wss) — reference environment variables with {{var}}")
                     : L10n.t("请求 URL，可以用 {{变量}} 引用环境变量", "Request URL — reference environment variables with {{var}}"))
 
-            if model.isSending {
-                ProgressView()
-                    .controlSize(.small)
-                Button {
-                    model.cancel()
-                } label: {
-                    Label(isStreamMode ? L10n.t("停止", "Stop") : L10n.t("取消", "Cancel"), systemImage: "stop.fill")
-                        .labelStyle(.titleAndIcon)
+            Group {
+                if model.isSending {
+                    ProgressView()
+                        .controlSize(.small)
+                    Button {
+                        model.cancel()
+                    } label: {
+                        Label(isStreamMode ? L10n.t("停止", "Stop") : L10n.t("取消", "Cancel"), systemImage: "stop.fill")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .help(isWebSocketMode
+                        ? L10n.t("断开 WebSocket 连接 (⌘.)", "Disconnect WebSocket (⌘.)")
+                        : isSSEMode
+                            ? L10n.t("停止 SSE 流 (⌘.)", "Stop SSE Stream (⌘.)")
+                            : L10n.t("取消请求 (⌘.)", "Cancel Request (⌘.)"))
+                } else {
+                    Button {
+                        model.send()
+                    } label: {
+                        Label(isStreamMode ? L10n.t("连接", "Connect") : L10n.t("发送", "Send"), systemImage: isWebSocketMode ? "bolt.horizontal.circle" : isSSEMode ? "dot.radiowaves.left.and.right" : "paperplane.fill")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .help(isWebSocketMode
+                        ? L10n.t("建立 WebSocket 连接 (⌘↩)", "Connect over WebSocket (⌘↩)")
+                        : isSSEMode
+                            ? L10n.t("建立 SSE 连接 (⌘↩)", "Connect over SSE (⌘↩)")
+                            : L10n.t("发送请求 (⌘↩)", "Send Request (⌘↩)"))
                 }
-                .help(isWebSocketMode
-                    ? L10n.t("断开 WebSocket 连接 (⌘.)", "Disconnect WebSocket (⌘.)")
-                    : isSSEMode
-                        ? L10n.t("停止 SSE 流 (⌘.)", "Stop SSE Stream (⌘.)")
-                        : L10n.t("取消请求 (⌘.)", "Cancel Request (⌘.)"))
-            } else {
-                Button {
-                    model.send()
-                } label: {
-                    Label(isStreamMode ? L10n.t("连接", "Connect") : L10n.t("发送", "Send"), systemImage: isWebSocketMode ? "bolt.horizontal.circle" : isSSEMode ? "dot.radiowaves.left.and.right" : "paperplane.fill")
-                        .labelStyle(.titleAndIcon)
-                }
-                .help(isWebSocketMode
-                    ? L10n.t("建立 WebSocket 连接 (⌘↩)", "Connect over WebSocket (⌘↩)")
-                    : isSSEMode
-                        ? L10n.t("建立 SSE 连接 (⌘↩)", "Connect over SSE (⌘↩)")
-                        : L10n.t("发送请求 (⌘↩)", "Send Request (⌘↩)"))
             }
+            .fixedSize()
+            .layoutPriority(1)
         }
-        .frame(minWidth: 460)
     }
 }
 
@@ -180,7 +199,7 @@ struct EnvironmentToolbarPicker: View {
         }
         .labelsHidden()
         .pickerStyle(.menu)
-        .frame(width: 150)
+        .frame(width: RequestToolbarLayout.environmentPickerWidth)
         .help(L10n.t("当前环境", "Current Environment"))
         .disabled(model.projectURL == nil)
     }

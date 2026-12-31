@@ -193,6 +193,10 @@ struct HelpView: View {
         (L10n.t("新建项目", "New Project"), "⇧⌘N"),
         (L10n.t("打开项目", "Open Project"), "⌘O"),
         (L10n.t("新建请求", "New Request"), "⌘N"),
+        (L10n.t("新建分组", "New Group"), "⌥⌘N"),
+        (L10n.t("新建集合", "New Collection"), L10n.t("仅菜单 / 侧栏项目区 ⋯", "Menu only / sidebar project ⋯")),
+        (L10n.t("重命名（选中的请求）", "Rename (selected request)"), L10n.t("Return / 仅菜单", "Return / menu only")),
+        (L10n.t("侧栏新建 / 更多操作", "Sidebar new / more actions"), L10n.t("集合 · 分组标题的 + 与 ⋯，请求行的 ⋯", "+ and ⋯ on collection / group headers, ⋯ on request rows")),
         (L10n.t("导入 cURL…", "Import cURL…"), "⇧⌘I"),
         (L10n.t("导入 OpenAPI…", "Import OpenAPI…"), "⇧⌘O"),
         (L10n.t("导入 Postman…", "Import Postman…"), "⇧⌘P"),
@@ -234,6 +238,6 @@ struct HelpView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
-        .frame(width: 440, height: 498, alignment: .topLeading)
+        .frame(width: 470, height: 608, alignment: .topLeading)
     }
 }

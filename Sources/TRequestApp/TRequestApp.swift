@@ -26,9 +26,9 @@ struct TRequestApp: App {
         WindowGroup("tRequest") {
             ContentView()
                 .environmentObject(model)
-                .frame(minWidth: 900, minHeight: 560)
+                .frame(minWidth: MainWindowLayout.minWidth, minHeight: MainWindowLayout.minHeight)
         }
-        .defaultSize(width: 1100, height: 720)
+        .defaultSize(width: MainWindowLayout.defaultWidth, height: MainWindowLayout.defaultHeight)
         .windowToolbarStyle(.unified)
         .commands { commands }
 
@@ -72,6 +72,23 @@ struct TRequestApp: App {
             }
             .keyboardShortcut("n", modifiers: .command)
             .disabled(model.projectURL == nil)
+
+            // 和侧栏的 + / ⋯ 按钮同一套动作（不再只能靠快捷键或右键）。
+            Button(L10n.t("新建分组", "New Group")) {
+                model.newGroupFromSelectionOrFirstCollection()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option])
+            .disabled(model.projectURL == nil)
+
+            Button(L10n.t("新建集合", "New Collection")) {
+                model.newCollection()
+            }
+            .disabled(model.projectURL == nil)
+
+            Button(L10n.t("重命名", "Rename")) {
+                model.renameSelectedItem()
+            }
+            .disabled(model.projectURL == nil || model.primaryRequestID == nil)
 
             Button(L10n.t("导入 cURL…", "Import cURL…")) {
                 CurlImportWindow.show(model: model)

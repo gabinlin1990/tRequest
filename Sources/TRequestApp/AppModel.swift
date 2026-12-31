@@ -817,6 +817,109 @@ final class AppModel: ObservableObject {
         message = L10n.t("已新建请求「\(request.name)」", "Created request “\(request.name)”")
     }
 
+    /// 在指定集合（`groupID != nil` 时在该分组末尾）新建请求并选中它；成功返回新请求 id。
+    /// 侧栏集合 / 分组标题上的「+」按钮、请求行 ⋯ 菜单、侧栏顶部「新建请求」都走这里。
+    @discardableResult
+    func newRequest(inCollection collectionID: UUID, groupID: UUID? = nil) -> UUID? {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return nil
+        }
+        guard collections.contains(where: { $0.id == collectionID }) else { return nil }
+        flushDraftQuietly()
+        let request = APIRequest(name: L10n.t("新请求", "New Request"), method: .get, url: "https://httpbin.org/get")
+        let ok = applyCollectionChange(named: L10n.t("新建请求", "New Request")) { collections in
+            guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
+            return collections[index].appendRequest(request, toGroup: groupID)
+        }
+        guard ok else { return nil }
+        collapsedCollectionIDs.remove(collectionID)
+        if let groupID { collapsedCollectionIDs.remove(groupID) }
+        applySelection([request.id], primary: request.id)
+        message = L10n.t("已新建请求「\(request.name)」", "Created request “\(request.name)”")
+        return request.id
+    }
+
+    /// 在指定集合（或它下面的某个分组）里新建一个空分组，并让新分组立即进入行内改名；成功返回新分组 id。
+    /// 名字重名时自动编号（「新建分组 2」…，Core `uniqueGroupName` 处理）。
+    @discardableResult
+    func newGroup(inCollection collectionID: UUID, parentGroupID: UUID? = nil) -> UUID? {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return nil
+        }
+        guard collections.contains(where: { $0.id == collectionID }) else { return nil }
+        flushDraftQuietly()
+        var created: CollectionGroup?
+        let ok = applyCollectionChange(named: L10n.t("新建分组", "New Group")) { collections in
+            guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
+            let name = collections[index].uniqueGroupName(base: L10n.t("新建分组", "New Group"))
+            let group = CollectionGroup(name: name)
+            guard collections[index].appendGroup(group, toGroup: parentGroupID) else { return false }
+            created = group
+            return true
+        }
+        guard ok, let created else { return nil }
+        collapsedCollectionIDs.remove(collectionID)
+        if let parentGroupID { collapsedCollectionIDs.remove(parentGroupID) }
+        editingSidebarID = created.id
+        message = L10n.t("已新建分组「\(created.name)」", "Created group “\(created.name)”")
+        return created.id
+    }
+
+    /// 「文件 → 新建分组」：有选中请求就用所选请求建分组（包住它们，和右键「新建分组…」一致）；
+    /// 没有选中就在第一个集合里新建空分组（没有集合时先建「默认集合」）。
+    @discardableResult
+    func newGroupFromSelectionOrFirstCollection() -> UUID? {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return nil
+        }
+        if !selectedRequestIDs.isEmpty, let groupID = groupRequests(ids: selectedRequestIDs) {
+            editingSidebarID = groupID
+            return groupID
+        }
+        if let first = collections.first?.id {
+            return newGroup(inCollection: first)
+        }
+        guard let collectionID = newCollection(name: L10n.t("默认集合", "Default Collection")) else { return nil }
+        return newGroup(inCollection: collectionID)
+    }
+
+    /// 新建一个空集合（名字「新集合」，重名自动编号；可 ⌘Z 撤销）；成功返回新集合 id。
+    @discardableResult
+    func newCollection(name: String? = nil) -> UUID? {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return nil
+        }
+        flushDraftQuietly()
+        let base = name ?? L10n.t("新集合", "New Collection")
+        var created: CollectionGroup?
+        let ok = applyCollectionChange(named: L10n.t("新建集合", "New Collection")) { collections in
+            let finalName = Self.uniqueName(base: base, taken: collections.map(\.name))
+            let collection = CollectionGroup(name: finalName)
+            created = collection
+            collections.append(collection)
+            return true
+        }
+        guard ok, let created else { return nil }
+        collapsedCollectionIDs.remove(created.id)
+        message = L10n.t("已新建集合「\(created.name)」", "Created collection “\(created.name)”")
+        return created.id
+    }
+
+    /// 在 `taken` 里挑一个不重复的名字：`base` 没被占用就用它，否则追加「 2」「 3」…。
+    static func uniqueName(base: String, taken: [String]) -> String {
+        let stem = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let usable = stem.isEmpty ? "Collection" : stem
+        let used = Set(taken)
+        if !used.contains(usable) { return usable }
+        var suffix = 2
+        while used.contains("\(usable) \(suffix)") { suffix += 1 }
+        return "\(usable) \(suffix)"
+    }
+
     /// 把草稿写回集合树并落盘；成功返回 true。`announce` 控制是否更新提示文案。
     @discardableResult
     func persistDraft(announce: Bool) -> Bool {
@@ -2422,6 +2525,157 @@ final class AppModel: ObservableObject {
             collapsedCollectionIDs.remove(id)
         } else {
             collapsedCollectionIDs.insert(id)
+        }
+    }
+
+    /// 让侧栏里的某个条目（请求 / 集合 / 分组）进入行内改名（请求先选中）；条目不存在返回 false。
+    /// 行内改名的初始文本由 `SidebarView` 监听 `editingSidebarID` 后用 `sidebarItemName(for:)` 补上。
+    @discardableResult
+    func beginRenameItem(id: UUID) -> Bool {
+        guard sidebarItemName(for: id) != nil else { return false }
+        if request(withID: id) != nil, !selectedRequestIDs.contains(id) {
+            selectOnly(id)
+        }
+        editingSidebarID = id
+        return true
+    }
+
+    /// 「文件 → 重命名」：让当前选中的请求进入行内改名；没有选中返回 false。
+    @discardableResult
+    func renameSelectedItem() -> Bool {
+        guard let target = primaryRequestID ?? selectedRequestIDs.first else { return false }
+        return beginRenameItem(id: target)
+    }
+
+    /// 复制项目目录路径到剪贴板（侧栏项目菜单「复制路径」）。
+    @discardableResult
+    func copyProjectPath() -> Bool {
+        guard let url = projectURL else { return false }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(url.path, forType: .string)
+        message = L10n.t("已复制项目路径", "Copied project path")
+        return true
+    }
+
+    /// 执行侧栏动作（集合 / 分组标题按钮、请求行 ⋯ 菜单、侧栏顶部项目菜单、「文件」菜单共用；返回是否生效）。
+    /// `.copyAsCode` / `.moveToGroup` 在界面里是子菜单（要先选语言 / 目标分组），不从这里分发。
+    /// `.delete` / `.duplicate` 对请求是「多选感知」的：点在已选中的行上就作用于整个选区。
+    @discardableResult
+    func performSidebarAction(_ action: SidebarAction, target: SidebarActionTarget) -> Bool {
+        switch action {
+        case .newRequest:
+            switch target {
+            case .project:
+                guard store != nil else {
+                    message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+                    return false
+                }
+                newRequest()
+                return true
+            case .collection(let id):
+                return newRequest(inCollection: id) != nil
+            case .group(let id, let collectionID):
+                return newRequest(inCollection: collectionID, groupID: id) != nil
+            case .request(let id):
+                guard let collectionID = collectionID(containing: id) else { return false }
+                return newRequest(inCollection: collectionID) != nil
+            }
+        case .newGroup:
+            switch target {
+            case .collection(let id):
+                return newGroup(inCollection: id) != nil
+            case .group(let id, let collectionID):
+                return newGroup(inCollection: collectionID, parentGroupID: id) != nil
+            case .project, .request:
+                return false
+            }
+        case .newCollection:
+            return newCollection() != nil
+        case .rename:
+            switch target {
+            case .collection(let id), .group(let id, _):
+                return beginRenameItem(id: id)
+            case .request(let id):
+                return beginRenameItem(id: id)
+            case .project:
+                return false
+            }
+        case .duplicate:
+            guard case .request(let id) = target else { return false }
+            let targets = selectedRequestIDs.contains(id) ? selectedRequestIDs : [id]
+            return duplicateRequests(ids: targets)
+        case .delete:
+            guard case .request(let id) = target else { return false }
+            let targets = selectedRequestIDs.contains(id) ? selectedRequestIDs : [id]
+            return deleteRequests(ids: targets)
+        case .settings:
+            switch target {
+            case .collection(let id):
+                ScopeSettingsWindow.showCollection(model: self, collectionID: id)
+                return true
+            case .group(let id, let collectionID):
+                ScopeSettingsWindow.showGroup(model: self, collectionID: collectionID, groupID: id)
+                return true
+            case .project, .request:
+                return false
+            }
+        case .runCollection:
+            switch target {
+            case .collection(let id):
+                RunnerWindow.show(model: self, collectionID: id)
+            case .group(_, let collectionID):
+                RunnerWindow.show(model: self, collectionID: collectionID)
+            case .project:
+                RunnerWindow.show(model: self)
+            case .request(let id):
+                guard let collectionID = collectionID(containing: id) else { return false }
+                RunnerWindow.show(model: self, collectionID: collectionID)
+            }
+            return true
+        case .revealInFinder:
+            switch target {
+            case .project:
+                revealProjectInFinder()
+            case .collection(let id):
+                revealInFinder(collectionID: id)
+            case .group(_, let collectionID):
+                revealInFinder(collectionID: collectionID)
+            case .request(let id):
+                if !selectedRequestIDs.contains(id) { selectOnly(id) }
+                revealInFinder(requestID: id)
+            }
+            return true
+        case .exportOpenAPI:
+            guard store != nil else { return false }
+            switch target {
+            case .collection(let id):
+                beginOpenAPIExport(scopeCollectionID: id)
+            case .group(_, let collectionID):
+                beginOpenAPIExport(scopeCollectionID: collectionID)
+            case .project, .request:
+                beginOpenAPIExport()
+            }
+            return true
+        case .copyAsCurl:
+            guard case .request(let id) = target else { return false }
+            return copyRequestAsCurl(id: id) != nil
+        case .toggleCollapse:
+            switch target {
+            case .collection(let id), .group(let id, _):
+                toggleSidebarCollapsed(id: id)
+                return true
+            case .project, .request:
+                return false
+            }
+        case .revealProject:
+            guard projectURL != nil else { return false }
+            revealProjectInFinder()
+            return true
+        case .copyProjectPath:
+            return copyProjectPath()
+        case .copyAsCode, .moveToGroup:
+            return false
         }
     }
 

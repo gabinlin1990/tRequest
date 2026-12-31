@@ -5,6 +5,30 @@
 
 ## [Unreleased]
 
+### 体验修复：侧栏可见操作按钮 + 顶栏布局（`fix/ui-buttons-toolbar`）
+
+用户实机反馈（2026-12-31 09:16）三条：①「这也太依赖快捷键了吧，左侧对于集合、单个请求、分组的几乎没有什么 UI 上面的按钮」②「缩小了面板之后，上方的发送按钮直接给干没了」③「为什么要让项目的文件路径挤在那…一般文件路径不应该放在右侧检索栏那边吗」。三条都修，纯逻辑都有单测（界面本身只编译推断，未起 GUI）。
+
+**侧栏可见按钮（`Sources/TRequestApp/SidebarActions.swift` 新文件 = 纯逻辑；`SidebarProjectHeader.swift` 新文件 + `SidebarView.swift` = 界面）**
+- 侧栏顶部新增项目区 `SidebarProjectHeader`（`.safeAreaInset(edge: .top)`，随 `searchable` 搜索框之下、列表之上）：项目名 + 路径缩略（主目录缩成 `~`、`.truncationMode(.middle)` 中间截断、`.help` 看完整路径、可选中复制）+ 显式「`＋ 新建请求`」borderless 按钮（新建到第一个集合，同 ⌘N）+ `⋯` 菜单（新建请求 ⌘N / 新建分组 ⌥⌘N / 新建集合 / 在 Finder 中显示项目 / 复制路径）；项目区空白处右键同一个菜单。没打开项目时整条不显示。
+- 集合标题右侧常显 `+`（`performSidebarAction(.newRequest, .collection(id))`，直接在该集合下新建请求并展开集合）与 `⋯`（菜单：新建请求 ⌘N / 新建分组 ⌥⌘N / 重命名 / 集合设置… / 运行集合… / 在 Finder 中显示集合文件 / 导出为 OpenAPI… / 折叠·展开）——和原右键菜单同一份 `collectionHeaderMenu`。
+- 分组标题右侧常显 `+`（菜单：新建请求 / 新建子分组）与 `⋯`（新建请求 / 新建子分组 / 重命名 / 分组设置…）——`groupHeaderMenu`，原右键菜单同样复用（补上了以前右键缺的新建请求 / 新建子分组）。
+- 请求行 hover 或选中时右侧显示 `⋯`（`@State hoveredItemID` + `.onHover`；opacity 0 且 `allowsHitTesting(false)` 隐藏，不占出额外行高跳跃）：菜单 = `rowMenu`（与右键同一份、多选感知：新建分组… / 移动到分组 ▸ / 制作副本 / 重命名 / 复制为 cURL / 复制为代码 ▸ / 在 Finder 中显示 / 删除，多选时带「已选 N 项」）。行内改名（双击 / Return）保留。
+- 样式：全部 `Button` + `.buttonStyle(.borderless)` / `Menu` + `.menuStyle(.borderlessButton)` + `.menuIndicator(.hidden)`，**不用 `.onTapGesture`**（不抢 `List(selection:)` 原生单选 / ⌘多选 / Shift 连选）；`help` + `accessibilityLabel` 双语。集合 / 分组标题的行框 `frameReader` 改成只包标题正文（右侧按钮不算进标题行框），旁路指针 `SidebarPointerMonitor` 不会把点 `+` / `⋯` 当成「单击标题 → 折叠」。
+- `AppModel` 新增：`newRequest(inCollection:groupID:)` / `newGroup(inCollection:parentGroupID:)`（空分组，重名靠 Core `uniqueGroupName` 自动编号，建完 `editingSidebarID = 新分组` 直接进行内改名）/ `newGroupFromSelectionOrFirstCollection()`（文件菜单：有选中就包住所选，没选就在第一个集合建空分组）/ `newCollection(name:)`（「新集合」「新集合 2」…，可撤销）/ `beginRenameItem(id:)` / `renameSelectedItem()` / `copyProjectPath()` / `performSidebarAction(_:target:)`（`SidebarActionTarget` = project / collection / group / request 的统一动作分发；`.delete` / `.duplicate` 多选感知；`.settings` / `.runCollection` 开对应窗口；`.copyAsCode` / `.moveToGroup` 由界面子菜单处理）。`SidebarView` `.onChange(of: model.editingSidebarID)` 补行内改名的初始文本（菜单「重命名」/ 新建分组也能直接进编辑）。
+- Core `CollectionGroupEditing` 新增 `appendGroup(_:toGroup:)`（追加空分组到集合顶层或嵌套分组，目标不存在返回 false），`uniqueGroupName(base:)` 由 private 改 public。
+- 菜单栏「文件」补：新建分组 ⌥⌘N、新建集合、重命名（选中请求进入行内改名，`primaryRequestID == nil` 时置灰）；`HelpView` 快捷键表补这 3 条 + 「侧栏新建 / 更多操作」说明（470×608）。
+
+**顶栏布局：发送按钮永远可见（`WindowChromeSupport.swift` 新文件 + `ContentView.swift` / `TRequestApp.swift`）**
+- 项目路径不再放 `.navigationSubtitle`（原来在统一工具栏里，路径一长就把 `.principal` 的主工具栏挤窄、发送按钮被裁掉）：`ContentView` 标题只留项目名（`ProjectPathPresentation.windowTitle`，无项目仍是 `tRequest`）+ `ProjectWindowAccessor`（NSViewRepresentable 只设 `window.representedURL` → 标题栏文件夹代理图标，⌘ 点标题可看路径层级）；完整路径在侧栏项目区。
+- `RequestToolbar` 去掉 `.frame(minWidth: 460)`（它逼着主工具栏至少 460 宽）；方法下拉固定 `RequestToolbarLayout.methodWidth` 88，URL 输入框 `minWidth 96 / ideal 300 / maxWidth 560` + `.layoutPriority(0)`（唯一可压缩的一段），发送 / 取消（连接 / 停止 + 进度圈）`.fixedSize()` + `.layoutPriority(1)` 固定不缩；环境下拉 `environmentPickerWidth` 150。
+- `MainWindowLayout` 集中窗口尺寸常量：`minWidth 900 / minHeight 560`（原 `.frame(minWidth: 900, minHeight: 560)` 改为引用）、默认 1100×720、侧栏列宽 220 / 260 / 360。`RequestToolbarLayout.budget(availableWidth:)` / `availableWidth(windowWidth:)` / `minimumWindowWidth`（chrome 估算 40 + 140 + 150 + 24）→ 最小宽 900 时主工具栏可用 336，URL 仍有 148 ≥ 96；`fitsAtMinimumWindowWidth()` 单测断言 900 够放。
+- 工具栏 `⋯` 菜单里的快捷键是标题后的文字提示（`SidebarActions.menuTitle`，如「新建请求  ⌘N」），真正注册的快捷键仍在「文件」菜单。
+
+**测试**：新 `Tests/TRequestAppTests/SidebarActionTests.swift` 30 项（行尾按钮配置 / 可见性、四类对象的菜单动作顺序、分隔线位置、快捷键提示、英文标题无中文、工具栏宽度预算（任意可用宽度下发送按钮宽度不变、URL 夹在 96–560、最小窗口宽度够放）、路径缩写 / 窗口标题 / representedURL、`newRequest(inCollection:)`、`newGroup`（空分组 / 重名编号 / 行内改名 / 嵌套 / 撤销）、`newGroupFromSelectionOrFirstCollection`、`newCollection`（重名编号 / 撤销）、无项目守卫、`performSidebarAction` 各 target 的 new / rename / duplicate / delete（多选感知）/ toggleCollapse / copyAsCurl / copyProjectPath）；Core `CollectionGroupEditingTests` +3（`appendGroup` 顶层 / 嵌套 / 深层、`uniqueGroupName` 含集合名与嵌套重名）。总数 1991 → **2024**（Core 1510 → 1513 + App 481 → 511）。
+
+**文档**：本 CHANGELOG、`docs/MANUAL-QA.md`（A6 窄窗发送按钮 / A7 路径位置、B10–B14 侧栏项目区 / 集合标题 + ⋯ / 分组标题 + ⋯ / 请求行 ⋯ / 文件菜单新增项）、`docs/ARCHITECTURE.md`（§0 侧栏操作按钮 + 主窗口顶栏布局段）、`README.md` / `README.en.md`（原生 macOS 体验 bullet + 快捷键表 3 行）。
+
 ### 新功能：脚本沙箱内置模块 + 安全 `require` 白名单（`feat/script-stdlib`）
 
 用户反馈（2026-12-31）：脚本主要用来做断言 / 前置准备，沙箱里不能 `require` 不方便。在不破坏沙箱原则（无文件 / 进程 / 网络）的前提下，提供内置工具模块 + 白名单 `require`，让常见 Postman 断言 / 签名脚本少改就能跑。
