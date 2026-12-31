@@ -376,29 +376,54 @@ run_core_micro() {
   local name=core_json_200kb
   mkdir -p "$RESULTS/$name.runs"
   echo "==> [headless] Core JSON 微基准（200 KB prettyJSON / tokenize ...）"
-  # bin 目录不要写死 .build/release：SwiftPM 不同工具链布局不一样（Xcode 16.4 / Swift 6.1 是
-  # .build/<arch>-apple-macosx/release，Xcode 27 / Swift 6.4 是 .build/out/Products/Release；.build/release
-  # 只是较新工具链的符号链接）。用 `swift build -c release --show-bin-path` 问实际路径。
+  # SwiftPM 不同工具链布局不一样（Xcode 16.4 / Swift 6.1：.build/<arch>-apple-macosx/release，模块可能在
+  # Modules/ 下、也可能不产出 libTRequestCore.a；Xcode 27 / Swift 6.4：.build/out/Products/Release +
+  # libTRequestCore.a）。先用 --show-bin-path，再在 .build 的 release 目录里兜底找模块 / 静态库；
+  # 静态库没有就直接链接 TRequestCore 的 .o。
   local bin_dir
   bin_dir="$(swift build -c release --show-bin-path 2>/dev/null || echo .build/release)"
-  local module_dir=""
-  local cand
+  local module_dir="" cand
   for cand in "${bin_dir}/TRequestCore.swiftmodule" "${bin_dir}/Modules/TRequestCore.swiftmodule"; do
     if [[ -e "$cand" ]]; then module_dir="$cand"; break; fi
   done
-  if [[ -z "$module_dir" && -e ".build/release/TRequestCore.swiftmodule" ]]; then
-    bin_dir=".build/release"
-    module_dir=".build/release/TRequestCore.swiftmodule"
+  if [[ -z "$module_dir" ]]; then
+    module_dir="$(find .build -ipath '*release*' -name 'TRequestCore.swiftmodule' -print -quit 2>/dev/null || true)"
   fi
-  if [[ ! -f "${bin_dir}/libTRequestCore.a" || -z "$module_dir" ]]; then
-    echo "缺少 TRequestCore 的 release 构建产物（bin_dir=${bin_dir}；先跑一次 scripts/build-app.sh）" >&2
-    write_scenario "$name" skipped "缺少 release 的 TRequestCore 构建产物（bin_dir=${bin_dir}）"
+  if [[ -z "$module_dir" ]]; then
+    module_dir="$(find .build -name 'TRequestCore.swiftmodule' -print -quit 2>/dev/null || true)"
+  fi
+  local -a link_args=()
+  local lib_path=""
+  for cand in "${bin_dir}/libTRequestCore.a" ".build/release/libTRequestCore.a"; do
+    if [[ -f "$cand" ]]; then lib_path="$cand"; break; fi
+  done
+  if [[ -z "$lib_path" ]]; then
+    lib_path="$(find .build -ipath '*release*' -name 'libTRequestCore.a' -type f -print -quit 2>/dev/null || true)"
+  fi
+  if [[ -n "$lib_path" ]]; then
+    link_args=("$lib_path")
+  else
+    local -a objs=()
+    local o
+    while IFS= read -r o; do
+      [[ -n "$o" ]] && objs+=("$o")
+    done < <(find .build -ipath '*release*' -type f -path '*TRequestCore.build/*.o' 2>/dev/null)
+    if [[ ${#objs[@]} -eq 0 ]]; then
+      while IFS= read -r o; do
+        [[ -n "$o" ]] && objs+=("$o")
+      done < <(find .build -ipath '*release*' -type f -name 'TRequestCore.o' 2>/dev/null)
+    fi
+    if [[ ${#objs[@]} -gt 0 ]]; then link_args=("${objs[@]}"); fi
+  fi
+  if [[ -z "$module_dir" || ${#link_args[@]} -eq 0 ]]; then
+    echo "缺少 TRequestCore 的 release 构建产物（bin_dir=${bin_dir}，module=${module_dir:-无}，link=${#link_args[@]} 个；先跑一次 scripts/build-app.sh）" >&2
+    write_scenario "$name" skipped "缺少 release 的 TRequestCore 构建产物（bin_dir=${bin_dir}，module=${module_dir:-无}）"
     return 0
   fi
   local include_dir
   include_dir="$(dirname "$module_dir")"
-  if ! swiftc -O -swift-version 5 -I "$include_dir" -I "${bin_dir}" -L "${bin_dir}" -lTRequestCore \
-    scripts/bench_micro.swift -o "$TMP/bench-micro" > "$TMP/micro-build.log" 2>&1; then
+  if ! swiftc -O -swift-version 5 -I "$include_dir" -I "${bin_dir}" \
+    scripts/bench_micro.swift "${link_args[@]}" -o "$TMP/bench-micro" > "$TMP/micro-build.log" 2>&1; then
     cat "$TMP/micro-build.log" >&2
     write_scenario "$name" failed "bench_micro.swift 编译失败"
     return 0
