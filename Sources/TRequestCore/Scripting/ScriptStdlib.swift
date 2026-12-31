@@ -217,16 +217,59 @@ public enum ScriptStdlib {
         }
       }
 
-      function concatBytes(chunks) {
+      // UTF-8 编码后的字节数（不真的编码）。纯 ASCII 走正则快路径（C 速扫描，不是逐字符 JS 循环），
+      // 其它逐字符计数；口径与 utf8Encode 一致（代理对算 4 字节、落单代理项算 3 字节）。
+      function utf8ByteLength(text) {
+        var str = String(text);
+        if (/^[\u0000-\u007f]*$/.test(str)) return str.length;
+        var bytes = 0;
+        for (var i = 0; i < str.length; i++) {
+          var code = str.charCodeAt(i);
+          if (code < 0x80) {
+            bytes += 1;
+          } else if (code < 0x800) {
+            bytes += 2;
+          } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+            var next = str.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) { bytes += 4; i++; } else { bytes += 3; }
+          } else {
+            bytes += 3;
+          }
+        }
+        return bytes;
+      }
+
+      // 输入块：utf8 字符串只记 { text, size }，摘要时直接把字符串交给 native 转字节
+      //（不走 JS 里逐字节的 utf8Encode + hexEncode —— 4 MiB 输入光这两步在慢机 / 调试构建上就接近 2 秒脚本超时）；
+      // 其它输入（字节数组 / WordArray / hex / base64 / latin1 字符串）照旧转成 { bytes, size }。
+      function concatChunks(chunks) {
         var total = 0;
-        for (var i = 0; i < chunks.length; i++) total += chunks[i].length;
+        for (var i = 0; i < chunks.length; i++) total += chunks[i].size;
         var out = new Uint8Array(total);
         var offset = 0;
         for (var j = 0; j < chunks.length; j++) {
-          out.set(chunks[j], offset);
-          offset += chunks[j].length;
+          var chunk = chunks[j];
+          var bytes = chunk.bytes !== undefined ? chunk.bytes : utf8Encode(chunk.text);
+          out.set(bytes, offset);
+          offset += bytes.length;
         }
         return out;
+      }
+
+      // 摘要桥接：只有一块且是纯文本 → 传字符串给 native（native 侧按 UTF-8 转字节并查上限）；
+      // 空输入 / 多块 / 字节块仍走 hex 通道（crypto.digest / crypto.hmac）。
+      function digestChunks(algorithm, chunks, label) {
+        if (chunks.length === 1 && chunks[0].text !== undefined) {
+          return call("crypto.digestText", [algorithm, chunks[0].text, label]);
+        }
+        return call("crypto.digest", [algorithm, hexEncode(concatChunks(chunks))]);
+      }
+
+      function hmacChunks(algorithm, keyBytes, chunks, label) {
+        if (chunks.length === 1 && chunks[0].text !== undefined) {
+          return call("crypto.hmacText", [algorithm, hexEncode(keyBytes), chunks[0].text, label]);
+        }
+        return call("crypto.hmac", [algorithm, hexEncode(keyBytes), hexEncode(concatChunks(chunks))]);
       }
 
       function isArrayBufferView(value) {
@@ -387,15 +430,24 @@ public enum ScriptStdlib {
           return wordArrayFromBytes(hexDecode(call("crypto.randomBytes", [count])));
         };
 
+        // crypto-js 的输入块：utf8 字符串记成 { text, size }（摘要时交给 native 转字节）；其它按原路转成 { bytes, size }。
+        function cryptoJSChunk(value, what) {
+          if (typeof value === "string") return { text: value, size: utf8ByteLength(value) };
+          var bytes = toBytes(value, what);
+          return { bytes: bytes, size: bytes.length };
+        }
+
         function digestWordArray(algorithm, message) {
-          var bytes = toBytes(message, "message");
-          return wordArrayFromBytes(hexDecode(call("crypto.digest", [algorithm, hexEncode(bytes)])));
+          var chunk = cryptoJSChunk(message, "message");
+          ensureByteCapacity(chunk.size, "message");
+          return wordArrayFromBytes(hexDecode(digestChunks(algorithm, [chunk], "message")));
         }
 
         function hmacWordArray(algorithm, message, key) {
-          var messageBytes = toBytes(message, "message");
+          var messageChunk = cryptoJSChunk(message, "message");
+          ensureByteCapacity(messageChunk.size, "message");
           var keyBytes = toBytes(key, "key");
-          return wordArrayFromBytes(hexDecode(call("crypto.hmac", [algorithm, hexEncode(keyBytes), hexEncode(messageBytes)])));
+          return wordArrayFromBytes(hexDecode(hmacChunks(algorithm, keyBytes, [messageChunk], "message")));
         }
 
         function makeHasherInstance(algorithm) {
@@ -404,18 +456,19 @@ public enum ScriptStdlib {
           var chunks = [];
           var total = 0;
           hasher.update = function (message) {
-            var bytes = toBytes(message, "message");
-            total += bytes.length;
+            var chunk = cryptoJSChunk(message, "message");
+            ensureByteCapacity(chunk.size, "message");
+            total += chunk.size;
             ensureByteCapacity(total, "update");
-            chunks.push(bytes);
+            chunks.push(chunk);
             return hasher;
           };
           hasher.finalize = function (message) {
             if (message !== undefined && message !== null) hasher.update(message);
-            var all = concatBytes(chunks);
+            var hexResult = digestChunks(algorithm, chunks, "message");
             chunks = [];
             total = 0;
-            return wordArrayFromBytes(hexDecode(call("crypto.digest", [algorithm, hexEncode(all)])));
+            return wordArrayFromBytes(hexDecode(hexResult));
           };
           return hasher;
         }
@@ -449,18 +502,19 @@ public enum ScriptStdlib {
           var total = 0;
           var api = makeNullObject();
           api.update = function (message) {
-            var bytes = toBytes(message, "message");
-            total += bytes.length;
+            var chunk = cryptoJSChunk(message, "message");
+            ensureByteCapacity(chunk.size, "message");
+            total += chunk.size;
             ensureByteCapacity(total, "update");
-            chunks.push(bytes);
+            chunks.push(chunk);
             return api;
           };
           api.finalize = function (message) {
             if (message !== undefined && message !== null) api.update(message);
-            var all = concatBytes(chunks);
+            var hexResult = hmacChunks(algorithm, keyBytes, chunks, "message");
             chunks = [];
             total = 0;
-            return wordArrayFromBytes(hexDecode(call("crypto.hmac", [algorithm, hexEncode(keyBytes), hexEncode(all)])));
+            return wordArrayFromBytes(hexDecode(hexResult));
           };
           return api;
         };
@@ -522,6 +576,17 @@ public enum ScriptStdlib {
         return toBytes(data, "输入");
       }
 
+      // node crypto 的输入块：utf8 字符串记成 { text, size }（摘要时交给 native 转字节）；
+      // 其它（hex / base64 / latin1 字符串、字节数组、WordArray）照旧立刻转成 { bytes, size }。
+      function nodeInputChunk(data, encoding) {
+        if (data === undefined || data === null) throw hostError("crypto 输入不能为空");
+        if (typeof data === "string" && normalizeInputEncoding(encoding) === "utf8") {
+          return { text: data, size: utf8ByteLength(data) };
+        }
+        var bytes = nodeInputToBytes(data, encoding);
+        return { bytes: bytes, size: bytes.length };
+      }
+
       function encodeDigestOutput(bytes, encoding) {
         if (encoding === undefined || encoding === null) return bytes;
         var raw = String(encoding).toLowerCase();
@@ -541,21 +606,20 @@ public enum ScriptStdlib {
         digestor.algorithm = alg;
         digestor.update = function (data, inputEncoding) {
           if (finalized) throw hostError("digest() 之后不能再调用 update()");
-          var bytes = nodeInputToBytes(data, inputEncoding);
-          total += bytes.length;
+          var chunk = nodeInputChunk(data, inputEncoding);
+          total += chunk.size;
           ensureByteCapacity(total, "输入");
-          chunks.push(bytes);
+          chunks.push(chunk);
           return digestor;
         };
         digestor.digest = function (outputEncoding) {
           if (finalized) throw hostError("digest() 只能调用一次");
           finalized = true;
-          var all = concatBytes(chunks);
+          var hexResult = keyBytes === null
+            ? digestChunks(alg, chunks, "输入")
+            : hmacChunks(alg, keyBytes, chunks, "输入");
           chunks = [];
           total = 0;
-          var hexResult = keyBytes === null
-            ? call("crypto.digest", [alg, hexEncode(all)])
-            : call("crypto.hmac", [alg, hexEncode(keyBytes), hexEncode(all)]);
           return encodeDigestOutput(hexDecode(hexResult), outputEncoding);
         };
         return digestor;
@@ -982,6 +1046,19 @@ public enum ScriptStdlib {
         case .md5: mac = Array(HMAC<Insecure.MD5>.authenticationCode(for: data, using: symmetricKey))
         }
         return encodeHex(mac)
+    }
+
+    /// 把 JS 侧传来的 UTF-8 文本转成字节并检查上限（`crypto.digestText` / `crypto.hmacText` 用；`label` 只用于错误文案）。
+    ///
+    /// 大字符串不走 JS 侧的 `utf8Encode` + `hexEncode`（两步都是逐字节 JS 循环，hex 还会把数据翻倍，
+    /// 4 MiB 输入在慢机 / 调试构建上要 ~2 秒，正好撞上 2 秒脚本超时）：直接在原生侧按 UTF-8 转字节。
+    /// 落单代理项按 U+FFFD 处理（与 Node.js 一致；JS 侧 `utf8Encode` 对落单代理项按 3 字节编）。
+    static func utf8Input(_ text: String, label: String) throws -> Data {
+        let data = Data(text.utf8)
+        if data.count > maxCryptoInputBytes {
+            throw StdlibError.message("crypto 输入过大（\(data.count) 字节，上限 \(maxCryptoInputBytes) 字节）：\(label)")
+        }
+        return data
     }
 
     /// 把 JS 侧传来的十六进制字符串解成字节并检查上限（`label` 只用于错误文案）。

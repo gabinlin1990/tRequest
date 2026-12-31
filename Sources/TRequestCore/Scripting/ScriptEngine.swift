@@ -890,6 +890,31 @@ final class ScriptSession {
             } catch {
                 return .failure(ScriptStdlib.describe(error))
             }
+        // 文本输入通道（UTF-8 字符串）：JS 侧不逐字节编码 / 不转 hex，直接把字符串传过来由原生转 UTF-8 字节
+        //（第 3 / 第 4 个参数是错误文案里的标签，如「输入」「message」）。
+        case "crypto.digestText":
+            guard let algorithm = stringArgument(args, 0), let text = stringArgument(args, 1) else {
+                return .failure("crypto.digest 需要算法名与输入")
+            }
+            do {
+                let data = try ScriptStdlib.utf8Input(text, label: stringArgument(args, 2) ?? "输入")
+                return .success(jsString(try ScriptStdlib.digestHex(algorithm: algorithm, data: data)))
+            } catch {
+                return .failure(ScriptStdlib.describe(error))
+            }
+        case "crypto.hmacText":
+            guard let algorithm = stringArgument(args, 0),
+                  let keyHex = stringArgument(args, 1),
+                  let text = stringArgument(args, 2) else {
+                return .failure("crypto.hmac 需要算法名、密钥与输入")
+            }
+            do {
+                let key = try ScriptStdlib.decodeHexInput(keyHex, label: "密钥")
+                let data = try ScriptStdlib.utf8Input(text, label: stringArgument(args, 3) ?? "输入")
+                return .success(jsString(try ScriptStdlib.hmacHex(algorithm: algorithm, key: key, data: data)))
+            } catch {
+                return .failure(ScriptStdlib.describe(error))
+            }
         case "crypto.randomBytes":
             guard let rawCount = numberArgument(args, 0), rawCount.isFinite, rawCount >= 0,
                   rawCount <= Double(ScriptStdlib.maxRandomBytes), rawCount == rawCount.rounded() else {
