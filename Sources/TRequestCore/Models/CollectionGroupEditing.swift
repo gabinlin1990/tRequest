@@ -127,6 +127,24 @@ extension CollectionGroup {
         return nil
     }
 
+    /// 从树里移除匹配的子分组（连同它下面的请求与嵌套子分组一起整棵摘掉）；返回被移除的分组，没找到返回 nil。
+    /// 只匹配子分组（不含集合自身）——删集合由 App 层走集合数组 + `ProjectStore.delete(collectionID:)`。
+    @discardableResult
+    public mutating func removeGroup(id: UUID) -> CollectionGroup? {
+        for index in items.indices {
+            guard case .group(var group) = items[index] else { continue }
+            if group.id == id {
+                items.remove(at: index)
+                return group
+            }
+            if let removed = group.removeGroup(id: id) {
+                items[index] = .group(group)
+                return removed
+            }
+        }
+        return nil
+    }
+
     /// 把请求插到目标请求前面（支持嵌套分组里）。
     @discardableResult
     public mutating func insertRequest(_ request: APIRequest, before targetID: UUID) -> Bool {

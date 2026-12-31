@@ -136,8 +136,12 @@ struct GraphQLEditorTab: View {
 
 /// 响应体 tab 顶部的 GraphQL 结果条：绿色 data 正常 / 红色 errors 列表（message + locations / path）/ 中性解析失败。
 /// 纯展示：数据来自 `AppModel.graphQLResponsePresentation`（按需解析缓存，视图不解析）。
+/// 树状模式下（`treeMode != nil` 且有 data）多一个 Data | 完整 分段：决定下面 JSON 树的根
+/// （Data = data 内容，路径 `$...`；完整 = 整包响应，路径 `$.data...`）。
 struct GraphQLResultBar: View {
     let presentation: GraphQLResponsePresentation
+    /// 非 nil（树状模式 + 有 data）时显示 Data | 完整 分段。
+    var treeMode: Binding<GraphQLResultTreeMode>? = nil
     @State private var showData = false
 
     /// 错误条一次最多直接列几条（更多的看原始 JSON）。
@@ -176,6 +180,20 @@ struct GraphQLResultBar: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
+                if let treeMode, presentation.dataText != nil {
+                    Picker(L10n.t("树的根", "Tree Root"), selection: treeMode) {
+                        ForEach(GraphQLResultTreeMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 128)
+                    .help(L10n.t(
+                        "树状视图以什么为根：Data = data 内容（路径从 $ 起）；完整 = 整包响应（data 在 $.data 下）",
+                        "What the tree is rooted at: Data = the data payload (paths start at $); Full = the whole response (data under $.data)"
+                    ))
+                }
                 if presentation.dataText != nil {
                     Button(showData ? L10n.t("隐藏 data", "Hide data") : L10n.t("查看 data", "Show data")) {
                         showData.toggle()
