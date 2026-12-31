@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+### 实机 QA 第三轮（`chore/qa-round3`）：设置「更新」区文案跟随 app 内语言 + 第三轮走查记录
+
+第三轮实机走查（见 [`docs/QA-REPORT-20261231.md`](docs/QA-REPORT-20261231.md) §6）：示例 CRUD（V2–V5、V7）、版本历史整项目恢复 / 清理（X7 / X9）、行内改名（B2）、删除集合 / 分组确认框 + 撤销重做（B15 / B16）、同一 Postman 文件重复导入自愈（B18 文件路径）、设置 helper 进程 / 语言即时生效 / 关窗退出（AB1 / AB3 / AB6 一轮）、守护开关（AA1 / AA6）、英文界面（X11 部分 / AA9）。
+
+- **【bug】设置页「更新」区文案不跟 app 内语言**（`Sources/TRequestApp/UpdateSupport.swift`）：`settingsAutoCheckLabel` / `settingsCheckNowTitle` / `settingsVersionText` 固定用 `UpdaterStrings()`（默认中文），English 下残留「自动检查更新 / 检查更新… / 版本 0.1.0（1）」。新增 `AppUpdaterSupport.settingsStrings`（`L10n.isChinese ? UpdaterStrings() : .english`）三处改用。测试：`Tests/TRequestAppTests/UpdaterConfigTests.swift` 新增 `testSettingsUpdaterStringsFollowAppLanguage` → App 782、总 **2375**（Core 1593 + App 782）。
+- **未修（待决策）**：① 窄窗 900 宽时主工具栏（方法 / URL / 发送）整体被收进「» 更多工具栏项」，MANUAL-QA A6 不通过（QA 报告 §6.3-1 有分析 + 候选修，没在窄窗下实机验证前没改）；② English 下版本历史左列快照动作名（撤销 / 重做 / 导入 Postman…）仍是中文（落盘数据，要不要做显示层字典映射待定，§6.3-2）；③「恢复前」快照去重（§5.3 #1）、`1e5`→`100000.0`（§5.3 #2）延续。
+- 测试 / 构建：`bash scripts/test.sh` 2375 全绿（`VersionHistoryStoreTests.swift` 有 2 处既有 unused-variable 编译 warning，非本轮引入）；`bash scripts/lint.sh` 0/0；`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -scheme TRequestApp -destination 'platform=macOS' build` BUILD SUCCEEDED 0 warning。
+
+
 ### 实机 QA 第二轮（`chore/qa-round2`）：加载告警条 + 保存示例自动切 tab
 
 实机复核第一轮修的 JSON 树截断 + 键盘导航（见 [`docs/QA-REPORT-20261231.md`](docs/QA-REPORT-20261231.md) §5），并把能实测的 MANUAL-QA 条目走了一遍（分组树「移动到分组」嵌套子菜单 / 移动 / 撤销 / 单父落盘、重复集合 id 重开去重、版本历史单文件恢复、保存响应示例）。
