@@ -328,13 +328,24 @@ struct TRequestApp: App {
 /// 让 SwiftPM 构建出来的可执行文件也能正常成为前台 App（有 .app 包时同样适用）。
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    #if !TREQUEST_STORE
+    /// 守护登记延后（写标记在启动关键路径，SMAppService 登记延后到首帧之后）。
+    private var watchdogRegistrationDeferral: WatchdogRegistrationDeferral?
+    private var watchdogWindowObserver: NSObjectProtocol?
+    /// 保底延时（秒）：首帧之后主窗口没发「变成 key」通知（后台启动 / 无窗口）时也照常登记。
+    static let watchdogRegistrationFallbackDelay: TimeInterval = 0.5
+    #endif
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        // 进程守护（direct 变体）：写 running 标记、手动启动清零崩溃计数、按版本登记 LaunchAgent。
+        // 进程守护（direct 变体）：**启动关键路径只写 running 标记**（便宜；崩溃 / kill -9 后守护凭它恢复）。
+        // 手动启动清零崩溃计数 + 按版本登记 / 刷新 LaunchAgent（同步 XPC，实测 20–45 ms）延后到首帧之后
+        //（主窗口变成 key 或 0.5 s 兜底），不再算进「冷启 → 窗口出现」的 RT。
         // 必须在这里（CLI / `--self-test` 已在入口退出，不会走到这）；见 TRequestWatchdogController.swift、docs/WATCHDOG.md。
         #if !TREQUEST_STORE
-        TRequestWatchdogController.shared.applicationDidFinishLaunching()
+        TRequestWatchdogController.shared.writeRunningMarkerBeforeFirstFrame()
+        scheduleWatchdogRegistrationAfterFirstFrame()
         #endif
         // 更新：默认**不**在启动时自动检查（冷启不联网）；用户打开「自动检查更新」后才延迟 1.5 秒检查
         //（24h 内最多一次；失败静默）。手动「检查更新…」随时可用——见 UpdateSupport.swift
@@ -350,9 +361,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         SettingsHelperBridge.shared.shutdown()
         #if !TREQUEST_STORE
+        if let watchdogWindowObserver {
+            NotificationCenter.default.removeObserver(watchdogWindowObserver)
+            self.watchdogWindowObserver = nil
+        }
+        watchdogRegistrationDeferral = nil
         TRequestWatchdogController.shared.applicationWillTerminate()
         #endif
     }
+
+    #if !TREQUEST_STORE
+    /// 守护登记延后：主窗口变成 key（首帧已在屏幕上）→ 跑包控制器的完整启动（清崩溃状态 + 登记 / 刷新 agent）；
+    /// 保底 0.5 s 后没等到 key 通知也跑。只跑一次（`WatchdogRegistrationDeferral` 保证）。
+    private func scheduleWatchdogRegistrationAfterFirstFrame() {
+        let deferral = WatchdogRegistrationDeferral {
+            TRequestWatchdogController.shared.finishLaunchingRegistration()
+        }
+        watchdogRegistrationDeferral = deferral
+        watchdogWindowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil
+        ) { [weak deferral] _ in
+            guard let deferral else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { deferral.windowDidBecomeKey() }
+            } else {
+                Task { @MainActor in deferral.windowDidBecomeKey() }
+            }
+        }
+        let delay = Self.watchdogRegistrationFallbackDelay
+        Task { @MainActor [weak deferral] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            deferral?.fallbackTimerFired()
+        }
+    }
+    #endif
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true

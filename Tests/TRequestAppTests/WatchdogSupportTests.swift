@@ -300,8 +300,10 @@ final class WatchdogSupportTests: XCTestCase {
         XCTAssertLessThan(agentIndex.lowerBound, selfTestIndex.lowerBound, "守护模式必须在 --self-test 之前拦截")
         XCTAssertTrue(app.contains("#if !TREQUEST_STORE\n        // 进程守护（direct 变体）"), "守护入口包在 store 裁剪宏里")
         XCTAssertTrue(app.contains("TRequestWatchdog.runAgentAndExit()"))
-        XCTAssertTrue(app.contains("TRequestWatchdogController.shared.applicationDidFinishLaunching()"),
-                      "启动时写 running 标记 / 登记 LaunchAgent")
+        XCTAssertTrue(app.contains("TRequestWatchdogController.shared.writeRunningMarkerBeforeFirstFrame()"),
+                      "启动关键路径只写 running 标记（SMAppService 登记延后到首帧之后）")
+        XCTAssertTrue(app.contains("TRequestWatchdogController.shared.finishLaunchingRegistration()"),
+                      "首帧之后跑完整启动（清崩溃状态 + 登记 / 刷新 LaunchAgent）")
         XCTAssertTrue(app.contains("func applicationWillTerminate(_ notification: Notification)"),
                       "正常退出要删标记 + 注销 agent")
         XCTAssertTrue(app.contains("TRequestWatchdogController.shared.applicationWillTerminate()"))
@@ -692,6 +694,151 @@ final class WatchdogSupportTests: XCTestCase {
         XCTAssertEqual(controller.status, .requiresApproval)
         XCTAssertTrue(controller.wireStatus.rawValue == "requiresApproval")
         XCTAssertTrue(controller.statusText.contains("登录项与扩展"))
+    }
+
+    // MARK: - 启动两段：关键路径只写 running 标记，SMAppService 登记延后到首帧之后
+
+    func testEarlyLaunchWritesRunningMarkerWithoutRegistering() throws {
+        let directory = makeDirectory()
+        let defaults = makeDefaults()
+        let service = FakeWatchdogService()
+        let controller = try makeSupportedController(directory: directory, defaults: defaults, service: service)
+        XCTAssertTrue(controller.writeRunningMarkerBeforeFirstFrame())
+        let marker = try XCTUnwrap(WatchdogStore.readMarker(in: directory))
+        XCTAssertEqual(marker.pid, getpid())
+        XCTAssertEqual(marker.version, AppWatchdog.WatchdogController.bundleVersion())
+        XCTAssertGreaterThan(marker.startedAt, 0)
+        XCTAssertEqual(service.registerCalls, 0, "启动关键路径不碰 SMAppService（同步 XPC 延后）")
+        XCTAssertEqual(service.unregisterCalls, 0)
+        XCTAssertEqual(controller.status, .notRegistered, "登记 / 状态刷新还没跑（等延后的第二段）")
+    }
+
+    func testEarlyLaunchSkipsMarkerWhenDisabled() throws {
+        let directory = makeDirectory()
+        let defaults = makeDefaults()
+        WatchdogPreferences.setEnabled(false, configuration: TRequestWatchdog.configuration, defaults: defaults)
+        let service = FakeWatchdogService()
+        let controller = try makeSupportedController(directory: directory, defaults: defaults, service: service)
+        XCTAssertFalse(controller.writeRunningMarkerBeforeFirstFrame(), "开关关 → 不写标记")
+        XCTAssertNil(WatchdogStore.readMarker(in: directory))
+        XCTAssertEqual(service.registerCalls, 0)
+    }
+
+    func testEarlyLaunchSkipsMarkerWhenUnsupportedBundle() throws {
+        let directory = makeDirectory()
+        let defaults = makeDefaults()
+        let controller = makeController(directory: directory, defaults: defaults)
+        XCTAssertFalse(controller.writeRunningMarkerBeforeFirstFrame(), "不是打包 .app → 不支持、不写标记")
+        XCTAssertNil(WatchdogStore.readMarker(in: directory))
+    }
+
+    func testEarlyLaunchDoesNotClearCrashState() throws {
+        let directory = makeDirectory()
+        let defaults = makeDefaults()
+        let previous = WatchdogState(abnormalExits: [1, 2, 3], paused: true, pausedAt: 3, relaunchCount: 2)
+        try WatchdogStore.writeState(previous, in: directory)
+        let controller = try makeSupportedController(directory: directory, defaults: defaults)
+        XCTAssertTrue(controller.writeRunningMarkerBeforeFirstFrame())
+        XCTAssertEqual(WatchdogStore.readState(in: directory), previous,
+                       "崩溃计数 / 暂停状态只在延后的第二段（包控制器完整逻辑）里按手动启动 / 守护拉起决定清不清")
+        XCTAssertFalse(controller.pausedRecoveredAtLaunch)
+    }
+
+    func testDeferredRegistrationRunsFullLaunchAfterEarlyMarker() throws {
+        let directory = makeDirectory()
+        let defaults = makeDefaults()
+        let service = FakeWatchdogService()
+        try WatchdogStore.writeState(
+            WatchdogState(abnormalExits: [1, 2, 3], paused: true, pausedAt: 3, relaunchCount: 2),
+            in: directory
+        )
+        let controller = try makeSupportedController(directory: directory, defaults: defaults, service: service)
+        controller.writeRunningMarkerBeforeFirstFrame()
+        controller.finishLaunchingRegistration()
+        XCTAssertEqual(controller.status, .enabled)
+        XCTAssertEqual(service.registerCalls, 1, "首帧之后才登记 LaunchAgent")
+        XCTAssertTrue(controller.pausedRecoveredAtLaunch, "手动启动发现上次暂停 → 设置页提示")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: WatchdogStore.stateURL(in: directory).path),
+                       "延后的第二段（手动启动）清零崩溃状态")
+        XCTAssertEqual(WatchdogStore.readMarker(in: directory)?.pid, getpid())
+    }
+
+    func testDeferredRegistrationKeepsCrashCounterForWatchdogRelaunch() throws {
+        let directory = makeDirectory()
+        let defaults = makeDefaults()
+        let service = FakeWatchdogService()
+        let previous = WatchdogState(abnormalExits: [100, 200], lastRelaunchAt: 200, relaunchCount: 1)
+        try WatchdogStore.writeState(previous, in: directory)
+        let controller = try makeSupportedController(
+            directory: directory,
+            defaults: defaults,
+            arguments: ["/Applications/tRequest.app/Contents/MacOS/tRequest", TRequestWatchdog.relaunchArgument],
+            service: service
+        )
+        controller.writeRunningMarkerBeforeFirstFrame()
+        controller.finishLaunchingRegistration()
+        XCTAssertFalse(controller.pausedRecoveredAtLaunch)
+        XCTAssertEqual(WatchdogStore.readState(in: directory).abnormalExits, [100, 200],
+                       "守护拉起的实例不能清零崩溃计数")
+        XCTAssertEqual(WatchdogStore.readMarker(in: directory)?.pid, getpid())
+        XCTAssertEqual(service.registerCalls, 1)
+    }
+
+    func testWillTerminateAfterEarlyMarkerRemovesIt() throws {
+        let directory = makeDirectory()
+        let defaults = makeDefaults()
+        let service = FakeWatchdogService()
+        let controller = try makeSupportedController(directory: directory, defaults: defaults, service: service)
+        controller.writeRunningMarkerBeforeFirstFrame()
+        XCTAssertNotNil(WatchdogStore.readMarker(in: directory))
+        controller.applicationWillTerminate()
+        XCTAssertNil(WatchdogStore.readMarker(in: directory), "正常退出（哪怕第二段还没跑）要删自己的标记")
+        XCTAssertEqual(service.registerCalls, 0, "没登记过 → 不注销")
+    }
+
+    func testRegistrationDeferralRunsOnceOnWindowKey() {
+        var runs = 0
+        let deferral = WatchdogRegistrationDeferral { runs += 1 }
+        XCTAssertFalse(deferral.hasRun)
+        deferral.windowDidBecomeKey()
+        XCTAssertEqual(runs, 1)
+        XCTAssertTrue(deferral.hasRun)
+        deferral.windowDidBecomeKey()
+        deferral.fallbackTimerFired()
+        XCTAssertEqual(runs, 1, "首帧已触发 → 之后再来的触发都忽略")
+    }
+
+    func testRegistrationDeferralRunsFromFallbackWhenNoWindowBecomesKey() {
+        var runs = 0
+        let deferral = WatchdogRegistrationDeferral { runs += 1 }
+        deferral.fallbackTimerFired()
+        XCTAssertEqual(runs, 1, "后台启动 / 无窗口：保底计时器到点照常登记")
+        deferral.windowDidBecomeKey()
+        XCTAssertEqual(runs, 1)
+    }
+
+    func testRegistrationDeferralFallbackThenWindowOnlyOnce() {
+        var runs = 0
+        let deferral = WatchdogRegistrationDeferral { runs += 1 }
+        deferral.windowDidBecomeKey()
+        deferral.windowDidBecomeKey()
+        XCTAssertEqual(runs, 1)
+    }
+
+    func testAppDelegateDefersWatchdogRegistrationAfterFirstFrame() throws {
+        let app = try readRepoFile("Sources/TRequestApp/TRequestApp.swift")
+        let markerIndex = try XCTUnwrap(app.range(of: "writeRunningMarkerBeforeFirstFrame()"))
+        let scheduleIndex = try XCTUnwrap(app.range(of: "scheduleWatchdogRegistrationAfterFirstFrame()"))
+        XCTAssertLessThan(markerIndex.lowerBound, scheduleIndex.lowerBound, "先写标记（关键路径），再排延后登记")
+        XCTAssertFalse(app.contains("TRequestWatchdogController.shared.applicationDidFinishLaunching()"),
+                       "完整启动（含 SMAppService 登记）不再同步跑在 applicationDidFinishLaunching 里")
+        XCTAssertTrue(app.contains("NSWindow.didBecomeKeyNotification"), "首帧信号：主窗口变成 key")
+        XCTAssertTrue(app.contains("fallbackTimerFired"), "保底：没等到窗口 key 通知也登记")
+        XCTAssertTrue(app.contains("finishLaunchingRegistration"), "延后跑的是完整启动")
+        let controller = try readRepoFile("Sources/TRequestApp/TRequestWatchdogController.swift")
+        XCTAssertTrue(controller.contains("func writeRunningMarkerBeforeFirstFrame() -> Bool"))
+        XCTAssertTrue(controller.contains("func finishLaunchingRegistration()"))
+        XCTAssertTrue(controller.contains("final class WatchdogRegistrationDeferral"))
     }
 
     // MARK: - 文案 / 版本
