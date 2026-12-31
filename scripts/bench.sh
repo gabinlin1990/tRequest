@@ -321,7 +321,7 @@ import re, sys
 log = open(sys.argv[1], errors="replace").read()
 rc = int(sys.argv[2]); dur_ms = int(sys.argv[3])
 # 每段 "Test Suite 'All tests' passed" 下一行是 Executed N tests, with M failures
-blocks = re.findall(r"Test Suite 'All tests' passed[^\n]*\n\s*Executed (\d+) tests?, with (\d+) failures?", log)
+blocks = re.findall(r"Test Suite 'All tests' (?:passed|failed)[^\n]*\n\s*Executed (\d+) tests?, with (\d+) failures?", log)
 total = sum(int(b[0]) for b in blocks)
 failures = sum(int(b[1]) for b in blocks)
 print(f"{total} {failures} {len(blocks)}")
@@ -376,12 +376,28 @@ run_core_micro() {
   local name=core_json_200kb
   mkdir -p "$RESULTS/$name.runs"
   echo "==> [headless] Core JSON 微基准（200 KB prettyJSON / tokenize ...）"
-  if [[ ! -f ".build/release/libTRequestCore.a" || ! -d ".build/release/TRequestCore.swiftmodule" ]]; then
-    echo "缺少 .build/release 的 TRequestCore 构建产物（先跑一次 scripts/build-app.sh）" >&2
-    write_scenario "$name" skipped "缺少 .build/release/libTRequestCore.a"
+  # bin 目录不要写死 .build/release：SwiftPM 不同工具链布局不一样（Xcode 16.4 / Swift 6.1 是
+  # .build/<arch>-apple-macosx/release，Xcode 27 / Swift 6.4 是 .build/out/Products/Release；.build/release
+  # 只是较新工具链的符号链接）。用 `swift build -c release --show-bin-path` 问实际路径。
+  local bin_dir
+  bin_dir="$(swift build -c release --show-bin-path 2>/dev/null || echo .build/release)"
+  local module_dir=""
+  local cand
+  for cand in "${bin_dir}/TRequestCore.swiftmodule" "${bin_dir}/Modules/TRequestCore.swiftmodule"; do
+    if [[ -e "$cand" ]]; then module_dir="$cand"; break; fi
+  done
+  if [[ -z "$module_dir" && -e ".build/release/TRequestCore.swiftmodule" ]]; then
+    bin_dir=".build/release"
+    module_dir=".build/release/TRequestCore.swiftmodule"
+  fi
+  if [[ ! -f "${bin_dir}/libTRequestCore.a" || -z "$module_dir" ]]; then
+    echo "缺少 TRequestCore 的 release 构建产物（bin_dir=${bin_dir}；先跑一次 scripts/build-app.sh）" >&2
+    write_scenario "$name" skipped "缺少 release 的 TRequestCore 构建产物（bin_dir=${bin_dir}）"
     return 0
   fi
-  if ! swiftc -O -swift-version 5 -I .build/release -L .build/release -lTRequestCore \
+  local include_dir
+  include_dir="$(dirname "$module_dir")"
+  if ! swiftc -O -swift-version 5 -I "$include_dir" -I "${bin_dir}" -L "${bin_dir}" -lTRequestCore \
     scripts/bench_micro.swift -o "$TMP/bench-micro" > "$TMP/micro-build.log" 2>&1; then
     cat "$TMP/micro-build.log" >&2
     write_scenario "$name" failed "bench_micro.swift 编译失败"
@@ -411,7 +427,7 @@ run = {
 json.dump(run, open(sys.argv[2], "w"), ensure_ascii=False)
 PY
   done
-  write_scenario "$name" ok "bench_micro.swift 链接 .build/release/libTRequestCore.a；每个 run 内 15 次取中位，线性扫描确定性输入；json_bytes≈200 KB；无窗口，不适用四段口径"
+  write_scenario "$name" ok "bench_micro.swift 链接 release 的 libTRequestCore.a（bin_dir=${bin_dir}）；每个 run 内 15 次取中位，线性扫描确定性输入；json_bytes≈200 KB；无窗口，不适用四段口径"
 }
 
 if wanted test_suite; then run_test_suite; fi
