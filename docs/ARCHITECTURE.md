@@ -2,7 +2,7 @@
 
 ## 0. 工程形态
 
-- **SwiftPM 包**（`Package.swift`），不维护 `.xcodeproj`：`swift build` / `swift test` 即可开发；`scripts/build-app.sh` 负责本地开发打包（`build/tRequest.app`，ad-hoc、不开沙盒），`scripts/make-release.sh` 负责发版打包与签名（Apple Development + Hardened Runtime + `tRequest.entitlements`，不公证）。发版流程见 `docs/RELEASE.md`。
+- **SwiftPM 包**（`Package.swift`），不维护 `.xcodeproj`：`swift build` / `swift test` 即可开发；`scripts/build-app.sh` 负责本地开发打包（默认 direct：`build/tRequest.app`，ad-hoc、不开沙盒；`--variant store` → `build/tRequest-store.app`，沙盒），`scripts/make-release.sh` 负责发版打包与签名（默认 direct：Apple Development + Hardened Runtime + `Config/tRequest.direct.entitlements`，不公证；`--variant store` 只本地打包、沙盒 + network.client、编译期去掉更新器）。双变体细节见 [DISTRIBUTION.md](DISTRIBUTION.md) 与 §18；发版流程见 `docs/RELEASE.md`。
 - `swift build` 用 CommandLineTools 就能跑；`swift test` 需要 XCTest，只有完整 Xcode 提供，所以 `scripts/test.sh` 在找不到 XCTest 时会自动把 `DEVELOPER_DIR` 指到 `/Applications/Xcode.app/Contents/Developer`（不必改全局 `xcode-select`）。
 - `Package.swift` 的 `TRequestApp` target 用 `-sectcreate __TEXT __info_plist`（`unsafeFlags`，路径取 `Context.packageDirectory` 的绝对路径）把 `Config/Info.plist` 嵌进可执行文件：Xcode 里选 scheme `TRequestApp` 按 ⌘R 跑出来的就是正常 app 窗口（菜单栏叫 tRequest、bundle id 生效），不必先打包 `.app`。`Config/Info.plist` 是唯一一份，`scripts/build-app.sh` 打包时也复制它。因为用了 `unsafeFlags`，`TRequestApp` 这个 target 不能被别的包当依赖引用（本项目不需要）。
 - 语言模式：Swift 6 工具链、`swiftLanguageModes: [.v5]`（先不啃严格并发），最低 **macOS 14**。
@@ -14,13 +14,14 @@
   - 更新器产物静态链接进可执行文件（`build-app.sh` / `make-release.sh` 的 app bundle 里没有额外 dylib，`otool -L` 只有系统框架）。
   - 配置与发版脚本一致性由 `Tests/TRequestAppTests/UpdaterConfigTests.swift` 校验（公钥、签名域标签、GitHub 仓库名、`isAutoCheckDue` 间隔）。
 - **许可证**：Apache License 2.0（根目录 `LICENSE`，与 tShot 一致）。核心功能开源免费；增值功能（批量并发 / Runner 数据驱动 / 报告导出 / 凭证审计 / 高级 OAuth 辅助 / 批量凭证管理）的商业化边界见 PRD 第四节。现阶段不写 license 校验 / paywall，发版前再切。
-- **应用配置**：`Config/Info.plist` 固定包名 `tRequest`、bundle id `io.github.gabinlin1990.trequest`（不变）。App Sandbox 开启（`tRequest.entitlements`，发布构建生效），entitlements 只给：`com.apple.security.network.client`（发任意 HTTP(S) 请求 / 更新检查）、`com.apple.security.files.user-selected.read-write`（用户选择文件/导出）、`com.apple.security.files.bookmarks.app-scope`（记住用户授权过的项目文件夹）、Keychain（凭证 vault 主密钥）。网络服务端、下载目录、麦克风/摄像头等不需要的权限不开。本地开发构建 `scripts/build-app.sh` 是 ad-hoc、不开沙盒（方便用 `TREQUEST_PROJECT_PATH` 指任意目录调试）。
+- **应用配置（双变体）**：`Config/Info.plist` 固定包名 `tRequest`、bundle id `io.github.gabinlin1990.trequest`（两个变体共用、不变）、同一份版本号。`TRequestCore/App/AppVariant.swift` 用编译条件 `TREQUEST_STORE` 区分：**direct**（默认，非沙盒直发）entitlements 为 `Config/tRequest.direct.entitlements`（空 dict，无 app-sandbox），保留 AppUpdater 自更新，数据在真实用户目录（`TREQUEST_PROJECT_PATH` 可指任意目录调试）；**store**（App Store 备选，`-D TREQUEST_STORE`）entitlements 为 `tRequest.entitlements`：`com.apple.security.app-sandbox`、`com.apple.security.network.client`（发任意 HTTP(S) 请求）、`com.apple.security.files.user-selected.read-write`（用户选择文件/导出）、`com.apple.security.files.bookmarks.app-scope`（记住用户授权过的项目文件夹）；更新器入口编译期整体裁剪。网络服务端、下载目录、麦克风/摄像头等不需要的权限不开。旧沙盒版用户切到 direct 时由 `AppDataMigrator` 一次性迁移偏好与凭证 vault（§18）。
 - **界面语言**：App 层界面文案已抽成 **zh-Hans + en 双语**（`Sources/TRequestApp/L10n.swift`：调用点即表的 `L10n.t("中文", "English")` + `AppModel.appLanguage` 设置；详见 §15 与 `docs/I18N.md`，术语表 / 新增文案规则都在那边）；设置窗「语言」可切「跟随系统 / 简体中文 / English」。先不做 9 语 catalog（以后照 tShot 的 `L10nCatalog` 加）。`CFBundleDevelopmentRegion` 为 `zh_CN`。
 - 工程目录：
 
 ```
 Sources/
   TRequestCore/          纯逻辑库，不 import AppKit/SwiftUI，全部可单测
+    App/                 双变体与数据迁移：AppVariant（TREQUEST_STORE 编译条件 / entitlements 路径）、AppDataMigrator（direct 首次启动迁旧沙盒容器偏好 + vault）
     Models/              请求 / 集合 / 环境 / 凭证引用 / 用例 / 报告（Codable）
     Store/               ProjectStore：项目目录、project.json、.gitignore 模板、读写与迁移
     Versions/            本地版本历史：VersionHistoryStore（.trequest/versions/ 内容寻址 blob + 快照清单、合并 / GC / 恢复）、VersionLineDiff（零依赖 LCS 行级 diff）
@@ -539,3 +540,13 @@ JSON 响应的响应体查看器在 Pretty / Raw 之外多一个「**树状**」
 - `ResponsePanelView.responseTreeContent()`：`.ready` → 树；`.idle` / `.loading` → `ProgressView`；`.tooLarge` / `.invalid` → 提示占位（写上限 / 行列 + 建议 Pretty / Raw / Raw）。树状模式隐藏行号开关、禁用通用「复制」（提示用右键 / 双击）。
 
 **未做 / 遗留**：GraphQL 结果条下方的树直接用响应体全文（就是 HTTP JSON，故可用）；不与 GraphQL `data` 单独联动；无键盘上下导航 / 折叠手势；「复制格式化 JSON」未做；搜索是每次按键同步遍历（≤ 50,000 节点内）；未做节点级懒解析（整棵树解析时一次建好，按节点上限有界，仅在展开 / 搜索时扁平化行）。
+
+## 18. 双变体构建与数据迁移（direct / store）
+
+单仓库、单可执行目标 `TRequestApp`，靠 Swift 编译条件 `TREQUEST_STORE` + 两套 entitlements 产出两个分发变体（照 tShot 的做法；细节与命令见 `docs/DISTRIBUTION.md`，脚本见 `scripts/build-app.sh` / `scripts/make-release.sh` / `scripts/release.sh` / `scripts/release.conf`，CI 的 `app-build` job 两个变体都构建）。
+
+- **变体判定**（`TRequestCore/App/AppVariant.swift`，纯逻辑）：`AppVariant.current` = `#if TREQUEST_STORE` → `.store`，否则 `.direct`；`updaterEnabled(for:)` 仅 direct 为真；`entitlementsPath` 给出 `Config/tRequest.direct.entitlements`（direct）或 `tRequest.entitlements`（store）；`bundleIdentifier` = `io.github.gabinlin1990.trequest`（两变体共用）。SwiftPM 没有按目标配置传宏的机制，store 构建由脚本在命令行传 `swift build -c release -Xswiftc -DTREQUEST_STORE`；默认 `swift build` / `swift test` / Xcode ⌘R 都是 direct。打包脚本另外把 `TRequestVariant` 写进产物 Info.plist（仅诊断 / 断言，共享 `Config/Info.plist` 不写死）。
+- **更新器裁剪**：`Sources/TRequestApp/UpdateSupport.swift` 整文件包在 `#if !TREQUEST_STORE` 里（不 import AppUpdaterCore / AppUpdaterUI）；`TRequestApp.swift` 的「检查更新…」`CommandGroup` 与 `AppDelegate` 的 `scheduleAutoCheckAfterLaunch()`、`AppWindows.swift` 的 `import AppUpdaterUI` / `UpdaterSettingsModel` 状态 / 设置「更新」分区都在 `#if !TREQUEST_STORE` 内；`UpdaterConfigTests.swift` 整体 `#if !TREQUEST_STORE`（store 构建下测试仍可编译）。AppUpdater 依赖仍留在 `Package.swift`（store 构建时仍被链接、无调用入口；`make-release.sh --variant store` 断言二进制无 `AppUpdaterSupport` 符号、无 `tRequest-appcast-v1` / `gabinlin1990/tRequest/releases` / `gitee.com/api/v5` 字符串）。
+- **脚本**：`build-app.sh [--variant direct|store]`（默认 direct → `build/tRequest.app`；store → `build/tRequest-store.app`，ad-hoc + 对应 entitlements，store 断言 app-sandbox / network.client 且在二进制里查不到更新器痕迹）；`make-release.sh [--variant direct|store]`（direct 默认走现有 Apple Development + Hardened Runtime + zip + appcast + Ed25519 流程，断言无 app-sandbox；store 注入 `-DTREQUEST_STORE`、只产 `build/store-release/tRequest-<版本>-store.zip`、不生成 appcast、断言 app-sandbox + network.client + 无更新器符号 / 字符串，签名默认同样自动挑 Apple Development、可 `TREQUEST_STORE_SIGN_IDENTITY` 覆盖）；`release.sh --variant`（store 强制 `SKIP_PUBLISH=1`；`release.conf` 按 `VARIANT` 选 `BUILD_CMD` 与 `RELEASE_ASSETS`）。
+- **旧沙盒容器数据迁移**（`TRequestCore/App/AppDataMigrator.swift`，App 层 `AppDataMigration.runIfNeeded()` 在 `TRequestLauncher.main()` 进 GUI 前调用，`#if !TREQUEST_STORE`）：读 `~/Library/Containers/io.github.gabinlin1990.trequest/Data/Library/Preferences/io.github.gabinlin1990.trequest.plist` 把当前 `UserDefaults` 里还不存在的键搬进来（不覆盖新值）；把容器 `Application Support/tRequest/vault/` 目录树按「目标不存在才复制」搬到真实 `~/Library/Application Support/tRequest/vault/`（不搬缓存 / 其它目录，旧容器保留）；成功后写标记 `appDataMigration.directFromSandbox.v1 = true`（幂等），旧容器不存在也写标记；读 / 复制失败返回 `.failed` 只记日志（不写标记、下次启动重试）。所有路径与 `UserDefaults` 可注入，单测 `Tests/TRequestCoreTests/AppDataMigratorTests.swift`。
+- **一致性测试**（`Tests/TRequestAppTests/AppVariantSupportTests.swift` + `AppDataMigratorTests.swift`）：变体枚举 / 更新器开关、两套 entitlements 内容、`build-app.sh` / `make-release.sh` / `release.conf` / `release.sh` / `ci.yml` 的变体开关与断言、所有引用更新器的 App 源码必须带 `#if !TREQUEST_STORE`、`AppDataMigration` 注入临时目录接线。

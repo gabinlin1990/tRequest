@@ -1,3 +1,6 @@
+// store 变体（-D TREQUEST_STORE）：更新器整块不参与编译——不 import AppUpdater，二进制里没有更新入口
+// （菜单「检查更新…」/ 启动自动检查 / 设置「更新」区都不存在，见 TRequestApp.swift / AppWindows.swift 的 `#if !TREQUEST_STORE`）。
+#if !TREQUEST_STORE
 import Foundation
 import AppKit
 import AppUpdaterCore
@@ -121,3 +124,4 @@ enum AppUpdaterSupport {
     }
     #endif
 }
+#endif

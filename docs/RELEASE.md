@@ -1,37 +1,57 @@
 # 发布与更新
 
-> 返回 [README](../README.md) · 需求见 [PRD](PRD.md) · 架构见 [ARCHITECTURE](ARCHITECTURE.md)
+> 返回 [README](../README.md) · 需求见 [PRD](PRD.md) · 架构见 [ARCHITECTURE](ARCHITECTURE.md) · 双变体细节见 [DISTRIBUTION.md](DISTRIBUTION.md)
 > 发版说明（面向用户）见 [RELEASE_NOTES.md](RELEASE_NOTES.md)；技术明细见 [CHANGELOG.md](../CHANGELOG.md)；Developer ID 公证评估（结论：暂不公证，待用户定）见 [NOTARIZATION.md](NOTARIZATION.md)。
 
-发布管线照 tShot 抄：**Apple Development 证书签名 + Hardened Runtime + 去掉 `get-task-allow` + App Sandbox，不公证**；
+发布管线照 tShot 抄：**Apple Development 证书签名 + Hardened Runtime + 去掉 `get-task-allow`，不公证**；
 应用内更新用**自研 appcast**（`appcast.json` + Ed25519 验签 + zip 的 SHA-256），**不引入 Sparkle**（零第三方运行时依赖仍成立）。
 更新器本体是独立仓库 https://github.com/gabinlin1990/AppUpdater（`Package.swift` 用版本化 URL 依赖，当前 `from: "0.1.0"`，`Package.resolved` 锁定版本并入库，见 README「更新器」）；tRequest 侧配置与入口在 `Sources/TRequestApp/UpdateSupport.swift`（签名域标签 / 公钥 / GitHub 源 / Team 必须与下面脚本里的值一致，`Tests/TRequestAppTests` 会校验）。
 
+## 双变体：direct vs store（先看这张表）
+
+同一份代码、同一个 bundle id、同一份版本号，靠编译条件 `TREQUEST_STORE` + 两套 entitlements 产出两个变体
+（完整说明 / 迁移规则 / 断言见 [DISTRIBUTION.md](DISTRIBUTION.md)）：
+
+| | **direct**（默认，GitHub Releases 直发） | **store**（App Store 沙盒备选） |
+|---|---|---|
+| entitlements | `Config/tRequest.direct.entitlements`（空 dict，**无** app-sandbox） | `tRequest.entitlements`（app-sandbox + network.client + user-selected + bookmarks） |
+| 自更新（AppUpdater） | 保留（菜单「检查更新…」/ 启动自动检查 / 设置「更新」区） | **编译期整体裁剪**（`#if !TREQUEST_STORE`，菜单 / 设置 / 自动检查都没有） |
+| 数据位置 | 真实用户目录（偏好 `~/Library/Preferences/`、vault `~/Library/Application Support/tRequest/vault/`） | 沙盒容器 `~/Library/Containers/io.github.gabinlin1990.trequest/Data/...` |
+| 构建命令 | `scripts/build-app.sh --variant direct` / `scripts/make-release.sh --variant direct` | `scripts/build-app.sh --variant store` / `scripts/make-release.sh --variant store` |
+| 产物 | `build/tRequest.app`；`build/release/tRequest-<版本>.zip` + `appcast.json` | `build/tRequest-store.app`；`build/store-release/tRequest-<版本>-store.zip`（**只本地，不生成 appcast、不发布**） |
+| 一键发版 | `scripts/release.sh`（GitHub / 可选 Gitee） | `scripts/release.sh --variant store`：强制 `SKIP_PUBLISH=1`，只本地打包 / 提交 / 打 tag |
+
+旧沙盒版用户切到 direct：首次启动自动把容器里的偏好 plist（只补缺失键、不覆盖新值）和 `vault/`（只补缺失文件）
+搬到非沙盒位置一次，写标记 `appDataMigration.directFromSandbox.v1`；失败只记日志、下次重试（详见 DISTRIBUTION.md）。
+
 ## 0) 两种构建，别混
 
-| | 本地开发构建 `scripts/build-app.sh` | 发布构建 `scripts/make-release.sh`（+ `release.sh`） |
+| | 本地开发构建 `scripts/build-app.sh [--variant direct|store]` | 发布构建 `scripts/make-release.sh [--variant direct|store]`（+ `release.sh`） |
 |---|---|---|
-| 用途 | 本机调试、`/Applications` 试装、给同伴临时用 | 发版资产（GitHub Release 的 zip + `appcast.json`） |
+| 用途 | 本机调试、`/Applications` 试装、给同伴临时用 | 发版资产（direct：GitHub Release 的 zip + `appcast.json`；store：本地 zip） |
 | 签名 | ad-hoc（`-`） | Apple Development（Team `47P7D42GZW`）+ `--options runtime` |
-| entitlements | 无（**不开沙盒**） | `tRequest.entitlements`：App Sandbox + network.client + files.user-selected.read-write + files.bookmarks.app-scope |
-| `get-task-allow` | 有（ad-hoc 调试签名） | 无（签名后断言，含即失败） |
+| entitlements | direct：空 dict（不开沙盒）；store：`tRequest.entitlements`（App Sandbox + network.client + user-selected + bookmarks） | 同左，按 `--variant` 选（direct 断言无 app-sandbox；store 断言有 app-sandbox + network.client） |
+| `get-task-allow` | 无（ad-hoc 签名不带；脚本断言） | 无（签名后断言，含即失败） |
 | 架构 | 本机单架构 | 通用二进制 arm64 + x86_64（`swift build --arch arm64 --arch x86_64`） |
-| 产物 | `build/tRequest.app` | `build/release/tRequest.app`、`build/release/tRequest-<版本>.zip`、`build/release/appcast.json` |
-| 沙盒影响 | 能用 `TREQUEST_PROJECT_PATH=/任意目录` 打开项目 | 沙盒里只能访问**用户选择**的目录（`NSOpenPanel` / 已授权的书签）；自动化里用 `TREQUEST_PROJECT_PATH` 指沙盒外路径会被挡住 |
+| 产物 | direct：`build/tRequest.app`；store：`build/tRequest-store.app` | direct：`build/release/tRequest.app`、`tRequest-<版本>.zip`、`appcast.json`；store：`build/store-release/tRequest-<版本>-store.zip` |
+| 沙盒影响 | direct 能用 `TREQUEST_PROJECT_PATH=/任意目录` 打开项目；store 只能访问用户选择的目录 | direct 非沙盒（`TREQUEST_PROJECT_PATH` 可用）；store 沙盒里只能访问**用户选择**的目录（`NSOpenPanel` / 已授权的书签） |
 
-想验证沙盒下真实行为，用 `make-release.sh` 打的包（`build/release/tRequest.app`）；只想快速看一眼界面 / 调功能，用 `build-app.sh`。
+想验证 store 沙盒行为，用 `make-release.sh --variant store`（或 `build-app.sh --variant store`）打的包；日常发版 / 开发用 direct。
 
 ## 1) 本地开发构建
 
 ```bash
-bash scripts/build-app.sh      # → build/tRequest.app（ad-hoc，无沙盒）
+bash scripts/build-app.sh                     # direct（默认）→ build/tRequest.app（ad-hoc，无沙盒）
+bash scripts/build-app.sh --variant store     # store → build/tRequest-store.app（ad-hoc，沙盒 + network.client，无更新器）
 build/tRequest.app/Contents/MacOS/tRequest --self-test   # 无界面自检
 ```
 
 - 脚本会优先用完整 Xcode 的 Developer 目录（`/Applications/Xcode.app/Contents/Developer`）编译：
   默认 `xcode-select` 是 CommandLineTools 时，CLT 的 swift 编 `Sources/TRequestApp/SidebarView.swift` 会误报
   `cannot assign to property: 'self' is immutable` / 类型检查超时，Xcode 工具链正常（`scripts/test.sh` 同样的 fallback）。
-- 签名后脚本会校验：`Signature=adhoc`、不带沙盒 / get-task-allow entitlements。
+- 签名后脚本会校验：`Signature=adhoc`、不带 get-task-allow；direct 断言无 app-sandbox，store 断言有
+  `app-sandbox` + `network.client` + `user-selected` + `bookmarks` 且二进制无 `AppUpdaterSupport` 符号 /
+  `tRequest-appcast-v1` 字符串；产物 `Info.plist` 写入 `TRequestVariant`。
 
 ## 2) 一键发版（`scripts/release.sh`）
 
@@ -47,11 +67,12 @@ bash scripts/release.sh               # 默认 patch 递增；新功能可 --bum
 3. 跑 `TEST_CMD`（`bash scripts/test.sh`）
 4. 升版本号：`Config/Info.plist` 的 `CFBundleShortVersionString` 改成目标版本，`CFBundleVersion` +1（`VERSION_FORMAT=plist`：XML 文本级替换，只改字段值，注释 / 排版 / 字段顺序原样保留；读值用 `/usr/libexec/PlistBuddy`，二进制 plist 写走 `plistlib`）
 5. 归档：`CHANGELOG.md`、`docs/RELEASE_NOTES.md` 的 `[Unreleased]` → `## [x.y.z] - 日期`（顶部保留新的空 `[Unreleased]`）
-6. 调 `BUILD_CMD` = `bash scripts/make-release.sh --notes-file "$RELEASE_NOTES_PATH"` 打包 + 生成 appcast
+6. 调 `BUILD_CMD` = `bash scripts/make-release.sh --variant <direct|store> --notes-file "$RELEASE_NOTES_PATH"` 打包（默认 direct：zip + `appcast.json`；store 只本地 zip、自动跳过后面的发布）
 7. 提交 `release: vX.Y.Z（标题）`、打 tag `vX.Y.Z`、`git push origin main` + tag、`gh release create vX.Y.Z build/release/tRequest-<版本>.zip build/release/appcast.json --title vX.Y.Z`
 8. `GITEE_REPO` 非空时再镜像到 Gitee（推分支 + tag、OpenAPI v5 建 Release 并传同样资产）
 
-常用选项：`--dry-run`、`--skip-test`、`--skip-build`、`--skip-publish`（只本地打包 / 提交 / 打 tag）、`--title`、`--config`、`--yes`。
+常用选项：`--dry-run`、`--skip-test`、`--skip-build`、`--skip-publish`（只本地打包 / 提交 / 打 tag）、`--variant direct|store`、`--title`、`--config`、`--yes`。
+store 变体一律强制 `--skip-publish=1`（不推 GitHub / Gitee、不建 Release）。
 失败善后：还没推到远端会自动撤销本地 release 提交与 tag；已推远端则打印剩余步骤，不自动回滚。
 
 > 还没建 GitHub 仓库 / 没配 remote 时，`release.sh` 会在前置检查的 `gh repo view` 处失败（不会改任何文件）；要先建仓库、加 remote 才能真发版。
@@ -59,21 +80,28 @@ bash scripts/release.sh               # 默认 patch 递增；新功能可 --bum
 ## 3) 打包脚本（`scripts/make-release.sh`）
 
 ```bash
-bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # 默认版本 = Config/Info.plist 里的版本
+bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # 默认 direct，版本 = Config/Info.plist
+bash scripts/make-release.sh --variant direct --notes-file <说明文件>
+bash scripts/make-release.sh --variant store --notes-file <说明文件>   # 只本地 zip，不生成 appcast、不发布
 RELEASE_VERSION=0.2.0 bash scripts/make-release.sh --notes-file <说明文件>
 ```
 
 - 版本号：`RELEASE_VERSION` 优先，否则读 `Config/Info.plist` 的 `CFBundleShortVersionString`；打出来的 app 的版本号与之对齐。
+- 变体：`--variant direct`（默认）用 `Config/tRequest.direct.entitlements`；`--variant store` 用 `tRequest.entitlements`、
+  编译注入 `-Xswiftc -DTREQUEST_STORE`（更新器入口编译期裁剪）、产物在 `build/store-release/`。
 - 构建：`swift build -c release --arch arm64 --arch x86_64`（Xcode 工具链）→ 通用二进制；通用构建失败会退回本机单架构并警告。
-- 组装 `build/release/tRequest.app`：`Contents/MacOS/tRequest`、`Contents/Info.plist`、`Contents/PkgInfo`、`Contents/Resources/AppIcon.icns`（**必需**：`Config/AppIcon.icns` 不在直接失败；会校验拷贝后的文件非空且 `Info.plist` 的 `CFBundleIconFile` 为 `AppIcon`；`build-app.sh` 同样校验）。
-- 签名：自动挑本机 `Apple Development` 身份（Team `47P7D42GZW`；`TREQUEST_SIGN_IDENTITY` / `TREQUEST_DEVELOPMENT_TEAM` 可覆盖，`TREQUEST_ADHOC=1` 退回 ad-hoc 仅本机调试）。
-  先签主可执行文件再签 bundle，带 `--options runtime` 与 `--entitlements tRequest.entitlements`（不用 `--deep`）。
+- 组装 `build/release/tRequest.app`（store 为 `build/store-release/tRequest.app`）：`Contents/MacOS/tRequest`、`Contents/Info.plist`（写入 `TRequestVariant`）、`Contents/PkgInfo`、`Contents/Resources/AppIcon.icns`（**必需**：`Config/AppIcon.icns` 不在直接失败；会校验拷贝后的文件非空且 `Info.plist` 的 `CFBundleIconFile` 为 `AppIcon`；`build-app.sh` 同样校验）。
+- 签名：自动挑本机 `Apple Development` 身份（Team `47P7D42GZW`；`TREQUEST_SIGN_IDENTITY` / `TREQUEST_DEVELOPMENT_TEAM` 可覆盖，store 可用 `TREQUEST_STORE_SIGN_IDENTITY` 单独覆盖；`TREQUEST_ADHOC=1` 退回 ad-hoc 仅本机调试）。
+  先签主可执行文件再签 bundle，带 `--options runtime` 与对应变体的 `--entitlements`（不用 `--deep`）。
 - 发版断言（打 zip 之前，任何一条失败即非 0 退出）：
   - `codesign --verify --deep --strict` 通过
-  - entitlements **不含** `com.apple.security.get-task-allow`，且含 `com.apple.security.app-sandbox`、`network.client`、`files.user-selected.read-write`
+  - entitlements **不含** `com.apple.security.get-task-allow`
+  - direct：entitlements **不含** `com.apple.security.app-sandbox`（也不含沙盒专属的 `network.client`）
+  - store：entitlements 含 `com.apple.security.app-sandbox`、`network.client`、`files.user-selected.read-write`、`files.bookmarks.app-scope`；二进制无 `AppUpdaterSupport` 符号、无 `tRequest-appcast-v1` / `gabinlin1990/tRequest/releases` / `gitee.com/api/v5` 字符串
   - `codesign -dvvv` 的 flags 带 `runtime`（Hardened Runtime）
-  - `TeamIdentifier=47P7D42GZW`、`Authority=Apple Development`
-- 产物：`build/release/tRequest-<版本>.zip`（`ditto -c -k --keepParent`，根目录 `tRequest.app`）、`build/release/appcast.json`。
+  - 非 ad-hoc 时：`TeamIdentifier=47P7D42GZW`、`Authority=Apple Development`
+- 产物（direct）：`build/release/tRequest-<版本>.zip`（`ditto -c -k --keepParent`，根目录 `tRequest.app`）、`build/release/appcast.json`。
+- 产物（store）：`build/store-release/tRequest-<版本>-store.zip`；**不生成 appcast、不上传 GitHub / Gitee**（App Store 上传用 Xcode Organizer 或 Transporter）。
 - `appcast.json` 字段（与 tShot 相同）：`version`、`minOS`（`14.0`）、`zipURL`（`https://github.com/<REPO>/releases/download/v<版本>/tRequest-<版本>.zip`）、`zipMirrors`（仅配了 `GITEE_REPO` 才有）、`sha256`、`notes`、`history`（从 `docs/RELEASE_NOTES.md` 所有 `## [x.y.z]` 段生成，新→旧）、`signature`（Ed25519 base64）。
 
 ### appcast 签名密钥（Ed25519，防中间人）

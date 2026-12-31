@@ -1,18 +1,29 @@
 #!/bin/bash
-# 打 Release 包 + 生成 appcast.json（自研更新器用，格式与 tShot 相同）。
-# 用法: bash scripts/make-release.sh --notes-file <当前版本更新说明.md>
-#       或 bash scripts/make-release.sh ["更新说明"]（兼容旧用法）
-# 产物: build/release/tRequest.app（已签名）、build/release/tRequest-<版本>.zip、build/release/appcast.json
+# 打 Release 包（direct / store 双变体，共用同一个 bundle id）。
+# 用法: bash scripts/make-release.sh [--variant direct|store] --notes-file <当前版本更新说明.md>
+#       或 bash scripts/make-release.sh [--variant direct|store] ["更新说明"]（兼容旧用法）
+#       省略 --variant 时读环境变量 VARIANT，仍为空则默认 direct（现有发版流程不变）。
+# 变体:
+#   direct（默认，非沙盒直发）: entitlements Config/tRequest.direct.entitlements（无 app-sandbox；保留 AppUpdater 自更新）。
+#          产物 build/release/tRequest.app、build/release/tRequest-<版本>.zip、build/release/appcast.json
+#          （GitHub / Gitee 发布渠道照旧；签名默认 Apple Development，以后可换 Developer ID）。
+#   store（App Store，沙盒）: entitlements tRequest.entitlements（app-sandbox + network.client + user-selected + bookmarks）；
+#          编译注入 -D TREQUEST_STORE（更新器入口编译期整体裁剪：菜单 / 设置 / 自动检查都没有）。
+#          只本地打包出 build/store-release/tRequest-<版本>-store.zip，不生成 appcast、不发布 GitHub/Gitee。
+#          release.sh --variant store 也只做本地打包（强制 skip-publish）。
 # 更新说明 / appcast history 的唯一出处：docs/RELEASE_NOTES.md（面向用户，功能 / 修复 / 优化）
 #
 # 版本号：优先用环境变量 RELEASE_VERSION（release.sh 会先改好 Config/Info.plist 再 export），
 #         否则从 Config/Info.plist 的 CFBundleShortVersionString 读。
 #
 # 签名（照 tShot）：Apple Development 证书（个人团队，Team 47P7D42GZW）+ Hardened Runtime + 关闭基础
-#   entitlements 注入（去掉开发签名自动加的 get-task-allow）+ App Sandbox（tRequest.entitlements）；
-#   不做公证。签名后断言：无 get-task-allow、带 runtime flag、Team 正确、codesign --verify --deep --strict
-#   通过；不满足直接非 0 退出，防止回归。
-#   可用 TREQUEST_SIGN_IDENTITY / TREQUEST_DEVELOPMENT_TEAM 覆盖；设 TREQUEST_ADHOC=1 退回 ad-hoc（仅本机调试）。
+#   entitlements 注入（去掉开发签名自动加的 get-task-allow）；不做公证。签名后断言：无 get-task-allow、
+#   带 runtime flag、Team 正确、codesign --verify --deep --strict 通过，并按变体断言 entitlements
+#   （direct 不得有 app-sandbox；store 必须有 app-sandbox + network.client 且二进制无更新器符号 / 更新源字符串）；
+#   不满足直接非 0 退出，防止回归。
+#   可用 TREQUEST_SIGN_IDENTITY / TREQUEST_DEVELOPMENT_TEAM 覆盖；store 可用 TREQUEST_STORE_SIGN_IDENTITY 单独覆盖
+#   （默认同样自动挑 Apple Development；App Store 正式签名以后用 Apple Distribution 覆盖）；
+#   设 TREQUEST_ADHOC=1 退回 ad-hoc（仅本机调试）。
 #
 # 构建：SwiftPM（没有 xcodeproj），用 Xcode 工具链 `swift build -c release --arch arm64 --arch x86_64`
 #   出通用二进制（实测可用）；若通用构建失败会退回本机单架构并在日志里警告。
@@ -27,22 +38,51 @@ EXECUTABLE_NAME="TRequestApp"
 REPO="${TREQUEST_REPO:-gabinlin1990/tRequest}"
 MIN_OS="14.0"
 APPCAST_SIGNING_TAG="tRequest-appcast-v1"
-ENTITLEMENTS="tRequest.entitlements"
 PUBLIC_KEY_FILE="scripts/appcast-public-key.txt"
 
-# Gitee 镜像仓库（release.sh 会 export GITEE_REPO；单独跑本脚本时从 release.conf 读）
-if [ -z "${GITEE_REPO:-}" ] && [ -f scripts/release.conf ]; then
+VARIANT="${VARIANT:-direct}"
+NOTES=""
+NOTES_SET=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --variant)
+      [ -n "${2:-}" ] || { echo "--variant 需要一个值（direct|store）" >&2; exit 2; }
+      VARIANT="$2"; shift 2 ;;
+    --variant=*) VARIANT="${1#*=}"; shift ;;
+    --notes-file)
+      [ -n "${2:-}" ] && [ -f "$2" ] || { echo "找不到更新说明文件：${2:-}" >&2; exit 1; }
+      NOTES="$(cat "$2")"; NOTES_SET=1; shift 2 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    *)
+      if [ "$NOTES_SET" = "0" ] && [ -z "$NOTES" ]; then
+        NOTES="$1"; NOTES_SET=1; shift
+      else
+        echo "未知参数：$1（--help 查看用法）" >&2; exit 2
+      fi ;;
+  esac
+done
+case "$VARIANT" in
+  direct|store) ;;
+  *) echo "错误：未知变体 --variant $VARIANT（可选 direct | store）" >&2; exit 2 ;;
+esac
+echo "==> 变体: $VARIANT"
+
+if [ "$VARIANT" = "store" ]; then
+  ENTITLEMENTS="tRequest.entitlements"
+  OUT_DIR="build/store-release"
+  ZIP_SUFFIX="-store"
+else
+  ENTITLEMENTS="Config/tRequest.direct.entitlements"
+  OUT_DIR="build/release"
+  ZIP_SUFFIX=""
+fi
+
+# Gitee 镜像仓库（release.sh 会 export GITEE_REPO；单独跑本脚本时从 release.conf 读；store 不发布，不需要）
+if [ "$VARIANT" = "direct" ] && [ -z "${GITEE_REPO:-}" ] && [ -f scripts/release.conf ]; then
   if ! GITEE_REPO="$(. scripts/release.conf >/dev/null 2>&1; printf '%s' "${GITEE_REPO:-}")"; then
     echo "错误：读取 scripts/release.conf 的 GITEE_REPO 失败（appcast 会缺 Gitee 镜像地址）" >&2
     exit 1
   fi
-fi
-
-if [ "${1:-}" = "--notes-file" ]; then
-  [ -n "${2:-}" ] && [ -f "$2" ] || { echo "找不到更新说明文件：${2:-}" >&2; exit 1; }
-  NOTES="$(cat "$2")"
-else
-  NOTES="${1:-}"
 fi
 
 # 传入整份 docs/RELEASE_NOTES.md（含 ## [Unreleased]）时，自动取 [Unreleased] 下面的正文当 notes；
@@ -81,27 +121,36 @@ echo "==> DEVELOPER_DIR=${DEVELOPER_DIR:-$(xcode-select -p)}"
 
 # ---------- 构建（SwiftPM）----------
 mkdir -p build
-rm -rf build/release
-mkdir -p build/release
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
+BUILD_LOG="build/build-release-${VARIANT}.log"
 
-echo "==> 编译 Release（通用二进制 arm64 + x86_64）"
-ARCH_ARGS=(--arch arm64 --arch x86_64)
-if ! swift build -c release "${ARCH_ARGS[@]}" > build/build-release.log 2>&1; then
-  echo "警告：通用二进制构建失败，退回本机单架构（$(uname -m)），appcast / zip 只含这一种架构" >&2
-  tail -20 build/build-release.log >&2 || true
-  ARCH_ARGS=()
-  if ! swift build -c release > build/build-release.log 2>&1; then
-    tail -30 build/build-release.log >&2
+echo "==> 编译 Release（${VARIANT} 变体，通用二进制 arm64 + x86_64）"
+if [ "$VARIANT" = "store" ]; then
+  BUILD_CMD=(swift build -c release -Xswiftc -DTREQUEST_STORE --arch arm64 --arch x86_64)
+else
+  BUILD_CMD=(swift build -c release --arch arm64 --arch x86_64)
+fi
+if ! "${BUILD_CMD[@]}" > "$BUILD_LOG" 2>&1; then
+  echo "警告：通用二进制构建失败，退回本机单架构（$(uname -m)），zip 只含这一种架构" >&2
+  tail -20 "$BUILD_LOG" >&2 || true
+  if [ "$VARIANT" = "store" ]; then
+    BUILD_CMD=(swift build -c release -Xswiftc -DTREQUEST_STORE)
+  else
+    BUILD_CMD=(swift build -c release)
+  fi
+  if ! "${BUILD_CMD[@]}" > "$BUILD_LOG" 2>&1; then
+    tail -30 "$BUILD_LOG" >&2
     exit 1
   fi
 fi
-BIN_DIR="$(swift build -c release "${ARCH_ARGS[@]}" --show-bin-path)"
+BIN_DIR="$("${BUILD_CMD[@]}" --show-bin-path)"
 BIN_PATH="${BIN_DIR}/${EXECUTABLE_NAME}"
 [ -x "$BIN_PATH" ] || { echo "找不到构建产物 ${BIN_PATH}" >&2; exit 1; }
 echo "==> 架构：$(lipo -archs "$BIN_PATH")"
 
 # ---------- 组装 .app ----------
-APP="build/release/${PROJECT_NAME}.app"
+APP="${OUT_DIR}/${PROJECT_NAME}.app"
 CONTENTS="${APP}/Contents"
 echo "==> 组装 ${APP}"
 mkdir -p "${CONTENTS}/MacOS" "${CONTENTS}/Resources"
@@ -120,10 +169,17 @@ cp Config/AppIcon.icns "${CONTENTS}/Resources/AppIcon.icns"
   || { echo "Info.plist 的 CFBundleIconFile 不是 AppIcon" >&2; exit 1; }
 # 打包用的版本号与 VER 对齐（release.sh 会先改好 Info.plist；单独跑且传了 RELEASE_VERSION 时也不至于不一致）
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VER}" "${CONTENTS}/Info.plist"
+# 变体标记写进构建产物 Info.plist（运行时诊断用；真判断走编译条件，见 TRequestCore/App/AppVariant.swift）
+/usr/libexec/PlistBuddy -c "Add :TRequestVariant string ${VARIANT}" "${CONTENTS}/Info.plist" >/dev/null 2>&1 \
+  || /usr/libexec/PlistBuddy -c "Set :TRequestVariant ${VARIANT}" "${CONTENTS}/Info.plist"
 
 # ---------- 签名 ----------
 TEAM="${TREQUEST_DEVELOPMENT_TEAM:-47P7D42GZW}"
-SIGN_IDENTITY="${TREQUEST_SIGN_IDENTITY:-}"
+if [ "$VARIANT" = "store" ]; then
+  SIGN_IDENTITY="${TREQUEST_STORE_SIGN_IDENTITY:-${TREQUEST_SIGN_IDENTITY:-}}"
+else
+  SIGN_IDENTITY="${TREQUEST_SIGN_IDENTITY:-}"
+fi
 if [ "${TREQUEST_ADHOC:-0}" = "1" ]; then
   SIGN_IDENTITY="-"; TEAM=""
   echo "==> 签名：ad-hoc（TREQUEST_ADHOC=1，仅本机调试）"
@@ -134,7 +190,7 @@ else
       | sed -nE 's/^ *[0-9]+\) [0-9A-F]+ "(Apple Development: [^"]+)"$/\1/p' | head -1 || true)"
   fi
   [ -n "$SIGN_IDENTITY" ] || { echo "找不到 Apple Development 签名证书（security find-identity -v -p codesigning 为空）；临时可用 TREQUEST_ADHOC=1" >&2; exit 1; }
-  echo "==> 签名：${SIGN_IDENTITY}（Team ${TEAM}，Hardened Runtime，App Sandbox，不公证）"
+  echo "==> 签名：${SIGN_IDENTITY}（Team ${TEAM}，Hardened Runtime，${VARIANT} entitlements，不公证）"
 fi
 
 # 只签主可执行文件 + 外层 .app，不用 --deep（没有嵌套代码；--deep 是 Apple 不推荐的偷懒做法）
@@ -159,14 +215,39 @@ if grep -q "com.apple.security.get-task-allow" <<<"$SIGN_ENTITLEMENTS"; then
   printf '%s\n' "$SIGN_ENTITLEMENTS" >&2
   exit 1
 fi
-if [ "${TREQUEST_ADHOC:-0}" != "1" ]; then
+if [ "$VARIANT" = "store" ]; then
+  # store：必须有 app-sandbox + 网络 + 用户选择文件 / 书签权限（tRequest 是 API 客户端，store 版也联网）
   MISSING=""
   grep -q "com.apple.security.app-sandbox" <<<"$SIGN_ENTITLEMENTS" || MISSING="${MISSING} com.apple.security.app-sandbox"
   grep -q "com.apple.security.network.client" <<<"$SIGN_ENTITLEMENTS" || MISSING="${MISSING} com.apple.security.network.client"
   grep -q "com.apple.security.files.user-selected.read-write" <<<"$SIGN_ENTITLEMENTS" || MISSING="${MISSING} com.apple.security.files.user-selected.read-write"
+  grep -q "com.apple.security.files.bookmarks.app-scope" <<<"$SIGN_ENTITLEMENTS" || MISSING="${MISSING} com.apple.security.files.bookmarks.app-scope"
   if [ -n "$MISSING" ]; then
-    echo "发布校验失败：产物 entitlements 缺少：${MISSING}（检查 ${ENTITLEMENTS}）" >&2
+    echo "发布校验失败：store 产物 entitlements 缺少：${MISSING}（检查 ${ENTITLEMENTS}）" >&2
     printf '%s\n' "$SIGN_ENTITLEMENTS" >&2
+    exit 1
+  fi
+  # 更新器入口必须已在编译期裁剪：二进制里不能有 AppUpdaterSupport 符号，也不能有 appcast / 更新源字符串
+  STORE_BINARY="${APP}/Contents/MacOS/${PROJECT_NAME}"
+  if [ -n "$(nm "$STORE_BINARY" 2>/dev/null | grep -E 'AppUpdaterSupport' || true)" ]; then
+    echo "发布校验失败：store 产物二进制仍含更新器符号（AppUpdaterSupport；检查 -DTREQUEST_STORE 与 #if !TREQUEST_STORE）" >&2
+    exit 1
+  fi
+  STORE_UPDATER_STRINGS="$(strings "$STORE_BINARY" | grep -E 'tRequest-appcast-v1|gabinlin1990/tRequest/releases|gitee.com/api/v5' || true)"
+  if [ -n "$STORE_UPDATER_STRINGS" ]; then
+    echo "发布校验失败：store 产物二进制仍含更新源字符串（appcast / releases URL）" >&2
+    printf '%s\n' "$STORE_UPDATER_STRINGS" | head -5 >&2
+    exit 1
+  fi
+else
+  # direct：非沙盒，不得带 app-sandbox（也不该带沙盒专属的 network.client / user-selected / bookmarks 键）
+  if grep -q "com.apple.security.app-sandbox" <<<"$SIGN_ENTITLEMENTS"; then
+    echo "发布校验失败：direct 产物 entitlements 不应含 com.apple.security.app-sandbox（检查 ${ENTITLEMENTS}）" >&2
+    printf '%s\n' "$SIGN_ENTITLEMENTS" >&2
+    exit 1
+  fi
+  if grep -q "com.apple.security.network.client" <<<"$SIGN_ENTITLEMENTS"; then
+    echo "发布校验失败：direct 产物 entitlements 不应含沙盒专属的 com.apple.security.network.client（检查 ${ENTITLEMENTS}）" >&2
     exit 1
   fi
 fi
@@ -189,11 +270,28 @@ if [ -n "$TEAM" ]; then
     exit 1
   fi
 fi
-echo "==> 签名校验通过（无 get-task-allow，Hardened Runtime 已启用${TEAM:+，Team ${TEAM}}）"
+echo "==> 签名校验通过（${VARIANT}：无 get-task-allow，Hardened Runtime 已启用${TEAM:+，Team ${TEAM}}；entitlements 断言通过）"
+
+# ---------- store 变体：只本地打包（不生成 appcast、不发布）----------
+if [ "$VARIANT" = "store" ]; then
+  echo "==> 打包 store zip（本地产出，不发布 GitHub/Gitee）"
+  ZIP_NAME="${PROJECT_NAME}-${VER}${ZIP_SUFFIX}.zip"
+  ditto -c -k --keepParent "$APP" "${OUT_DIR}/${ZIP_NAME}"
+  SHA=$(shasum -a 256 "${OUT_DIR}/${ZIP_NAME}" | awk '{print $1}')
+  echo
+  echo "完成（store 变体）："
+  echo "  ${APP}"
+  echo "  ${OUT_DIR}/${ZIP_NAME}"
+  echo "  sha256 = ${SHA}"
+  echo
+  echo "说明：store 版不生成 appcast、不上传 GitHub/Gitee。App Store 上传请用 Xcode Organizer"
+  echo "      （archive → Distribute App → App Store Connect）或 Transporter（见 docs/DISTRIBUTION.md）。"
+  exit 0
+fi
 
 # ---------- 打 zip ----------
 echo "==> 打包 zip"
-ZIP_NAME="${PROJECT_NAME}-${VER}.zip"
+ZIP_NAME="${PROJECT_NAME}-${VER}${ZIP_SUFFIX}.zip"
 ditto -c -k --keepParent "$APP" "build/release/${ZIP_NAME}"
 SHA=$(shasum -a 256 "build/release/${ZIP_NAME}" | awk '{print $1}')
 ZIP_URL="https://github.com/${REPO}/releases/download/v${VER}/${ZIP_NAME}"

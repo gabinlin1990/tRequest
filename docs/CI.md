@@ -18,17 +18,19 @@
 | job | 做什么 | 产物 |
 |---|---|---|
 | `test` | 1) 打印工具链（`xcode-select -p` / `xcodebuild -version` / `swift --version`）2) `bash scripts/test.sh` 3) `bash scripts/lint.sh` 4) `bash scripts/coverage.sh --out "$RUNNER_TEMP/coverage" --lcov`（`continue-on-error: true`，非阻塞） | artifact `coverage-report`（`coverage.txt` + `summary.txt` + `lcov.info`，保留 7 天） |
-| `app-build` | `bash scripts/build-app.sh` 打 `build/tRequest.app`（ad-hoc、不开沙盒，**不启动 GUI**），再校验可执行文件 / 图标 / `codesign --verify` / 版本号 | artifact `tRequest-app`（`build/tRequest.app`，保留 7 天） |
+| `app-build` | 先 `bash scripts/build-app.sh --variant direct` 打 `build/tRequest.app`（ad-hoc、不开沙盒；校验可执行文件 / 图标 / `codesign --verify` / 版本号 / `TRequestVariant=direct` / 无 `app-sandbox`）；再 `bash scripts/build-app.sh --variant store` 打 `build/tRequest-store.app`（`-DTREQUEST_STORE`；校验 `TRequestVariant=store` / 有 `app-sandbox` + `network.client` / 无 `AppUpdaterSupport` 符号）。**不启动 GUI** | artifact `tRequest-app`（`build/tRequest.app`，保留 7 天；store 只构建校验不上传） |
 
 工具链：`scripts/test.sh` 的 `DEVELOPER_DIR` 探测逻辑在 GitHub runner 上直接命中——runner 的 `xcode-select -p` 指向完整 Xcode（macos-15-intel 上是 `/Applications/Xcode_16.4.app/Contents/Developer`，里面有 `XCTest.framework`），所以不需要改 `test.sh`，也不需要 workflow 里设 `DEVELOPER_DIR`。`build-app.sh` 优先用 `/Applications/Xcode.app/Contents/Developer`，在 macos-15-intel 镜像上 `Xcode.app` 就是 16.4（同一套 16.4 工具链）。本机默认 `xcode-select` 是 CommandLineTools 时，脚本照旧回退 `/Applications/Xcode.app/Contents/Developer`（`coverage.sh` / `build-app.sh` 用同一套探测）。
 
 缓存（`actions/cache@v4`）：缓存 `~/Library/Caches/org.swift.swiftpm`（依赖仓库缓存）与 `.build`；key = `<job 前缀>-${{ runner.os }}-hashFiles('Package.resolved','Package.swift')-${{ github.sha }}`，`restore-keys` 按 `<job 前缀>-<os>-<依赖哈希>-` 前缀复用最近一次缓存。`test` 与 `app-build` 用不同前缀（`swift-test-` / `swift-app-`），互不覆盖；`Package.resolved` 或 `Package.swift` 一变 key 就变，旧缓存只作 restore 来源。
 
+双变体（`docs/DISTRIBUTION.md`）：CI 不发布，两个变体都构建验证——direct（默认，非沙盒）与 store（`--variant store`，沙盒 + `network.client` + 编译期裁掉更新器）。`swift build` 传了不同 `-DTREQUEST_STORE` 会让 SwiftPM 重新编译 App 目标，所以 store 步骤会多花一次增量构建时间；产物校验都在脚本 / 步骤里断言（不跑 GUI）。
+
 ### 不做什么（有意）
 
 - **不跑 `make-release.sh` / `release.sh`**：发布要 Apple Development 证书与 appcast Ed25519 签名私钥（`~/.config/trequest/appcast-signing-key`），只在维护者本机存在；`release.sh` 还要 push + 建 GitHub Release（需要写权限 + 凭据）。最小权限 CI 拿不到也不该拿这些，见 §5。
 - **不启动任何 GUI**：`test.sh` / `lint.sh` / `coverage.sh` / `build-app.sh` 全部无窗口；`app-build` 只验证打包与签名，不运行 App。本地想额外验证无界面自检可以跑 `build/tRequest.app/Contents/MacOS/tRequest --self-test`（见 `docs/RELEASE.md`），CI 暂不跑。
-- **不跑 bench**：`scripts/bench.sh` 的 GUI 部分依赖真实窗口，无窗口部分耗时也长，暂不进 CI（ROADMAP 0.3 仍留作后续）。
+- **不跑 bench**：`scripts/bench.sh`（v2：每场景四段口径 baseline / peak / steady / released + 回收率，schemaVersion 2，见 `docs/bench/REPORT-20261231-benchv2.md`）的 GUI 部分依赖真实窗口与辅助功能授权，无窗口部分耗时也长（`scripts/test.sh` 80+ s），暂不进 CI（ROADMAP 0.3 仍留作后续）。
 - 除 SwiftPM 拉取 AppUpdater（`Package.swift` 里唯一的 GitHub 依赖）外不联网；测试只连 `127.0.0.1`。
 
 ### GitHub 上首次真跑（2026-12-31，`chore/ci-verify`）

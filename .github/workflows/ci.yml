@@ -93,15 +93,33 @@ jobs:
           restore-keys: |
             swift-app-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
 
-      - name: 打包 build/tRequest.app（bash scripts/build-app.sh）
-        run: bash scripts/build-app.sh
+      - name: 打包 direct 变体 build/tRequest.app（bash scripts/build-app.sh）
+        run: bash scripts/build-app.sh --variant direct
 
-      - name: 校验产物（可执行文件 / 图标 / 签名 / 版本号）
+      - name: 校验 direct 产物（可执行文件 / 图标 / 签名 / 版本号 / 无沙盒）
         run: |
           test -x build/tRequest.app/Contents/MacOS/tRequest
           test -s build/tRequest.app/Contents/Resources/AppIcon.icns
           codesign --verify --verbose build/tRequest.app
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/tRequest.app/Contents/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :TRequestVariant' build/tRequest.app/Contents/Info.plist)" = "direct"
+          if codesign -d --entitlements - build/tRequest.app 2>&1 | grep -q com.apple.security.app-sandbox; then
+            echo "direct 变体不应带 app-sandbox" >&2; exit 1
+          fi
+
+      - name: 打包 store 变体 build/tRequest-store.app（bash scripts/build-app.sh --variant store）
+        run: bash scripts/build-app.sh --variant store
+
+      - name: 校验 store 产物（沙盒 + network.client + 无更新器入口）
+        run: |
+          test -x build/tRequest-store.app/Contents/MacOS/tRequest
+          test "$(/usr/libexec/PlistBuddy -c 'Print :TRequestVariant' build/tRequest-store.app/Contents/Info.plist)" = "store"
+          ENT="$(codesign -d --entitlements - build/tRequest-store.app 2>&1)"
+          grep -q com.apple.security.app-sandbox <<<"$ENT"
+          grep -q com.apple.security.network.client <<<"$ENT"
+          if nm build/tRequest-store.app/Contents/MacOS/tRequest | grep -q AppUpdaterSupport; then
+            echo "store 变体不应含 AppUpdaterSupport 符号" >&2; exit 1
+          fi
 
       - name: 上传 tRequest.app artifact（保留 7 天）
         uses: actions/upload-artifact@v4

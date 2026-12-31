@@ -10,14 +10,16 @@
 
 - 系统要求：macOS 14 或更新版本（发布包同时支持 Apple 芯片与 Intel）。
 - 从 [GitHub Releases](https://github.com/gabinlin1990/tRequest/releases) 下载 `tRequest-<版本>.zip`，解压后把 `tRequest.app` 拖进「应用程序」。
-- 发布包用 **Apple Development 证书**签名并启用 Hardened Runtime，**未做 Apple 公证**。首次打开请到「应用程序」里对 `tRequest.app` **右键 → 打开**（或到「系统设置 → 隐私与安全性」点「仍要打开」），之后正常双击即可。
+- 发布包是 **direct 变体**（非沙盒，带应用内更新），用 **Apple Development 证书**签名并启用 Hardened Runtime，**未做 Apple 公证**。首次打开请到「应用程序」里对 `tRequest.app` **右键 → 打开**（或到「系统设置 → 隐私与安全性」点「仍要打开」），之后正常双击即可。
+- 另有 **store 变体**（App Store 沙盒备选：沙盒 + 网络权限、更新器入口编译期去掉）只本地打包、不发布到 GitHub；两个变体同一个 bundle id，同机不要同时安装。构建 / 打包 / 迁移说明见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
 - 除了你主动发送的请求和检查更新，应用不访问网络；没有账号、没有遥测。
 
 也可以从源码运行（需要 Xcode 16 或更新版本）：
 
 ```bash
 swift build                      # 编译
-bash scripts/build-app.sh        # 组装 build/tRequest.app（本地调试用，ad-hoc 签名、不开沙盒）
+bash scripts/build-app.sh        # 组装 build/tRequest.app（direct，本地调试用，ad-hoc 签名、不开沙盒）
+bash scripts/build-app.sh --variant store   # 组装 build/tRequest-store.app（store 沙盒变体，无更新器）
 open Package.swift               # 或在 Xcode 里打开 Package.swift → scheme 选 TRequestApp → ⌘R
 ```
 
@@ -99,6 +101,7 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 - 路线与待办：`docs/ROADMAP.md`
 - 发版说明（面向用户）：`docs/RELEASE_NOTES.md`
 - 发布与更新（签名 / 打包 / appcast）：`docs/RELEASE.md`
+- 双变体分发（direct 非沙盒 / store 沙盒、旧沙盒数据迁移）：`docs/DISTRIBUTION.md`
 - 公证评估（Developer ID / 待定）：`docs/NOTARIZATION.md`
 - gRPC 评估（结论：暂不做）：`docs/GRPC.md`
 - CI 与静态检查：`docs/CI.md`
@@ -197,7 +200,7 @@ assert.responseTime(2000);
 1. **打开工程**：在 Finder 里双击仓库根目录的 `Package.swift`；或者终端进到仓库目录后执行 `open -a Xcode .`。
 2. **运行 app**：Xcode 顶部工具栏的 scheme 选 `TRequestApp`，按 **⌘R**。编译完主窗口就出来了，这就是正常的 tRequest 窗口（菜单栏叫 tRequest，bundle id 是 `io.github.gabinlin1990.trequest`）。
 3. **跑测试**：scheme 选 `tRequest-Package`，按 **⌘U**。
-4. **（可选）打包成可以双击的 `tRequest.app`**：终端执行 `bash scripts/build-app.sh`，产物在 `build/tRequest.app`。只有想把它拷到 `/Applications` 或发给别人时才需要，日常开发用第 2 步就够了。
+4. **（可选）打包成可以双击的 `tRequest.app`**：终端执行 `bash scripts/build-app.sh`，产物在 `build/tRequest.app`（direct 变体）；要打 store 沙盒变体加 `--variant store`（产物 `build/tRequest-store.app`）。只有想把它拷到 `/Applications` 或发给别人时才需要，日常开发用第 2 步就够了。
 
 如果终端里 `swift test` 报找不到 XCTest，或者 `xed` / `xcodebuild` 报 “requires Xcode”，说明系统默认用的还是 CommandLineTools，执行一次就好：
 
@@ -212,8 +215,10 @@ swift build                 # 编译
 swift test                  # 跑单测
 bash scripts/test.sh        # 编译 + 全部单测（提交前必跑）
 bash scripts/lint.sh        # 静态检查（密钥 / 禁用写法 / 脚本语法 / workflow YAML）
-bash scripts/build-app.sh   # 组装 build/tRequest.app（本地 ad-hoc 签名、不开沙盒，开发用）
-bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # 发版打包：build/release/tRequest-<版本>.zip + appcast.json（见 docs/RELEASE.md）
+bash scripts/build-app.sh   # 组装 build/tRequest.app（direct，本地 ad-hoc 签名、不开沙盒，开发用）
+bash scripts/build-app.sh --variant store   # 组装 build/tRequest-store.app（store 沙盒变体，无更新器）
+bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # direct 发版打包：build/release/tRequest-<版本>.zip + appcast.json（见 docs/RELEASE.md）
+bash scripts/make-release.sh --variant store --notes-file docs/RELEASE_NOTES.md   # store 只本地打包：build/store-release/tRequest-<版本>-store.zip（不生成 appcast / 不发布）
 bash scripts/bench.sh       # 性能基准：内存 / CPU / 响应时间（--headless 只跑无窗口部分）
 bash scripts/release.sh --dry-run   # 一键发版预览（改版本号 / 归档说明 / 打包 / 推送，见 docs/RELEASE.md）
 ```
@@ -292,7 +297,7 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
 - **继承**：集合 / 分组级变量、默认请求头、默认认证按继承规则生效（与批量运行窗口一致）。
 - **凭证**：从用户级凭证仓库读取（与图形界面同一份，`~/Library/Application Support/tRequest/vault/`，主密钥仍在钥匙串）；OAuth2 / 自定义 HTTP 凭证运行前先刷新令牌。
 - **入口拦截**：进程启动时第一个参数是 `run` / `--version` / `--help` / `-h` / `help` / `version` 才走命令行；无参数（Finder / Xcode ⌘R）、Finder 的 `-psn_…`、`--self-test` 一律照旧（GUI / 无界面自检）。
-- **沙盒**：本地开发打包（`scripts/build-app.sh`，ad-hoc、不开沙盒）与 `.build/debug/TRequestApp` 可直接跑 CLI；正式发版包是 App Sandbox 构建，命令行读写用户目录会受沙盒限制（CLI 随非沙盒 / 开发构建使用）。
+- **沙盒**：direct 开发 / 发布包（`scripts/build-app.sh`、`make-release.sh --variant direct`，非沙盒）与 `.build/debug/TRequestApp` 可直接跑 CLI；store 变体（`--variant store`）是 App Sandbox 构建，命令行读写用户目录会受沙盒限制（CLI 随非沙盒的 direct 构建使用）。
 
 ## 更新器（AppUpdater）
 
@@ -306,6 +311,7 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
   - **启动时默认不自动检查**（启动路径不联网：拉取会让进程首次初始化 CFNetwork，实测冷启多 ~30 MB，见 `docs/MEMORY.md` §5.3）；用户在设置里打开「自动检查更新」后才会在启动 1.5 秒后调 `autoCheckIfDue()`（24 小时内最多自动检查一次；没新版 / 失败静默）。首次运行会把「不自动检查」写进偏好快照（`tRequest.update.preferences.v1` 的 `autoRemindersDisabled`）。
   - 设置（⌘,）→「更新」：「自动检查更新」开关（**默认关**；打开后下次启动生效，关掉后不再自动检查、手动检查始终可用）、当前版本、检查更新按钮。偏好存在 `UserDefaults` 的 `tRequest.update.preferences.v1`，上次检查时间 `tRequest.update.lastCheckedAt`（都由 AppUpdater 的 `UpdatePreferencesStore` / 配置前缀 `tRequest.update` 管理）。
 - **依赖调试（仅 DEBUG 构建）**：`-TREQUESTAppcastURL http://127.0.0.1:.../appcast.json` 指到本机假更新源（只认回环地址）；本地 ad-hoc 构建（`build-app.sh`）在 DEBUG 下允许安装同样 ad-hoc 的新包。Release 构建保持 fail-closed。
+- **仅 direct 变体**：store 变体（`-D TREQUEST_STORE`）把 `UpdateSupport.swift` 与菜单 / 设置 / 启动自动检查都编译期裁掉，不带更新入口、不检查更新（见 `docs/DISTRIBUTION.md`）。
 - `Config/Info.plist` 不需要 `SUFeedURL`（更新参数都在代码里）。发版签名 / appcast / 上传见 `docs/RELEASE.md`。
 
 ## 开源与许可证
