@@ -197,4 +197,8 @@ tRequest 只留自己的配置值（`TRequestWatchdog`）、进程探测（排�
 - helper 排除：设置窗开着（helper 与主进程同二进制同路径）时 `kill -9` 主进程 → helper 读到 stdin EOF 立刻退出（无孤儿），守护仍 ~3 秒拉起新主进程（没有被「同路径 helper 还活着」误判）。
 - 设置 helper（AppHelper 版）实测：⌘, → 子进程 `--settings-helper`（ppid = 主进程）出现；切语言（跟随系统 → English → 简体中文）helper 界面与主窗口/菜单立即跟着变、偏好 `appLanguage` 落盘；关窗 helper 消失；3 轮开/关循环每次新 pid、无残留、主进程 RSS 123.3–123.5 MB 不涨（helper 进程自身 RSS ~92–94 MB，关窗即归还）；已开再点菜单不重拉（同 pid、数量 1）。
 - store 变体（`build-app.sh --variant store` 产物）实测：⌘, 同样拉起 `--settings-helper`（ppid = 主进程）；设置窗只有 语言 / 请求 / 编辑器 / Cookie / 网络 / 关于（**无进程守护、无更新**，关于里 `TRequestVariant = store`）；关窗 helper 消失；无 LaunchAgent job。
-- 未能真机验证：通过 `SMAppService.agent` 的真实 launchd 登记 → 自动拉起（本机 BTM 多副本限制）。机制本身已用「同二进制 watchdog 模式」进程完整验证；干净机器 / 签名版单副本安装后再验一次（`docs/ROADMAP.md` 遗留）。
+- **真实 `SMAppService.agent` 登记 → launchd 拉起**（main 构建路径 `~/Projects/mac/tRequest/build/tRequest.app`，ad-hoc，合并 d3dbcc9 后重建）：
+  - 该路径已有旧版登记记录 → 重建后的首次启动 `register()` 成功（`launchctl list` 出现 `io.github.gabinlin1990.trequest.watchdog`）、登记指纹更新为 `0.1.0 (1)|<size>|<mtime>`，但 ad-hoc 新二进制**首跳 launchd 以 `EX_CONFIG 78` 拒拉起**（#91 已知：`runs=2, last exit code=78`） → 正常退出再打开一次 → **`state = running`、`pid = …`、`runs = 1`**，设置页状态「运行中（系统后台已登记）」。
+  - `kill -9 <主进程>` → **~4 秒**出现新主进程（`--watchdog-relaunch`，pid 变、parent launchd）；`state.json` `abnormalExits` +1、`relaunchCount` +1；守护仍是同一个 launchd job（不重启）；守护进程 **RSS 12.5–12.9 MB**（同二进制 watchdog 模式，无 AppKit）。
+  - 正常退出（菜单「退出tRequest」）→ 6 秒内不再拉起，`launchctl list` 无 `watchdog` job，`~/Library/Application Support/tRequest/watchdog/` 清空（`running.json` / `state.json` 都没了），登记指纹清掉；随后 `open build/tRequest.app` 重新登记 → `state = running` 立即恢复。
+  - worktree / `build/release` 副本（同一 bundle id 的另一份拷贝）登记仍会被 BTM 以 `Operation not permitted` 拒绝（多副本限制，见上）；main 路径这次验证说明：**干净单副本（或已有 BTM 记录的发布路径）上 `SMAppService.agent` → launchd 拉起整条链路正常**。
