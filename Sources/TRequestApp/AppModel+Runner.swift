@@ -276,8 +276,9 @@ extension AppModel {
 
         let environment = runnerEnvironmentID.flatMap { id in environments.first { $0.id == id } }
         // 超时沿用「设置」里的全局单请求超时（与单发一致）。
-        let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
-        let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
+        let timeout: TimeInterval = RequestTimeoutLimit.effective(
+            UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
+        )
         let configuration = RunnerConfiguration(
             concurrency: RunnerSupport.clampConcurrency(runnerConcurrency),
             perRequestTimeout: timeout,

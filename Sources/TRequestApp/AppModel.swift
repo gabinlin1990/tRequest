@@ -1152,8 +1152,9 @@ final class AppModel: ObservableObject {
         isSending = true
 
         // 超时秒数在「设置」里改（@AppStorage 键 requestTimeoutSeconds）。
-        let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
-        let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
+        let timeout: TimeInterval = RequestTimeoutLimit.effective(
+            UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
+        )
 
         let startedAt = Date()
         // 一次发送的凭证解密缓存（Q11 / N3）：同 id 只解一次，发送结束随这次调用释放。
@@ -1389,8 +1390,9 @@ final class AppModel: ObservableObject {
         // 上一发是 WebSocket：清掉它的状态 / 时间线（新 SSE 流接管响应区）。
         clearWebSocketState()
 
-        let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
-        let timeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
+        let timeout: TimeInterval = RequestTimeoutLimit.effective(
+            UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
+        )
 
         let startedAt = Date()
         let tokenService = makeCredentialTokenService()
@@ -4404,8 +4406,9 @@ extension AppModel {
         isSending = true
 
         // 超时秒数在「设置」里改（@AppStorage 键 requestTimeoutSeconds）；WS 用它当握手超时。
-        let storedTimeout = UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
-        let defaultTimeout: TimeInterval = storedTimeout > 0 ? storedTimeout : 60
+        let defaultTimeout: TimeInterval = RequestTimeoutLimit.effective(
+            UserDefaults.standard.double(forKey: "requestTimeoutSeconds")
+        )
         // 一次发送的凭证解密缓存（Q11 / N3）：同 id 只解一次，发送结束随这次调用释放。
         let tokenService = makeCredentialTokenService()
         let credentials = CredentialCache(credentialVault, tokenService: tokenService)

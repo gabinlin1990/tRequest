@@ -82,7 +82,7 @@
 | 设置 | 键 | helper 怎么做 | 主进程怎么生效 |
 |---|---|---|---|
 | 界面语言 | `appLanguage` | 直接 `L10n.language = new`（写偏好 + 本地刷新 + 本地通知） | `settingsChanged(["appLanguage"])` → `AppModel.applyExternalSettingsChange` → `L10n.externalChangeNotification()`（清缓存 + 发 `didChangeNotification`）→ `AppModel.syncLanguageState()`：`appLanguage` / 未打开项目占位标题 / 撤销重做菜单标题 / 所有观察视图刷新 |
-| 请求超时 | `requestTimeoutSeconds` | 写偏好 | 主进程发送时现读（`AppModel` 里 `UserDefaults.standard.double(forKey:)`）；`settingsChanged` 只 bump `externalSettingsRevision` 让 `@AppStorage` 视图重算 |
+| 请求超时 | `requestTimeoutSeconds` | 写偏好，**只接受 1…3600 秒**（`SettingsWindowModel.timeoutSecondsRange` = Core `RequestTimeoutLimit.range`）：超范围 / 非有限值拒绝写入（偏好不动），红字提示「超时需为 1–3600 秒之间的数值，未保存。」/ 英文 "Timeout must be a number between 1 and 3600 seconds. Not saved."，输入框弹回已保存的旧值；读到超范围的旧值（如 `30303030`）夹到 1…3600 | 主进程发送时现读（`AppModel` 里 `UserDefaults.standard.double(forKey:)` → Core `RequestTimeoutLimit.effective(...)` 兜底：非有限 / ≤0 → 60，超上限 → 3600；单发 / SSE / WebSocket 握手 / Runner 四处同规则）；`settingsChanged` 只 bump `externalSettingsRevision` 让 `@AppStorage` 视图重算 |
 | 正文字号 | `editorFontSize` | 写偏好（夹 10...20） | `@AppStorage`（`RequestEditorView` / `ResponsePanelView`）现读；revision 触发重算 |
 | 响应体行号 | `showLineNumbers` | 写偏好 | 同上 |
 | 自动管理 Cookie | `cookieJarEnabled` | 写偏好 | `AppModel.cookieJarEnabled` 是 computed（每次现读） |

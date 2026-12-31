@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 收尾打磨（#114 `chore/polish-timeout-l10n`）：超时上限校验 + 英文下版本历史动作名映射 + 清测试 warning
+
+- **设置「超时（秒）」加范围（1…3600 秒）**：Core 新增 `RequestTimeoutLimit`（`defaultSeconds 60`、`range 1...3600`、`isAllowed(_:)`、`effective(_:)`）。设置 helper `SettingsWindowModel.setTimeoutSeconds` 对超范围 / 非有限值**拒绝写入**（偏好与 `timeoutSeconds` 不动）+ 双语红字提示（「超时需为 1–3600 秒之间的数值，未保存。」/ "Timeout must be a number between 1 and 3600 seconds. Not saved."），`timeoutRejectedEditCount` 让 `SettingsView` 把输入框弹回已保存的旧值（`.id`）；`storedTimeout` 读旧值走 `effective` 兜底（≤0 / 非有限 → 60，超上限 → 3600，低于下限 → 1）。主进程 4 处读 `requestTimeoutSeconds`（`AppModel` 单发 / SSE / WebSocket 握手、`AppModel+Runner` 批量）统一改走 `RequestTimeoutLimit.effective`——旧偏好里已写入的 `30303030` 不会再让请求几乎永不超时。范围写进 `docs/SETTINGS-HELPER.md` §4 超时行。
+- **英文界面版本历史动作名映射（显示层，数据层字段不改）**：`VersionHistoryFormatting.actionTitle` 先 trim，再按 `L10n.isChinese` 查中英对照——35 个完全匹配动作名（撤销 Undo / 重做 Redo / 导入 Postman Import Postman / 删除分组 Delete Group / 重命名 Rename / 恢复前 Before Restore / 自动保存 Autosave …）+ 前缀匹配（「移动到分组：x」→ "Moved to group: x"、「已恢复文件：x」→ "Restored file: x"；全角 / 半角冒号都认）+ 数量动作（「复制 N 项」↔ "Duplicate N Items"、「删除 N 项」↔ "Delete N Items"）；英文界面把已知中文动作名换成英文，中文界面把英文存的动作名换回中文，未识别回退原文。旧项目 / 旧快照直接生效（快照 `action` 字段不动）。
+- **清既有 warning**：`Tests/TRequestCoreTests/VersionHistoryStoreTests.swift` 524/772 行 `let (root, project)` 的 `project` 未使用 → `let (root, _)`，测试构建 0 warning。
+- 测试：Core 新增 `RequestTimeoutLimitTests`（5 项：范围常量 / `isAllowed` 边界与非法值 / `effective` 透传 / 非正与非有限回退 60 / 超范围夹取）；App `SettingsHelperTests` +4（范围端点 / 超范围拒绝不落盘并提示 / 提示双语 / 读旧超范围值夹取）、`VersionHistorySupportTests` +3（整张对照表逐个断言 + 常见动作 + 带参数 / 数量 / 未识别、英文存的动作名反查中文）→ Core 1598 + App 795 = **2393** 全绿。
+- 文档：`docs/QA-REPORT-20261231.md` §6.3-2 / §7.3-1 / §7.3-2 标注已处理，§6.5 / §7.5 的 unused-warning 说明补上已修。
+
 ### 实机 QA 第四轮（`chore/qa-round4`）：窄窗主工具栏自适应（修 A6）+ 第四轮走查记录
 
 第四轮实机走查（见 [`docs/QA-REPORT-20261231.md`](docs/QA-REPORT-20261231.md) §7）：窄窗工具栏（A6，**修前复现 + 修后 900 实测通过**）、设置 helper 改项即时生效（AB2 / AB3 一部分 + 语言 / 行号开关往返）、侧栏右键「制作副本」与 ⌥⌘N 新建分组（B5 / B13 / B14 一部分）、JSON 树右键复制路径 / 值 + 英文界面（Y6 一部分 / Y12）、版本历史整项目恢复往返（X7 再恢复）。

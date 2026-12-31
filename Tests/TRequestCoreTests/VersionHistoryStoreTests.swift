@@ -521,7 +521,7 @@ final class VersionHistoryStoreTests: XCTestCase {
     // MARK: - diff
 
     func testFileDiffAddedDeletedEmptyAndChinese() throws {
-        let (root, project) = try makeProject()
+        let (root, _) = try makeProject()
         let clock = TestClock()
         let store = makeStore(root: root, clock: clock)
         let collectionID = UUID()
@@ -769,7 +769,7 @@ final class VersionHistoryStoreTests: XCTestCase {
     }
 
     func testRestoreRejectsMaliciousManifestPathAndUnknownSnapshot() throws {
-        let (root, project) = try makeProject()
+        let (root, _) = try makeProject()
         let store = makeStore(root: root)
         // 手工造一条带 `../` 路径的快照清单
         let payload = Data("evil".utf8)
