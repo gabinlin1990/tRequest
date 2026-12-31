@@ -84,7 +84,7 @@ bash scripts/release.sh --variant store --dry-run
 
   它下载 direct zip → 校验内嵌 sha256 → 校验 `TRequestVariant=direct` 与版本号 → 装到 `/Applications/tRequest.app`（无写权限回退 `~/Applications`）→ `xattr -dr com.apple.quarantine` → 打开。GitHub 下载失败且 `release.conf` 配了 `GITEE_REPO` 时回退 Gitee。详见 [INSTALL.md](INSTALL.md)。
 - **store 变体不产 install.sh**（`make-release.sh --variant store` 不生成、`release.conf` 的 store `RELEASE_ASSETS` 不含它、`release.sh` 断言 store 不得上传它）；install.sh 也会拒装 `TRequestVariant != direct` 的包。store 分发走 App Store / Xcode，不经过这个脚本。
-- 两个变体共用 bundle id，`install.sh` 装 direct 会替换 `/Applications/tRequest.app` 上的旧版（含旧沙盒包）；旧沙盒包第一次换 direct 可能仍要放行一次，之后不再被 quarantine 拦。替换前脚本只结束从该路径启动的旧进程（SIGTERM），并清掉它残留的进程守护 `running.json` 标记，免得守护在安装中途把 app 重新拉起（见 `docs/WATCHDOG.md` §6）。
+- 两个变体共用 bundle id，`install.sh` 装 direct 会替换 `/Applications/tRequest.app` 上的旧版（含旧沙盒包）；旧沙盒包第一次换 direct 可能仍要放行一次，之后不再被 quarantine 拦。覆盖顺序：先 `launchctl bootout` 卸载进程守护 agent（Label `io.github.gabinlin1990.trequest.watchdog`，失败/未登记不中断）→ 只对从该路径启动的旧进程发 `SIGTERM` → 清残留的守护 `running.json` 标记（兜底：只删 pid 匹配或 pid 已死的）→ 目标同卷暂存 + `mv` 原子替换（失败回滚）→ 清 quarantine → `open`（新 app 自己重新登记守护）。应用内自更新的「替换前停守护」由 AppUpdater（经独立包 AppWatchdog）负责，tRequest 不自己补丁、待 AppUpdater 新版本发布后升级依赖（见 `docs/WATCHDOG.md` §6.1）。
 
 ## 旧沙盒容器数据迁移（direct 首次启动）
 

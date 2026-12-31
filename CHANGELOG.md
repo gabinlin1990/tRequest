@@ -5,6 +5,26 @@
 
 ## [Unreleased]
 
+### 进程守护 × 更新替换兼容：install.sh 先 bootout agent + running 标记兜底 + 同卷暂存原子替换（`fix/watchdog-update-install`）
+
+> 架构修正（2026-12-31 用户指正）：应用内自更新替换前的停守护**不散在各 app 的更新代码里**——由 tShot 抽独立包 `AppWatchdog`（`prepareForReplacement` / `stopAgent` / `clearRunningMarker`），`AppUpdater` 依赖它并在 `installAndRelaunch` / `UpdateInstaller` 替换前调用；tRequest 等 AppUpdater 新版本发布后升级依赖即可。**本轮不在 tRequest App 源码里写任何 AppUpdater 安装前卸载逻辑**（不监听 `onStateChange`、不改 `WatchdogController` / `UpdateSupport` / `Package.swift` 依赖），当前 AppUpdater 0.1.0 的自更新路径按现状（#91 的「新版先起 → 指纹变化重新登记 → 旧版退出交接不注销」）记录在 `docs/WATCHDOG.md` §6 / §6.1。
+
+**A. `scripts/install.sh`（覆盖安装 / 重跑一行脚本）**
+- 顺序改为：**`launchctl bootout gui/$(id -u)/io.github.gabinlin1990.trequest.watchdog >/dev/null 2>&1 || true`（替换前先卸载守护 agent）→ `SIGTERM` 旧进程（仍只匹配从 `TARGET` 启动的 pid）→ 兜底清残留 `running.json` → 同卷暂存 → 同卷备份 → `mv` 原子替换 → 清 quarantine → `open`**。`WATCHDOG_LABEL` 与 `WatchdogConstants.label` 一致（测试对照）；未登记 / bootout 失败 / 命令不存在都不中断安装；`--install-dir` 指到没有 `tRequest.app` 的新目录时不 bootout、不结束任何进程。
+- `running.json` 兜底规则改宽：只删 pid 属于刚结束旧进程 **或 pid 已不存在（陈旧残留）** 的标记；pid 属于别的活进程 / 解析不出 pid / 文件不存在 → 不动或静默；只动 `running.json`，`state.json` 不碰（`ps -p <pid> -o pid=` 判存活）。
+- **原子替换**：不再「`mv` 到 `$WORK_DIR/backup`（可能跨卷）+ `ditto` 直接写进 `tRequest.app`」；改为在 `${DEST_DIR}` 里 `mktemp -d "${DEST_DIR}/.tRequest-install.XXXXXX"` 暂存（同卷，`ditto` 复制失败旧版完全不动，测试注入 `TREQUEST_INSTALL_TEST_FAIL_STAGE=1`）→ `mktemp -d "${DEST_DIR}/.tRequest-backup.XXXXXX"` 备份旧版（同卷 rename）→ `mv "$STAGED_APP" "$TARGET"`（同卷 rename，原子）；失败 / 被中断 → `rollback` 把备份 `mv` 回原位（回滚也失败才 `KEEP_BACKUP=1` 保留备份并打印路径）；`cleanup` 的 EXIT 陷阱同样会在脚本意外中断时把旧版放回去并清掉暂存目录；成功后暂存 / 备份目录全删，目标目录不留残渣。`TREQUEST_INSTALL_TEST_FAIL_INSTALL=1` 注入保留。
+- `scripts/make-release.sh`：生成 `install.sh` 后追加断言 —— `WATCHDOG_LABEL` 与打包 plist Label 一致；必须含 `launchctl bootout "gui/${uid}/${WATCHDOG_LABEL}"`、`mktemp -d "${DEST_DIR}/.tRequest-install.XXXXXX"`、`mktemp -d "${DEST_DIR}/.tRequest-backup.XXXXXX"`、`mv "$STAGED_APP" "$TARGET"`；`--dry-run` 输出含 `bootout process-watchdog agent` / `atomic swap`。
+
+**B. 应用内自更新路径（本轮不动 App 源码）**
+- 现状（AppUpdater 0.1.0）：替换前没有 before-install 钩子；自更新靠 #91 既有机制（新版启动写自己的标记 + 指纹变 `unregister → register`、旧版 `willTerminate` 交接不注销、`atexit` 兜底）。本分支 **不改** `WatchdogController.swift` / `UpdateSupport.swift` / `Package.swift` / `WatchdogSupportTests.swift`。
+- 后续：AppUpdater 新版本依赖 `AppWatchdog` 并在替换前调用 `prepareForReplacement` / `stopAgent` / `clearRunningMarker` 后，tRequest 升级 `Package.swift` 的 AppUpdater 依赖版本即可。
+
+**C. 测试 / 文档 / 验证**
+- `Tests/TRequestAppTests/InstallScriptTests.swift` 21 → **28 项**（+7：bootout 在结束旧进程之前且参数正确（假 `launchctl` 记参数 + 调用时旧进程是否还活着）、bootout 退出码 1/127 不中断、pid 已死的陈旧标记被删、无标记静默、原子替换无 `.tRequest-install.*` / `.tRequest-backup.*` 残留、回滚后旧版完好无残留、暂存失败旧版不动；原「别人标记不删」改用真的活进程做主；模板必需片段 + bootout → SIGTERM → 暂存 → 备份 → mv 顺序断言；`WATCHDOG_LABEL` 与 `WatchdogConstants.label` 对照；`make-release.sh` 断言）。所有 install.sh 用例 PATH 里垫假 `launchctl`（绝不真的 bootout 本机 agent）。
+- 全量 **2240 项**（Core 1581 + App 659）、`bash scripts/lint.sh` 0 失败 0 告警、`xcodebuild` BUILD SUCCEEDED 0 warning。
+- 文档：`docs/INSTALL.md`（新顺序 / bootout 为什么 / 兜底 / 原子替换 + 测试段）、`docs/WATCHDOG.md`（§6 更新替换表 + §6.1 自更新替换前停守护的架构分工与现状）、`docs/DISTRIBUTION.md`（覆盖安装顺序）、`docs/ROADMAP.md` 行、本 CHANGELOG。
+- 本地验证：`make-release.sh --variant direct` 生成 `build/release/install.sh`，断言（含新 bootout 断言）+ 冒烟安装通过；用生成的 install.sh `--local-zip` 装到 `/tmp` 临时目录 `--no-open` 通过（真 `launchctl bootout` 对不存在的 job 返回非 0 也不中断）。未做：真实 `/Applications` 覆盖安装、真机守护 `kill -9` 拉起 GUI 验收（避免动本机正在跑的 app / #97 正在重建）。
+
 ### GraphQL 结果条接 JSON 树（Data / 完整）+ 侧栏删除集合 / 删除分组（`feat/graphql-tree-del`）
 
 **A. GraphQL 树：Data | 完整（`Sources/TRequestApp/GraphQLSupport.swift`、`AppModel.swift`、`GraphQLViews.swift`、`ResponsePanelView.swift`）**

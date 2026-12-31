@@ -90,11 +90,19 @@ tRequest 的实现照 tShot #135 的调研结论（`~/alma/scratch/resident-watc
 
 | 场景 | 旧版退出方式 | 处理 |
 |---|---|---|
-| 正常自更新（新版先起、确认后旧版 `NSApp.terminate`） | `applicationWillTerminate` | 新版启动时已写自己的标记（pid 新）；旧版按 pid 删不到新版的标记；旧版看到同路径主进程在跑 → 不注销 agent；新版启动时发现登记版本变了 → `unregister → register` 换到新二进制 |
+| 正常自更新（新版先起、确认后旧版 `NSApp.terminate`） | `applicationWillTerminate` | 新版启动时已写自己的标记（pid 新）；旧版按 pid 删不到新版的标记；旧版看到同路径主进程在跑 → 不注销 agent；新版启动时发现登记指纹变了 → `unregister → register` 换到新二进制 |
 | 更新器在 AppTranslocation 只读副本里退出 | 0.3 秒后**直接 `exit(0)`**，不走 `willTerminate` | `atexit` 兜底删标记 → 守护不误判；新版 2 秒后由 `open` 拉起，宽限期 3 秒内没人拉起旧版 |
 | 新版启动中（旧版刚退） | — | 守护看到同路径主进程在跑 → `.idle`；宽限期兜底 |
 | 更新失败回滚旧版 | 旧版继续跑 / 被重新打开 | 照常守护（登记版本可能又被换回旧版 → 再 `unregister → register`） |
-| 重跑一行安装脚本 `install.sh` 覆盖安装（`docs/INSTALL.md`） | 只对从目标路径启动的进程发 `SIGTERM`（不走 `willTerminate`，标记会残留） | 脚本在确认旧进程退出后、替换 bundle 前**删掉 pid 属于它的 `running.json`**（= 正常退出，守护保持 idle、不拉起、不计入异常退出；别的 pid 的标记与 `state.json` 不碰）。新版启动时发现登记指纹变了 → `unregister → register` 换到新二进制。`--install-dir` 指到别处不碰正在跑的 app（按可执行路径匹配） |
+| 重跑一行安装脚本 `install.sh` 覆盖安装（`docs/INSTALL.md`） | 只对从目标路径启动的进程发 `SIGTERM`（不走 `willTerminate`，标记会残留） | **顺序固定**：① `launchctl bootout gui/$(id -u)/io.github.gabinlin1990.trequest.watchdog >/dev/null 2>&1 \|\| true`（把 agent 从当前登录会话卸载；未登记 / 失败不中断）→ ② `SIGTERM` 旧进程 → ③ 兜底清残留 `running.json`（只删 pid 属于旧进程或 pid 已死的；别的活 pid / `state.json` 不碰；文件不存在 = 正常退出已删 → 静默）→ ④ 同卷暂存新版本 → ⑤ 旧版 `mv` 同卷备份 → ⑥ `mv` 暂存的新版到 `tRequest.app`（同卷 rename 原子；失败 → 回滚）→ ⑦ 清 quarantine → `open`。新 app 启动后自己重新 `register()` 并加载守护。`--install-dir` 指到没有 `tRequest.app` 的新目录时不 bootout / 不结束任何进程（按可执行路径匹配） |
+
+### 6.1 应用内自更新替换前停守护（架构约定：由 AppUpdater 负责，不在各 app 更新代码里写）
+
+- 替换前先停守护 agent（等价 `launchctl bootout` / `SMAppService.agent.unregister()`）是自更新路径的标准做法：旧版被移走、新版还没起来的那段窗口里 agent 不应再把 app 拉起 / 记异常退出。
+- **分工（2026-12-31 用户指正的架构）**：这段逻辑**不散在各 app 自己的更新代码里**。由 tShot 抽出独立包 **`AppWatchdog`**（提供 `prepareForReplacement` / `stopAgent` / `clearRunningMarker` 等），**`AppUpdater` 依赖 `AppWatchdog`** 并在 `installAndRelaunch` / `UpdateInstaller` 替换前调用它。各 app 只需保持依赖到新版 AppUpdater。
+- **tRequest 现状**：`Package.swift` 仍锁定 `AppUpdater` **0.1.0**（没有 before-install 钩子、也不依赖 AppWatchdog）→ **自更新路径暂按上表「正常自更新」的既有机制记录，不在 tRequest 的 App 源码里另造补丁**（不监听 `onStateChange`、不在 `UpdateSupport.swift` / `WatchdogController.swift` 里加安装前卸载）。等 AppUpdater 新版本发布后，tRequest 升级 `Package.swift` 的依赖版本即可（另行跟进）。
+- 已具备的兜底 / 交接（#91 既有，不变）：新版先起时 `applicationDidFinishLaunching` 会写自己的标记并按新指纹 `ensureRegistered`（指纹变了 → `unregister → register` 换到新二进制）；旧版 `willTerminate` 看到标记是另一个主进程的 pid → 不注销 agent；`atexit` 兜底覆盖裸 `exit(0)`。
+- `install.sh` 覆盖安装（上面的 shell 路径）**不依赖 AppUpdater**，脚本自己先 `launchctl bootout` 再动文件，已在本仓库实现 + 测试覆盖。
 
 ## 7. 明确不做 / 局限
 

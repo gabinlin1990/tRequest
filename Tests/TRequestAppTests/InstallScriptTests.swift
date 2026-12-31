@@ -51,11 +51,41 @@ final class InstallScriptTests: XCTestCase {
                 String(decoding: errData, as: UTF8.self))
     }
 
+    /// 假 `launchctl`：把参数记到 `FAKE_LAUNCHCTL_LOG`（若设了 `FAKE_LAUNCHCTL_WATCH_PID` 还记下调用那一刻
+    /// 那个进程是否还活着 = 判断 bootout 在不在结束旧进程之前），退出码取 `FAKE_LAUNCHCTL_EXIT`（默认 1，
+    /// 模拟「job 未登记 / bootout 失败」）。所有 install.sh 用例都垫它，绝不真的 bootout 本机正在用的守护 agent。
+    private lazy var fakeLaunchctlBin: URL = {
+        let bin = FileManager.default.temporaryDirectory
+            .appendingPathComponent("trequest-fake-launchctl-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: bin) }
+        let launchctl = bin.appendingPathComponent("launchctl")
+        let script = """
+        #!/bin/sh
+        log="${FAKE_LAUNCHCTL_LOG:-/dev/null}"
+        echo "call $*" >> "$log"
+        if [ -n "${FAKE_LAUNCHCTL_WATCH_PID:-}" ]; then
+          if /bin/ps -p "$FAKE_LAUNCHCTL_WATCH_PID" -o pid= >/dev/null 2>&1; then
+            echo "watch-pid-alive=yes" >> "$log"
+          else
+            echo "watch-pid-alive=no" >> "$log"
+          fi
+        fi
+        exit "${FAKE_LAUNCHCTL_EXIT:-1}"
+        """
+        try? script.write(to: launchctl, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launchctl.path)
+        return bin
+    }()
+
     @discardableResult
     private func runInstallScript(_ script: URL,
                                   _ args: [String],
                                   env extraEnv: [String: String] = [:]) throws -> (status: Int32, stdout: String, stderr: String) {
-        try run(Self.bashPath, [script.path] + args, env: extraEnv)
+        var env = extraEnv
+        let basePath = env["PATH"] ?? ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+        env["PATH"] = "\(fakeLaunchctlBin.path):\(basePath)"
+        return try run(Self.bashPath, [script.path] + args, env: env)
     }
 
     /// 造一个假 `tRequest.app`（只有 Info.plist 与一个可执行占位文件；codesign 校验会失败但脚本只警告）。
@@ -221,10 +251,18 @@ final class InstallScriptTests: XCTestCase {
             "kill -TERM",
             "Backing up existing",    // 覆盖安装前先备份旧版（回滚用）
             "rollback",
-            // 进程守护兼容：SIGTERM 结束旧 app 后删掉属于它的 running 标记（防守护 3 秒后在安装中途拉起 / 误记异常退出）
+            // 进程守护兼容：替换前先 launchctl bootout 卸载 agent → SIGTERM 结束旧 app → 清掉残留 running 标记（兜底）
+            "launchctl bootout \"gui/${uid}/${WATCHDOG_LABEL}\"",
+            "WATCHDOG_LABEL=\"io.github.gabinlin1990.trequest.watchdog\"",
             "Library/Application Support/tRequest/watchdog/running.json",
             "Cleared process-watchdog running marker",
+            "Cleared stale process-watchdog running marker",
             "ps -p \"$pid\" -o comm=",
+            // 原子替换：目标同卷暂存目录 + 同卷备份目录 + mv（rename）就位
+            "mktemp -d \"${DEST_DIR}/.tRequest-install.XXXXXX\"",
+            "mktemp -d \"${DEST_DIR}/.tRequest-backup.XXXXXX\"",
+            "mv \"$STAGED_APP\" \"$TARGET\"",
+            "restoring the previous version",
             "xattr -dr com.apple.quarantine",
             "open \"$TARGET\"",
             // 参数
@@ -236,6 +274,16 @@ final class InstallScriptTests: XCTestCase {
         for needle in required {
             XCTAssertTrue(template.contains(needle), "scripts/install.sh 缺少必需片段：\(needle)")
         }
+        // 顺序：bootout 守护 → 结束旧进程 → 同卷暂存 → 备份旧版 → mv 就位
+        let bootoutIndex = try XCTUnwrap(template.range(of: "stop_watchdog_agent\n  OLD_PIDS="))
+        let termIndex = try XCTUnwrap(template.range(of: "kill -TERM $OLD_PIDS"))
+        let stageIndex = try XCTUnwrap(template.range(of: "STAGING_DIR=\"$(mktemp -d \"${DEST_DIR}/.tRequest-install.XXXXXX\")\""))
+        let backupIndex = try XCTUnwrap(template.range(of: "BACKUP_DIR=\"$(mktemp -d \"${DEST_DIR}/.tRequest-backup.XXXXXX\")\""))
+        let swapIndex = try XCTUnwrap(template.range(of: "mv \"$STAGED_APP\" \"$TARGET\""))
+        XCTAssertLessThan(bootoutIndex.lowerBound, termIndex.lowerBound, "bootout 必须在结束旧进程之前")
+        XCTAssertLessThan(termIndex.lowerBound, stageIndex.lowerBound, "先结束旧进程再动文件")
+        XCTAssertLessThan(stageIndex.lowerBound, backupIndex.lowerBound, "先暂存新版本再备份旧版")
+        XCTAssertLessThan(backupIndex.lowerBound, swapIndex.lowerBound, "备份后才 mv 就位")
         // 不能用 kill -9 杀旧 app（只看代码行，注释里「不用 kill -9」的说明不算）
         let codeLines = template.split(separator: "\n").map(String.init)
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
@@ -610,11 +658,22 @@ final class InstallScriptTests: XCTestCase {
                        "running 标记不删 → 守护 3 秒后会在安装中途把 app 拉起来（并记一次异常退出）")
     }
 
-    func testQuittingTargetLeavesWatchdogMarkerOfAnotherProcessAlone() throws {
+    /// 起一个与 tRequest 无关的常驻进程（模拟「另一个路径跑的同名 app」写的 running 标记主人）。
+    private func spawnForeignSleeper() throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        try process.run()
+        addTeardownBlock { if process.isRunning { process.terminate() } }
+        return process
+    }
+
+    func testQuittingTargetLeavesWatchdogMarkerOfAnotherLiveProcessAlone() throws {
         let dir = try makeTempDir()
         let target = try stageRunningTarget(in: dir)
-        // 标记里的 pid 不是被结束的那个（例如另一个路径跑的同名 app 写的）→ 不能删
-        let foreignPid = target.process.processIdentifier + 9_000
+        // 标记里的 pid 属于**另一个还活着的进程**（例如另一个路径跑的同名 app 写的）→ 不能删
+        let foreign = try spawnForeignSleeper()
+        let foreignPid = foreign.processIdentifier
         try writeMarker(target.marker, pid: foreignPid)
 
         let second = try runInstallScript(target.script,
@@ -624,8 +683,183 @@ final class InstallScriptTests: XCTestCase {
         target.process.waitUntilExit()
         XCTAssertEqual(target.process.terminationStatus, 15, "旧进程仍应被结束")
         XCTAssertFalse(second.stdout.contains("Cleared process-watchdog running marker"))
+        XCTAssertFalse(second.stdout.contains("Cleared stale process-watchdog running marker"))
         let stillThere = try String(contentsOf: target.marker, encoding: .utf8)
         XCTAssertTrue(stillThere.contains("\"pid\":\(foreignPid)"), "别人的 running 标记不应被删：\(stillThere)")
+    }
+
+    /// 兜底：标记里的 pid 已经死了（陈旧残留，例如上次异常退出 / 旧版被 SIGTERM 后没清掉）→ 删掉。
+    func testStaleWatchdogMarkerOfDeadPidIsRemoved() throws {
+        let dir = try makeTempDir()
+        let target = try stageRunningTarget(in: dir)
+        let dead = Process()
+        dead.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try dead.run()
+        dead.waitUntilExit()
+        let deadPid = dead.processIdentifier
+        try writeMarker(target.marker, pid: deadPid)
+
+        let second = try runInstallScript(target.script,
+                                          ["--local-zip", target.zip.path, "--install-dir", target.dest.path, "--no-open"],
+                                          env: ["HOME": target.home.path])
+        XCTAssertEqual(second.status, 0, second.stderr)
+        XCTAssertTrue(second.stdout.contains("Cleared stale process-watchdog running marker"),
+                      "pid 已死的陈旧 running 标记应被清掉：\(second.stdout)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.marker.path))
+    }
+
+    /// 正常退出已经删掉标记（文件不存在）→ 静默，不打印任何 Cleared 行、不报错。
+    func testNoWatchdogMarkerIsSilent() throws {
+        let dir = try makeTempDir()
+        let target = try stageRunningTarget(in: dir)
+        // 不放 running.json
+
+        let second = try runInstallScript(target.script,
+                                          ["--local-zip", target.zip.path, "--install-dir", target.dest.path, "--no-open"],
+                                          env: ["HOME": target.home.path])
+        XCTAssertEqual(second.status, 0, second.stderr)
+        XCTAssertFalse(second.stdout.contains("Cleared process-watchdog running marker"))
+        XCTAssertFalse(second.stdout.contains("Cleared stale"))
+        XCTAssertFalse(second.stderr.contains("watchdog"))
+    }
+
+    /// bootout 参数正确、且在结束旧进程之前先执行（假 launchctl 记录调用时旧进程还活着）、失败也不中断安装。
+    func testInstallBootsOutWatchdogAgentBeforeQuittingOldApp() throws {
+        let dir = try makeTempDir()
+        let target = try stageRunningTarget(in: dir)
+        try writeMarker(target.marker, pid: target.process.processIdentifier)
+        let log = dir.appendingPathComponent("launchctl.log")
+        let uid = getuid()
+
+        let second = try runInstallScript(target.script,
+                                          ["--local-zip", target.zip.path, "--install-dir", target.dest.path, "--no-open"],
+                                          env: ["HOME": target.home.path,
+                                                "FAKE_LAUNCHCTL_LOG": log.path,
+                                                "FAKE_LAUNCHCTL_WATCH_PID": "\(target.process.processIdentifier)",
+                                                "FAKE_LAUNCHCTL_EXIT": "1"])
+        XCTAssertEqual(second.status, 0, "bootout 返回非 0 也不能中断安装：\(second.stderr)\n\(second.stdout)")
+        let calls = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        XCTAssertTrue(calls.contains("call bootout gui/\(uid)/io.github.gabinlin1990.trequest.watchdog"),
+                      "必须先 launchctl bootout gui/$UID/io.github.gabinlin1990.trequest.watchdog（实际调用：\(calls)）")
+        XCTAssertTrue(calls.contains("watch-pid-alive=yes"),
+                      "bootout 时旧进程必须还活着（= bootout 在 SIGTERM 结束旧进程之前）")
+        let bootoutLine = try XCTUnwrap(second.stdout.range(of: "Stopping process-watchdog agent"))
+        let quitLine = try XCTUnwrap(second.stdout.range(of: "Quitting running tRequest"))
+        XCTAssertLessThan(bootoutLine.lowerBound, quitLine.lowerBound, "输出顺序：先 bootout 再结束旧进程")
+        XCTAssertTrue(second.stdout.contains("Cleared process-watchdog running marker"))
+        target.process.waitUntilExit()
+        XCTAssertEqual(target.process.terminationStatus, 15)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.marker.path))
+    }
+
+    /// launchctl bootout 失败退出码（1 / 127 = 命令不存在）都不中断安装，新版本照常装上。
+    func testBootoutFailureDoesNotAbortInstall() throws {
+        let dir = try makeTempDir()
+        let dest = dir.appendingPathComponent("dest")
+        let stagingOld = try makeTempDir()
+        let oldApp = try makeFakeApp(in: stagingOld, version: "1.0.0", variant: "direct", marker: "old")
+        let oldZip = dir.appendingPathComponent("tRequest-1.0.0.zip")
+        try zipApp(oldApp, to: oldZip)
+        let oldScript = try fillTemplate(in: dir, version: "1.0.0", sha: try sha256(of: oldZip))
+        let first = try runInstallScript(oldScript, ["--local-zip", oldZip.path, "--install-dir", dest.path, "--no-open"])
+        XCTAssertEqual(first.status, 0, first.stderr)
+
+        let stagingNew = try makeTempDir()
+        let newApp = try makeFakeApp(in: stagingNew, version: "1.1.0", variant: "direct", marker: "new")
+        let newZip = dir.appendingPathComponent("tRequest-1.1.0.zip")
+        try zipApp(newApp, to: newZip)
+        let newScript = try fillTemplate(in: dir, version: "1.1.0", sha: try sha256(of: newZip))
+        let log = dir.appendingPathComponent("launchctl.log")
+        for exitCode in ["1", "127"] {
+            let result = try runInstallScript(newScript, ["--local-zip", newZip.path, "--install-dir", dest.path, "--no-open"],
+                                              env: ["FAKE_LAUNCHCTL_LOG": log.path, "FAKE_LAUNCHCTL_EXIT": exitCode])
+            XCTAssertEqual(result.status, 0, "bootout 退出码 \(exitCode) 不应中断安装：\(result.stderr)\n\(result.stdout)")
+            XCTAssertEqual(try plistValue("CFBundleShortVersionString", in: dest.appendingPathComponent("tRequest.app")), "1.1.0")
+            XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("tRequest.app/Contents/marker.txt"), encoding: .utf8), "new")
+            XCTAssertTrue(result.stdout.contains("Stopping process-watchdog agent"))
+        }
+        let calls = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        XCTAssertTrue(calls.contains("call bootout gui/\(getuid())/io.github.gabinlin1990.trequest.watchdog"))
+    }
+
+    /// 原子替换：暂存 / 备份目录都在目标同卷（${DEST_DIR} 里），成功后不留任何 .tRequest-install.* / .tRequest-backup.* 残渣；
+    /// 目标目录里除了 tRequest.app 没有别的中间产物。
+    func testAtomicSwapLeavesNoStagingOrBackupLeftovers() throws {
+        let dir = try makeTempDir()
+        let dest = dir.appendingPathComponent("dest")
+        let stagingOld = try makeTempDir()
+        let oldApp = try makeFakeApp(in: stagingOld, version: "1.0.0", variant: "direct", marker: "old")
+        let oldZip = dir.appendingPathComponent("tRequest-1.0.0.zip")
+        try zipApp(oldApp, to: oldZip)
+        let oldScript = try fillTemplate(in: dir, version: "1.0.0", sha: try sha256(of: oldZip))
+        XCTAssertEqual(try runInstallScript(oldScript, ["--local-zip", oldZip.path, "--install-dir", dest.path, "--no-open"]).status, 0)
+
+        let stagingNew = try makeTempDir()
+        let newApp = try makeFakeApp(in: stagingNew, version: "1.1.0", variant: "direct", marker: "new")
+        let newZip = dir.appendingPathComponent("tRequest-1.1.0.zip")
+        try zipApp(newApp, to: newZip)
+        let newScript = try fillTemplate(in: dir, version: "1.1.0", sha: try sha256(of: newZip))
+        let second = try runInstallScript(newScript, ["--local-zip", newZip.path, "--install-dir", dest.path, "--no-open"])
+        XCTAssertEqual(second.status, 0, second.stderr)
+        XCTAssertTrue(second.stdout.contains("Staging new version on the target volume"))
+        XCTAssertTrue(second.stdout.contains("Backing up existing"), "覆盖安装要先把旧版移到同卷备份名才能原子换入：\(second.stdout)")
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: dest.path).sorted()
+        XCTAssertEqual(entries, ["tRequest.app"], "目标目录应只剩装好的 tRequest.app（暂存 / 备份目录都清掉了）：\(entries)")
+        XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("tRequest.app/Contents/marker.txt"), encoding: .utf8), "new")
+    }
+
+    /// 回滚后同样不留暂存 / 备份残渣，且旧版完好（marker=old，新版的 marker 文件不在）。
+    func testRollbackRestoresOldVersionWithoutLeftovers() throws {
+        let dir = try makeTempDir()
+        let dest = dir.appendingPathComponent("dest")
+        let stagingOld = try makeTempDir()
+        let oldApp = try makeFakeApp(in: stagingOld, version: "1.0.0", variant: "direct", marker: "old")
+        let oldZip = dir.appendingPathComponent("tRequest-1.0.0.zip")
+        try zipApp(oldApp, to: oldZip)
+        let oldScript = try fillTemplate(in: dir, version: "1.0.0", sha: try sha256(of: oldZip))
+        XCTAssertEqual(try runInstallScript(oldScript, ["--local-zip", oldZip.path, "--install-dir", dest.path, "--no-open"]).status, 0)
+
+        let stagingNew = try makeTempDir()
+        let newApp = try makeFakeApp(in: stagingNew, version: "1.1.0", variant: "direct", marker: "new")
+        let newZip = dir.appendingPathComponent("tRequest-1.1.0.zip")
+        try zipApp(newApp, to: newZip)
+        let newScript = try fillTemplate(in: dir, version: "1.1.0", sha: try sha256(of: newZip))
+        let failed = try runInstallScript(newScript, ["--local-zip", newZip.path, "--install-dir", dest.path, "--no-open"],
+                                          env: ["TREQUEST_INSTALL_TEST_FAIL_INSTALL": "1"])
+        XCTAssertNotEqual(failed.status, 0)
+        XCTAssertTrue(failed.stdout.contains("Staging new version on the target volume"))
+        XCTAssertTrue(failed.stderr.contains("restoring the previous version"), failed.stderr)
+        XCTAssertEqual(try plistValue("CFBundleShortVersionString", in: dest.appendingPathComponent("tRequest.app")), "1.0.0")
+        XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("tRequest.app/Contents/marker.txt"), encoding: .utf8), "old")
+        let entries = try FileManager.default.contentsOfDirectory(atPath: dest.path).sorted()
+        XCTAssertEqual(entries, ["tRequest.app"], "回滚后目标目录也不应留下暂存 / 备份目录：\(entries)")
+    }
+
+    /// 暂存阶段失败（测试注入）：现有 TARGET 完全没被动过（还是旧版），不留暂存 / 备份目录。
+    func testStageFailureLeavesExistingInstallUntouched() throws {
+        let dir = try makeTempDir()
+        let dest = dir.appendingPathComponent("dest")
+        let stagingOld = try makeTempDir()
+        let oldApp = try makeFakeApp(in: stagingOld, version: "1.0.0", variant: "direct", marker: "old")
+        let oldZip = dir.appendingPathComponent("tRequest-1.0.0.zip")
+        try zipApp(oldApp, to: oldZip)
+        let oldScript = try fillTemplate(in: dir, version: "1.0.0", sha: try sha256(of: oldZip))
+        XCTAssertEqual(try runInstallScript(oldScript, ["--local-zip", oldZip.path, "--install-dir", dest.path, "--no-open"]).status, 0)
+
+        let stagingNew = try makeTempDir()
+        let newApp = try makeFakeApp(in: stagingNew, version: "1.1.0", variant: "direct", marker: "new")
+        let newZip = dir.appendingPathComponent("tRequest-1.1.0.zip")
+        try zipApp(newApp, to: newZip)
+        let newScript = try fillTemplate(in: dir, version: "1.1.0", sha: try sha256(of: newZip))
+        let failed = try runInstallScript(newScript, ["--local-zip", newZip.path, "--install-dir", dest.path, "--no-open"],
+                                          env: ["TREQUEST_INSTALL_TEST_FAIL_STAGE": "1"])
+        XCTAssertNotEqual(failed.status, 0)
+        XCTAssertTrue(failed.stderr.contains("could not stage new version"), failed.stderr)
+        XCTAssertFalse(failed.stderr.contains("restoring the previous version"), "暂存失败还没动旧版，不需要回滚")
+        XCTAssertEqual(try plistValue("CFBundleShortVersionString", in: dest.appendingPathComponent("tRequest.app")), "1.0.0")
+        let entries = try FileManager.default.contentsOfDirectory(atPath: dest.path).sorted()
+        XCTAssertEqual(entries, ["tRequest.app"], "暂存失败只清掉自己的暂存目录，不碰旧版：\(entries)")
     }
 
     #if !TREQUEST_STORE
@@ -638,6 +872,12 @@ final class InstallScriptTests: XCTestCase {
                       "install.sh 的守护 running 标记路径要与 WatchdogStore 常量一致：\(expectedSuffix)")
         // 只删 running 标记（= 正常退出）；不碰 state.json（崩溃计数 / 暂停状态由 App 自己管）
         XCTAssertFalse(template.contains("watchdog/state.json"))
+        // bootout 用的 LaunchAgent 标签必须跟 Core 的 WatchdogConstants.label 一致
+        XCTAssertEqual(WatchdogConstants.label, "io.github.gabinlin1990.trequest.watchdog")
+        XCTAssertTrue(template.contains("WATCHDOG_LABEL=\"\(WatchdogConstants.label)\""),
+                      "install.sh 的 WATCHDOG_LABEL 要与 WatchdogConstants.label 一致")
+        XCTAssertTrue(template.contains("launchctl bootout \"gui/${uid}/${WATCHDOG_LABEL}\" >/dev/null 2>&1 || true"),
+                      "bootout 失败 / 未登记不能中断安装")
     }
     #endif
 
@@ -663,6 +903,9 @@ final class InstallScriptTests: XCTestCase {
             "--install-dir",
             "--no-open",
             "TRequestVariant",
+            // 生成的 install.sh 必须带 bootout 守护断言（新顺序）
+            "launchctl bootout",
+            "WATCHDOG_LABEL",
         ]
         for needle in required {
             XCTAssertTrue(makeRelease.contains(needle), "scripts/make-release.sh 缺少 install.sh 接入片段：\(needle)")
