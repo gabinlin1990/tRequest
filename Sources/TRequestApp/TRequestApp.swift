@@ -2,11 +2,20 @@ import SwiftUI
 import AppKit
 import TRequestCore
 
-/// 进程入口：先拦截命令行子命令（`run` / `--version` / `--help`）与 `--self-test`
-/// （无窗口、不激活 App、不建 NSApplication），否则走正常 SwiftUI App。
+/// 进程入口：先拦截 `--settings-helper` 子进程、watchdog 守护模式、命令行子命令
+/// （`run` / `--version` / `--help`）与 `--self-test`（无窗口、不激活 App、不建 NSApplication / 不建主窗口），
+/// 否则走正常 SwiftUI App。
 @main
 enum TRequestLauncher {
     static func main() {
+        // 设置窗口 helper 子进程（`--settings-helper` + 环境变量 `TREQUEST_SETTINGS_HELPER=1`）：
+        // 自己起一个 accessory NSApplication 只跑设置窗，不建主窗口 / 不跑 CLI / 自检 / 迁移 / watchdog。
+        // 放在最前面：helper 继承环境时即使带上了 watchdog 标记也不会误进守护模式。
+        if SettingsHelper.shouldRun() {
+            MainActor.assumeIsolated {
+                SettingsHelper.runAsHelperAndExit()
+            }
+        }
         #if !TREQUEST_STORE
         // 进程守护（direct 变体）：launchd 的 LaunchAgent（`SMAppService.agent`）用同一二进制 +
         // 环境变量 `TREQUEST_WATCHDOG_AGENT=1` 拉起 → 进守护（watchdog）循环，不建 NSApplication、
@@ -44,21 +53,28 @@ struct TRequestApp: App {
         .defaultSize(width: MainWindowLayout.defaultWidth, height: MainWindowLayout.defaultHeight)
         .windowToolbarStyle(.unified)
         .commands { commands }
-
-        Settings {
-            SettingsView()
-                .environmentObject(model)
-        }
+        // 注意：这里**没有** SwiftUI `Settings { … }` 场景 —— 设置窗口（⌘,）跑在按需拉起的
+        // `--settings-helper` 子进程里（菜单「设置…」见下面 .appSettings），主进程不创建 / 不持有设置窗
+        //（关窗后 helper 退出，AppKit / SwiftUI 的内存随进程归还）。见 docs/SETTINGS-HELPER.md。
     }
 
     @MainActor
     @CommandsBuilder
     private var commands: some Commands {
+        // 应用菜单顶部：关于 tRequest + 设置…（⌘,）。
+        // 设置不再用 SwiftUI `Settings` 场景（已删）：菜单项放进同一组里，调 `SettingsHelperBridge.show` →
+        // 按需拉起 `--settings-helper` 子进程 / 已在跑则激活窗口；关窗 helper 退出释放内存（docs/SETTINGS-HELPER.md）。
+        // 注：SwiftUI `CommandsBuilder` 顶层最多 10 个元素，所以和「关于」并进同一个 CommandGroup。
         CommandGroup(replacing: .appInfo) {
             Button(L10n.t("关于 tRequest", "About tRequest")) {
                 AboutPanel.show()
             }
+            Button(L10n.t("设置…", "Settings…")) {
+                SettingsHelperBridge.shared.show(model: model)
+            }
+            .keyboardShortcut(",", modifiers: .command)
         }
+
 
         // 应用菜单 → 关于下面：检查更新（AppUpdater 的检查 / 进度 / 说明面板都由它接管）
         // store 变体（-D TREQUEST_STORE）没有更新器：整组菜单不编译（见 UpdateSupport.swift）。
@@ -328,9 +344,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
-    /// 正常退出（⌘Q / 菜单退出 / 更新替换的 terminate）：删 running 标记 + 注销 LaunchAgent →
-    /// 守护看到「没有标记」不拉起。崩溃 / `kill -9` 走不到这里，标记残留 → 被守护拉起（见 docs/WATCHDOG.md）。
+    /// 正常退出（⌘Q / 菜单退出 / 更新替换的 terminate）：
+    /// 1. 关掉 settings-helper 的 stdin（helper 读到 EOF 立即退出，不留孤儿）；helper 只随主进程活，不写 running 标记。
+    /// 2. 删 running 标记 + 注销 LaunchAgent → 守护看到「没有标记」不拉起。崩溃 / `kill -9` 走不到这里，标记残留 → 被守护拉起（见 docs/WATCHDOG.md）。
     func applicationWillTerminate(_ notification: Notification) {
+        SettingsHelperBridge.shared.shutdown()
         #if !TREQUEST_STORE
         WatchdogController.shared.applicationWillTerminate()
         #endif

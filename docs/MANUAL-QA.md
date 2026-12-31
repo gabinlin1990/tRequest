@@ -330,3 +330,18 @@
 - [ ] AA8（必做）**store 变体没有守护**：`bash scripts/build-app.sh --variant store` 的包没有 `Contents/Library/LaunchAgents`，设置里没有「进程守护」分区（`strings build/tRequest-store.app/Contents/MacOS/tRequest | grep -c 'TREQUEST_WATCHDOG_AGENT\|trequest\.watchdog'` 为 0）。
 - [ ] AA9（可选）**英文界面**：设置切 English →「Process Watchdog」分区标题、开关「Reopen automatically after an unexpected exit」、说明 / 状态行全英文，无中文残留。
 - [ ] AA10（可选）**更新替换**：走一遍 direct 自更新（或本地假 appcast）→ 旧版退出后不复活、新版单实例；更新后 `kill -9` 新版仍能被守护拉起（登记版本变了会重新登记 agent）。
+
+## AB. 设置窗口独立进程（`--settings-helper`，必做）
+
+> 对应 `docs/SETTINGS-HELPER.md`、`docs/ARCHITECTURE.md` §20 与 CHANGELOG `feat/settings-helper` 一节；direct 与 store 两个变体都要过（store 少「进程守护」「更新」两区）。全局规范：设置页面由独立进程维护、关闭后释放内存。
+
+- [ ] AB1（必做）**入口与进程**：`open build/tRequest.app` → 记主进程 pid 与 `footprint -p <pid>` → 点菜单「tRequest → 设置…」（或 ⌘,）→ `ps -axo pid,ppid,command | grep -- --settings-helper` 出现一个子进程（ppid = 主进程），`CGWindowList` / 窗口列表里「设置」窗口属于 helper 的 pid，主进程只剩主窗口（主进程 0 个设置窗）。
+- [ ] AB2（必做）**已在跑不重复拉起**：设置窗开着再点一次「设置…」→ 还是同一个 helper pid、只有一个「设置」窗口（窗口被带到前面）。
+- [ ] AB3（必做）**改项生效**：设置里改语言（English ↔ 简体中文）→ 设置窗本身与主窗口（菜单 / 欢迎页 / 侧栏）立刻切换；改超时 / 正文字号 / 响应体行号 / Cookie 开关 → 关掉设置窗后主窗口行为或 `defaults read io.github.gabinlin1990.trequest <键>` 已变；改代理 / TLS 设置点「保存网络设置」→ 下一个请求生效。
+- [ ] AB4（必做）**守护开关回主进程**（direct）：设置 →「进程守护」关掉开关 → `crashWatchdogEnabled = 0`、`~/Library/Application Support/tRequest/watchdog/running.json` 被删、状态显示「已关闭」；再打开 → 标记写回、状态「运行中（系统后台已登记）」。
+- [ ] AB5（必做）**清空 Cookie / 检查更新回主进程**：打开有 Cookie 的项目，设置里点「清空 Cookie（N）」确认 → 计数变 0、`.trequest/cookies.json` 清掉；点「检查更新…」→ 更新面板在主进程弹出（helper 里不弹）。
+- [ ] AB6（必做）**关窗释放内存**：关设置窗（红点 / ⌘W）→ helper 进程 1 秒内消失；`footprint -p <主进程>` 与开设置前相比不持续上涨；重复「开设置 → 关窗」3 次：每次新 helper pid、每次退出后消失、主进程 footprint 不涨。
+- [ ] AB7（必做）**退出不留孤儿**：设置窗开着时主进程菜单 ⌘Q（或 helper 窗口里 ⌘Q）→ 主进程 + helper 都退出、`running.json` 清掉（正常退出不触发守护）；设置窗开着时 `kill -9 <主进程>` → helper 立刻跟着消失（stdin EOF）。helper 窗口里按 ⌘W 只关 helper（主进程继续跑）。
+- [ ] AB8（必做）**store 变体**：`bash scripts/build-app.sh --variant store` → `open build/tRequest-store.app` → 设置… 同样拉起 `--settings-helper` 窗口；分区只有 语言 / 请求 / 编辑器 / Cookie / 网络 / 关于（没有进程守护、没有更新）；改语言主进程也立刻生效；关窗 helper 消失。
+- [ ] AB9（可选）**范围确认**：集合设置 / 分组设置（侧栏集合 / 分组 ⋯）仍打开在主进程的独立辅助窗（编辑项目集合数据，故意留主进程，见 SETTINGS-HELPER §9），关窗即释放。
+

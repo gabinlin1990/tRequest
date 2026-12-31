@@ -332,6 +332,8 @@ build/tRequest.app/Contents/MacOS/tRequest --self-test
 
 ## 进程守护（direct 变体）
 
+**设置窗口跑在独立进程**（菜单「设置… ⌘,」按需拉起 `--settings-helper` 子进程，关闭即退出）：主进程不持有设置窗口，关窗后内存随进程归还；设置仍存在本机偏好里，改语言等即时生效（`docs/SETTINGS-HELPER.md`）。
+
 direct 版**默认开启**「主进程异常退出后自动重新打开」（设置 →「进程守护」可关）：崩溃或被强制退出（含 `kill -9`）后，由系统 `launchd`（`SMAppService.agent`）登记的轻量守护（同二进制 watchdog 模式，不初始化界面）自动冷启动主进程；**正常退出（⌘Q）、更新替换、关机 / 注销不会拉起**。60 秒内异常退出 3 次会暂停自动恢复（下次手动启动清零）；**重新打开只是普通冷启动**，不恢复未完成的请求 / 草稿 / 连接。store 变体不含守护、没有这个设置项。机制、文件位置、关闭与卸载见 [`docs/WATCHDOG.md`](docs/WATCHDOG.md)。
 
 ## 开源与许可证

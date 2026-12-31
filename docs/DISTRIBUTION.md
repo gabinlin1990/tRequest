@@ -102,6 +102,7 @@ bash scripts/release.sh --variant store --dry-run
 - **幂等**：完成后在当前偏好写 `appDataMigration.directFromSandbox.v1 = true`，之后启动直接跳过；
   旧容器不存在时也写标记并返回「无可迁移」。读旧偏好 / 复制失败时**只记日志不崩**，不写标记，下次启动重试
   （已经搬过去的部分不会重复）。
+- **store 变体同样有设置窗 helper**：`--settings-helper` 子进程编在同一二进制里（不包 `#if !TREQUEST_STORE`），沙盒下 `Process` 拉自己允许、偏好写容器内同一域；设置窗里的「进程守护」「更新」两区在 store 编译期整块不在（`SettingsView.swift` / `SettingsWindowModel.swift`），`WatchdogEnvironment.agentKeyName` 在 store 为空串（`TREQUEST_WATCHDOG_AGENT` 字符串不进 store 二进制）。详见 `docs/SETTINGS-HELPER.md` §8。
 - **测试**：`Tests/TRequestCoreTests/AppDataMigratorTests.swift`（临时目录模拟容器 + 注入 `UserDefaults` suite：
   偏好 / vault 迁移、已有值不覆盖、幂等、容器缺失、损坏 plist 失败重试、只搬 vault、嵌套目录）；
   `Tests/TRequestAppTests/AppVariantSupportTests.swift` 覆盖 `AppDataMigration` 接线与脚本 / entitlements / 源码裁剪一致性。
@@ -117,7 +118,7 @@ bash scripts/release.sh --variant store --dry-run
 
 ## 校验清单（提交前）
 
-- `bash scripts/test.sh`：`AppVariantSupportTests` 13 项 + `AppDataMigratorTests` 10 项 + `WatchdogSupportTests` 20 项 + `ProcessWatchdogTests` 19 项（加既有测试共 2212 项：Core 1581 + App 631，rebase 到 main `665e793` 后）。
+- `bash scripts/test.sh`：`AppVariantSupportTests` 13 项 + `AppDataMigratorTests` 10 项 + `WatchdogSupportTests` 20 项 + `ProcessWatchdogTests` 19 项 + `SettingsHelperTests` 63 项（加既有测试共 2304 项：Core 1582 + App 722，`feat/settings-helper` 后）。
 - `bash scripts/lint.sh` 0 失败 0 告警。
 - CI `app-build` job 两个变体都构建：direct → `build/tRequest.app`（断言 `TRequestVariant=direct`、无 app-sandbox）；
   store → `build/tRequest-store.app`（断言 `TRequestVariant=store`、有 app-sandbox + network.client、无 `AppUpdaterSupport` 符号）。

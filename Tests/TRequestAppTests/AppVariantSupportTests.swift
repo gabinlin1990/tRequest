@@ -170,10 +170,22 @@ final class AppVariantSupportTests: XCTestCase {
         XCTAssertTrue(app.contains("#if !TREQUEST_STORE"))
         XCTAssertTrue(app.contains("AppDataMigration.runIfNeeded()"))
 
+        // 设置窗（⌘,）已迁到 `--settings-helper` 子进程：更新区在 SettingsView.swift（设置视图）+
+        // SettingsWindowModel.swift（开关 / 版本文案 / 检查更新走 IPC），两处都只在 direct 编译。
         let windows = try readRepoFile("Sources/TRequestApp/AppWindows.swift")
-        XCTAssertTrue(windows.contains("#if !TREQUEST_STORE\nimport AppUpdaterUI"))
-        XCTAssertTrue(windows.contains("#if !TREQUEST_STORE\n    @StateObject private var updater: UpdaterSettingsModel"))
-        XCTAssertTrue(windows.contains("#if !TREQUEST_STORE\n            Section(L10n.t(\"更新\", \"Updates\"))"))
+        XCTAssertFalse(windows.contains("import AppUpdaterUI"), "主进程不再持有设置窗口（更新区不在 AppWindows.swift）")
+        XCTAssertFalse(windows.contains("UpdaterSettingsModel"))
+        let settingsView = try readRepoFile("Sources/TRequestApp/SettingsView.swift")
+        XCTAssertTrue(settingsView.contains("#if !TREQUEST_STORE\n    /// 进程守护区（direct 变体）"))
+        XCTAssertTrue(settingsView.contains("/// 更新区（direct 变体）"))
+        XCTAssertTrue(settingsView.contains("Section(L10n.t(\"更新\", \"Updates\"))"))
+        XCTAssertTrue(settingsView.contains("settings.checkForUpdates()"))
+        let settingsModel = try readRepoFile("Sources/TRequestApp/SettingsWindowModel.swift")
+        XCTAssertTrue(settingsModel.contains("#if !TREQUEST_STORE\nimport AppUpdaterCore"))
+        XCTAssertTrue(settingsModel.contains("send?(SettingsHelperMessage(event: .checkForUpdates))"),
+                      "helper 不创建更新器：检查更新回主进程")
+        let bridge = try readRepoFile("Sources/TRequestApp/SettingsHelperBridge.swift")
+        XCTAssertTrue(bridge.contains("#if !TREQUEST_STORE\n                AppUpdaterSupport.shared.checkForUpdates()"))
     }
 
     func testEveryAppSourceReferencingUpdaterIsGuarded() throws {
