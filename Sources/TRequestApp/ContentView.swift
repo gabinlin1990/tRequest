@@ -79,21 +79,55 @@ struct ContentView: View {
     private var detail: some View {
         if model.projectURL == nil {
             WelcomeView()
-        } else if !model.draftIsPersisted {
-            ContentUnavailableView {
-                Label(L10n.t("没有选中请求", "No Request Selected"), systemImage: "paperplane")
-            } description: {
-                Text(L10n.t("从左侧选择一个请求，或按 ⌘N 新建请求。", "Pick a request from the sidebar, or press ⌘N to create one."))
-            } actions: {
-                Button(L10n.t("新建请求", "New Request")) { model.newRequest() }
-            }
         } else {
-            VSplitView {
-                RequestEditorView()
-                    .frame(minHeight: 220, idealHeight: 340)
-                ResponsePanelView()
-                    .frame(minHeight: 200, idealHeight: 300)
+            // 项目打开时的加载告警（重复条目归一 / 跳过坏集合文件 / 二进制引用缺失等）——在项目和详情之间显示一条常驻告警条。
+            VStack(spacing: 0) {
+                ProjectWarningsBanner()
+                if !model.draftIsPersisted {
+                    ContentUnavailableView {
+                        Label(L10n.t("没有选中请求", "No Request Selected"), systemImage: "paperplane")
+                    } description: {
+                        Text(L10n.t("从左侧选择一个请求，或按 ⌘N 新建请求。", "Pick a request from the sidebar, or press ⌘N to create one."))
+                    } actions: {
+                        Button(L10n.t("新建请求", "New Request")) { model.newRequest() }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VSplitView {
+                        RequestEditorView()
+                            .frame(minHeight: 220, idealHeight: 340)
+                        ResponsePanelView()
+                            .frame(minHeight: 200, idealHeight: 300)
+                    }
+                }
             }
+        }
+    }
+}
+
+/// 项目级告警条：把 `AppModel.warnings`（加载 / 归一修复 / 文件容错）直接显示在主区域顶部，不再只出现在欢迎页。
+struct ProjectWarningsBanner: View {
+    @EnvironmentObject private var model: AppModel
+
+    @ViewBuilder
+    var body: some View {
+        if !model.warnings.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(model.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.10))
+            .overlay(alignment: .bottom) { Divider() }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("project-warnings-banner")
         }
     }
 }
