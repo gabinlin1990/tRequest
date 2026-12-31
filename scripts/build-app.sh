@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# 本地开发用打包：组装 build/tRequest.app 并做 ad-hoc 签名（不加沙盒、不带 entitlements）。
+# 本地开发用打包：组装 build/tRequest.app（direct）或 build/tRequest-store.app（store）并做 ad-hoc 签名。
+#
+# 用法: bash scripts/build-app.sh [--variant direct|store]
+#   --variant direct（默认）: 非沙盒直发变体，产物 build/tRequest.app（无 app-sandbox；更新器照常编译）。
+#   --variant store:          App Store 沙盒变体，编译注入 `-D TREQUEST_STORE`（更新器整块裁剪），
+#                             签名带 tRequest.entitlements（app-sandbox + network.client + user-selected + bookmarks），
+#                             产物 build/tRequest-store.app。
 #
 # ⚠️ 开发构建 vs 发布构建（别混）：
-#   - 本脚本（build-app.sh）= 本机调试用：ad-hoc 签名（`-`）、**不开 App Sandbox**、只出当前架构。
-#     沙盒里的 App 读不了任意路径；而调试时常用 `TREQUEST_PROJECT_PATH=/some/dir` 指定项目目录，
-#     没开沙盒才不会被沙盒挡住。要测沙盒行为/发布包请用 scripts/make-release.sh：
-#     它用 Apple Development 证书 + tRequest.entitlements（App Sandbox 开启）签名，
-#     沙盒下只能用「用户选择」的目录（NSOpenPanel / 用户授权）访问项目。
-#   - 产物：build/tRequest.app（Contents/MacOS/tRequest、Contents/Info.plist、Contents/Resources/、PkgInfo）。
+#   - 本脚本（build-app.sh）= 本机调试用：ad-hoc 签名（`-`）、只出当前架构。
+#     direct 不带沙盒（调试时常用 `TREQUEST_PROJECT_PATH=/some/dir` 指定项目目录，没开沙盒才不会被挡住）；
+#     store 带沙盒（按 App Store 约束跑：数据落在 ~/Library/Containers/io.github.gabinlin1990.trequest/）。
+#     要测正式发布包签名（Apple Development + Hardened Runtime + 无 get-task-allow）请用 scripts/make-release.sh。
+#   - 产物（direct）：build/tRequest.app（Contents/MacOS/tRequest、Contents/Info.plist、Contents/Resources/、PkgInfo）。
+#   - 产物（store）： build/tRequest-store.app（同结构；Info.plist 的 TRequestVariant = store）。
 #
 # 工具链：默认工具链是 CommandLineTools 时也能编，但 CommandLineTools 的 swift 对
 # SwiftUI 代码会报误判（如 Sources/TRequestApp/SidebarView.swift 的 @State 赋值报
@@ -17,9 +23,32 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+VARIANT="direct"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --variant)
+      [ -n "${2:-}" ] || { echo "--variant 需要一个值（direct|store）" >&2; exit 2; }
+      VARIANT="$2"; shift 2 ;;
+    --variant=*) VARIANT="${1#*=}"; shift ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    *) echo "未知参数：$1（--help 查看用法）" >&2; exit 2 ;;
+  esac
+done
+case "$VARIANT" in
+  direct|store) ;;
+  *) echo "错误：未知变体 --variant $VARIANT（可选 direct | store）" >&2; exit 2 ;;
+esac
+echo "==> 变体: ${VARIANT}"
+
 APP_NAME="tRequest"
 EXECUTABLE_NAME="TRequestApp"
-APP_DIR="build/${APP_NAME}.app"
+if [ "$VARIANT" = "store" ]; then
+  APP_DIR="build/${APP_NAME}-store.app"
+  ENTITLEMENTS="tRequest.entitlements"
+else
+  APP_DIR="build/${APP_NAME}.app"
+  ENTITLEMENTS="Config/tRequest.direct.entitlements"
+fi
 CONTENTS_DIR="${APP_DIR}/Contents"
 
 if [[ -z "${DEVELOPER_DIR:-}" ]]; then
@@ -32,10 +61,16 @@ if [[ -z "${DEVELOPER_DIR:-}" ]]; then
 fi
 echo "==> DEVELOPER_DIR=${DEVELOPER_DIR:-$(xcode-select -p)}"
 
-echo "==> swift build -c release"
-swift build -c release
+echo "==> swift build -c release（${VARIANT}）"
+if [ "$VARIANT" = "store" ]; then
+  swift build -c release -Xswiftc -DTREQUEST_STORE
+  BIN_DIR="$(swift build -c release -Xswiftc -DTREQUEST_STORE --show-bin-path)"
+else
+  swift build -c release
+  BIN_DIR="$(swift build -c release --show-bin-path)"
+fi
 
-BIN_PATH="$(swift build -c release --show-bin-path)/${EXECUTABLE_NAME}"
+BIN_PATH="${BIN_DIR}/${EXECUTABLE_NAME}"
 if [[ ! -x "${BIN_PATH}" ]]; then
   echo "找不到可执行文件：${BIN_PATH}" >&2
   exit 1
@@ -56,9 +91,12 @@ if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "${CONTENTS_DIR}/I
   echo "Info.plist 的 CFBundleIconFile 不是 AppIcon" >&2
   exit 1
 fi
+# 变体标记写进构建产物 Info.plist（运行时诊断用；真判断走编译条件，见 TRequestCore/App/AppVariant.swift）。
+/usr/libexec/PlistBuddy -c "Add :TRequestVariant string ${VARIANT}" "${CONTENTS_DIR}/Info.plist" >/dev/null 2>&1 \
+  || /usr/libexec/PlistBuddy -c "Set :TRequestVariant ${VARIANT}" "${CONTENTS_DIR}/Info.plist"
 
-echo "==> codesign (ad-hoc，开发用，不开沙盒)"
-codesign --force --sign - --timestamp=none "${APP_DIR}"
+echo "==> codesign (ad-hoc，开发用，${VARIANT} 变体)"
+codesign --force --sign - --timestamp=none --entitlements "${ENTITLEMENTS}" "${APP_DIR}"
 codesign --verify --verbose "${APP_DIR}"
 
 echo "==> 检查签名"
@@ -68,9 +106,36 @@ if ! grep -q "^Signature=adhoc" <<<"${SIGN_INFO}"; then
   printf '%s\n' "${SIGN_INFO}" >&2
   exit 1
 fi
-if grep -q "com.apple.security.get-task-allow\|com.apple.security.app-sandbox" <(codesign -d --entitlements - "${APP_DIR}" 2>&1 || true); then
-  echo "签名校验失败：开发用 ad-hoc 包不应带沙盒 / get-task-allow entitlements" >&2
+SIGN_ENTITLEMENTS="$(codesign -d --entitlements - "${APP_DIR}" 2>&1 || true)"
+if grep -q "com.apple.security.get-task-allow" <<<"${SIGN_ENTITLEMENTS}"; then
+  echo "签名校验失败：开发用 ad-hoc 包不应带 get-task-allow" >&2
   exit 1
+fi
+if [ "$VARIANT" = "store" ]; then
+  # store：必须有 app-sandbox + network.client（tRequest 是 API 客户端，联网是核心功能）
+  for key in com.apple.security.app-sandbox com.apple.security.network.client com.apple.security.files.user-selected.read-write com.apple.security.files.bookmarks.app-scope; do
+    if ! grep -q "$key" <<<"${SIGN_ENTITLEMENTS}"; then
+      echo "签名校验失败：store 变体 entitlements 缺少 ${key}（检查 ${ENTITLEMENTS}）" >&2
+      exit 1
+    fi
+  done
+  # 更新器入口必须已在编译期裁剪
+  STORE_BINARY="${CONTENTS_DIR}/MacOS/${APP_NAME}"
+  if [ -n "$(nm "${STORE_BINARY}" 2>/dev/null | grep -E 'AppUpdaterSupport' || true)" ]; then
+    echo "签名校验失败：store 变体二进制仍含 AppUpdaterSupport 符号（检查 -D TREQUEST_STORE 与 #if !TREQUEST_STORE）" >&2
+    exit 1
+  fi
+  STORE_UPDATER_STRINGS="$(strings "${STORE_BINARY}" | grep -E 'tRequest-appcast-v1|gabinlin1990/tRequest/releases' || true)"
+  if [ -n "${STORE_UPDATER_STRINGS}" ]; then
+    echo "签名校验失败：store 变体二进制仍含更新源 / 签名域字符串" >&2
+    printf '%s\n' "${STORE_UPDATER_STRINGS}" | head -5 >&2
+    exit 1
+  fi
+else
+  if grep -q "com.apple.security.app-sandbox" <<<"${SIGN_ENTITLEMENTS}"; then
+    echo "签名校验失败：direct 变体不应带 app-sandbox（检查 ${ENTITLEMENTS}）" >&2
+    exit 1
+  fi
 fi
 
 if [[ ! -x "${CONTENTS_DIR}/MacOS/${APP_NAME}" ]]; then
@@ -78,4 +143,4 @@ if [[ ! -x "${CONTENTS_DIR}/MacOS/${APP_NAME}" ]]; then
   exit 1
 fi
 
-echo "==> 完成：${APP_DIR}"
+echo "==> 完成（${VARIANT}）：${APP_DIR}"

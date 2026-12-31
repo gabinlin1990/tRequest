@@ -10,14 +10,16 @@ The interface ships in **English / Simplified Chinese** (Settings → Language: 
 
 - Requirements: macOS 14 or later (the release build runs on both Apple silicon and Intel).
 - Download `tRequest-<version>.zip` from [GitHub Releases](https://github.com/gabinlin1990/tRequest/releases), unzip it, and drag `tRequest.app` into Applications.
-- Release builds are signed with an **Apple Development certificate** with Hardened Runtime enabled and are **not notarized by Apple**. On first launch, right-click `tRequest.app` in Applications and choose **Open** (or go to System Settings → Privacy & Security and click **Open Anyway**). After that, a normal double-click works.
+- Release builds are the **direct variant** (non-sandboxed, with in-app updates), signed with an **Apple Development certificate** with Hardened Runtime enabled, and are **not notarized by Apple**. On first launch, right-click `tRequest.app` in Applications and choose **Open** (or go to System Settings → Privacy & Security and click **Open Anyway**). After that, a normal double-click works.
+- There is also a **store variant** (App Store sandbox candidate: App Sandbox + network entitlement, updater compiled out) that is only packaged locally and never published to GitHub; both variants share the same bundle id, so don't install both on one Mac. See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for builds, packaging, and old-data migration.
 - The app makes no network calls other than the requests you send and update checks. No accounts, no telemetry.
 
 You can also run it from source (Xcode 16 or later):
 
 ```bash
 swift build                      # compile
-bash scripts/build-app.sh        # assemble build/tRequest.app (local debugging; ad-hoc signed, no sandbox)
+bash scripts/build-app.sh        # assemble build/tRequest.app (direct, local debugging; ad-hoc signed, no sandbox)
+bash scripts/build-app.sh --variant store   # assemble build/tRequest-store.app (store sandbox variant, no updater)
 open Package.swift               # or open Package.swift in Xcode → scheme TRequestApp → ⌘R
 ```
 
@@ -99,6 +101,7 @@ Not done / not planned: RPA, load testing, cloud sync, online collaboration, cro
 - Roadmap and to-dos: `docs/ROADMAP.md`
 - Release notes (user-facing): `docs/RELEASE_NOTES.md`
 - Release and updates (signing / packaging / appcast): `docs/RELEASE.md`
+- Dual-variant distribution (direct non-sandbox / store sandbox, old sandbox data migration): `docs/DISTRIBUTION.md`
 - Notarization assessment (Developer ID / decision pending): `docs/NOTARIZATION.md`
 - gRPC assessment (conclusion: not now): `docs/GRPC.md`
 - CI and static checks: `docs/CI.md`
@@ -198,7 +201,7 @@ Xcode 16 or later. There is no `.xcodeproj` in the repo — Xcode reads the root
 1. **Open the project**: double-click `Package.swift` at the repo root in Finder, or run `open -a Xcode .` from the repo directory in a terminal.
 2. **Run the app**: pick the `TRequestApp` scheme in the Xcode toolbar and press **⌘R**. Once it builds, the main window appears — a normal tRequest window (menu bar says tRequest, bundle id `io.github.gabinlin1990.trequest`).
 3. **Run the tests**: pick the `tRequest-Package` scheme and press **⌘U**.
-4. **(Optional) Package a double-clickable `tRequest.app`**: run `bash scripts/build-app.sh` in a terminal; the result lands in `build/tRequest.app`. Only needed if you want to copy it to `/Applications` or hand it to someone — for day-to-day development step 2 is enough.
+4. **(Optional) Package a double-clickable `tRequest.app`**: run `bash scripts/build-app.sh` in a terminal; the result lands in `build/tRequest.app` (direct variant). Add `--variant store` for the store sandbox variant (result: `build/tRequest-store.app`). Only needed if you want to copy it to `/Applications` or hand it to someone — for day-to-day development step 2 is enough.
 
 If `swift test` in a terminal complains about missing XCTest, or `xed` / `xcodebuild` says "requires Xcode", the system default is still CommandLineTools — run this once:
 
@@ -213,8 +216,10 @@ swift build                 # compile
 swift test                  # run unit tests
 bash scripts/test.sh        # compile + all tests (must pass before committing)
 bash scripts/lint.sh        # static checks (secrets / banned patterns / script syntax / workflow YAML)
-bash scripts/build-app.sh   # assemble build/tRequest.app (local ad-hoc signed, no sandbox, for development)
-bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # release build: build/release/tRequest-<version>.zip + appcast.json (see docs/RELEASE.md)
+bash scripts/build-app.sh   # assemble build/tRequest.app (direct, local ad-hoc signed, no sandbox, for development)
+bash scripts/build-app.sh --variant store   # assemble build/tRequest-store.app (store sandbox variant, no updater)
+bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # direct release build: build/release/tRequest-<version>.zip + appcast.json (see docs/RELEASE.md)
+bash scripts/make-release.sh --variant store --notes-file docs/RELEASE_NOTES.md   # store local-only zip: build/store-release/tRequest-<version>-store.zip (no appcast, no publish)
 bash scripts/bench.sh       # performance benchmark: memory / CPU / response time (--headless skips GUI scenarios)
 bash scripts/release.sh --dry-run   # one-shot release preview (bumps version / archives notes / builds / pushes; see docs/RELEASE.md)
 ```
@@ -293,7 +298,7 @@ Behavior guarantees:
 - **Inheritance**: collection / group variables, default headers, and default auth apply per the inheritance rules (same as the Collection Runner window).
 - **Credentials**: read from the user-level vault (the same one the GUI uses, `~/Library/Application Support/tRequest/vault/`, master key still in the Keychain); OAuth2 / Custom HTTP credentials refresh their token before the run.
 - **Entry interception**: the process only takes the CLI path when the first argument is `run` / `--version` / `--help` / `-h` / `help` / `version`; no arguments (Finder / Xcode ⌘R), Finder's `-psn_…`, and `--self-test` behave as before (GUI / headless self-test).
-- **Sandbox**: the local dev build (`scripts/build-app.sh`, ad-hoc, no sandbox) and `.build/debug/TRequestApp` can run the CLI directly; the official release package is an App Sandbox build, where CLI file access to user directories is restricted by the sandbox (ship the CLI with the unsandboxed / dev build).
+- **Sandbox**: direct dev / release builds (`scripts/build-app.sh`, `make-release.sh --variant direct`, non-sandboxed) and `.build/debug/TRequestApp` can run the CLI directly; the store variant (`--variant store`) is an App Sandbox build, where CLI file access to user directories is restricted by the sandbox (ship the CLI with the unsandboxed direct build).
 
 ## Updater (AppUpdater)
 
@@ -307,6 +312,7 @@ In-app updates use the self-maintained [AppUpdater](https://github.com/gabinlin1
   - **No automatic check at launch by default** (launch makes no network calls: the first network use initialises CFNetwork and was measured at about +30 MB on a cold start — see `docs/MEMORY.md` §5.3). Once you turn on "Check for updates automatically" in Settings, it calls `autoCheckIfDue()` 1.5 seconds after launch (at most one automatic check per 24 hours; silent if up to date or on failure). First run writes "don't auto-check" into the preference snapshot (`autoRemindersDisabled` in `tRequest.update.preferences.v1`).
   - Settings (⌘,) → Updates: the "Check for updates automatically" switch (**off by default**; turning it on takes effect on the next launch, turning it off stops automatic checks, manual checks always work), the current version, and a Check Now button. Preferences are stored in `UserDefaults` under `tRequest.update.preferences.v1`, last check time under `tRequest.update.lastCheckedAt` (both managed by AppUpdater's `UpdatePreferencesStore` / config prefix `tRequest.update`).
 - **Dependency debugging (DEBUG builds only)**: `-TREQUESTAppcastURL http://127.0.0.1:.../appcast.json` points at a local fake feed (loopback addresses only); local ad-hoc builds (`build-app.sh`) may install an equally ad-hoc new build in DEBUG. Release builds stay fail-closed.
+- **Direct variant only**: the store variant (`-D TREQUEST_STORE`) compiles out `UpdateSupport.swift` together with the menu item, Settings section, and launch auto-check — no update entry points, no update checks (see `docs/DISTRIBUTION.md`).
 - `Config/Info.plist` needs no `SUFeedURL` (all update parameters live in code). Signing / appcast / uploading are covered in `docs/RELEASE.md`.
 
 ## Open source and license

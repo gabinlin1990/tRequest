@@ -1,7 +1,10 @@
 import SwiftUI
 import AppKit
 import TRequestCore
+// store 变体（-D TREQUEST_STORE）：不带更新器 UI（设置「更新」区整段不编译，见下）。
+#if !TREQUEST_STORE
 import AppUpdaterUI
+#endif
 
 /// 设置窗口（⌘,）。只放界面层 / 本机偏好，不动项目数据。
 @MainActor
@@ -19,6 +22,8 @@ struct SettingsView: View {
     @StateObject private var networkModel = NetworkSettingsModel()
     /// 更新区状态：版本号、标签、手动检查入口（自动检查开关读写 AppUpdater 的偏好
     /// `tRequest.update.preferences.v1` 的 `autoRemindersDisabled` 反向；默认关，见 `AppUpdaterSupport`）。
+    /// store 变体（-D TREQUEST_STORE）整块不编译。
+    #if !TREQUEST_STORE
     @StateObject private var updater: UpdaterSettingsModel
     /// 「自动检查更新」开关当前值（默认关：启动不联网检查，见 `AppUpdaterSupport.prepareAutoCheckPreference`）。
     @State private var autoCheckEnabled = AppUpdaterSupport.isAutoCheckEnabled()
@@ -26,6 +31,7 @@ struct SettingsView: View {
     init() {
         _updater = StateObject(wrappedValue: UpdaterSettingsModel(controller: AppUpdaterSupport.shared))
     }
+    #endif
 
     var body: some View {
         Form {
@@ -47,6 +53,7 @@ struct SettingsView: View {
             }
             cookieSection
             NetworkSettingsSection(model: networkModel)
+            #if !TREQUEST_STORE
             Section(L10n.t("更新", "Updates")) {
                 Toggle(updater.autoCheckLabel, isOn: Binding(
                     get: { autoCheckEnabled },
@@ -70,8 +77,10 @@ struct SettingsView: View {
                     }
                 }
             }
+            #endif
             Section(L10n.t("关于", "About")) {
                 LabeledContent("Bundle ID", value: Bundle.main.bundleIdentifier ?? "—")
+                LabeledContent(L10n.t("分发变体", "Distribution"), value: AppVariant.current.rawValue)
             }
         }
         .formStyle(.grouped)
