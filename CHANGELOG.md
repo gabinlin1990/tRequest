@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+### Insomnia 导入：只 `require` 脚本沙箱内置模块的脚本不再整段跳过（`chore/insomnia-require`）
+
+0.4 给脚本沙箱加了 `require` 白名单（`ScriptStdlib.moduleNames`：`crypto-js` / `crypto` / `assert` / `url` / `jsonpath` / `querystring`，见 `docs/SECURITY.md` 白名单表）；Insomnia 导入之前只要脚本里出现 `require(` 就整段跳过，现在只跳过真正跑不了的。
+
+**1. 静态判定（新 `Sources/TRequestCore/Insomnia/InsomniaScriptAnalysis.swift`：`InsomniaScriptAnalyzer.analyze(_:) -> InsomniaScriptCompatibility`）**
+- 照搬（`.importable(modules:)`）：纯 JS，或只 `require` 白名单模块的脚本。`require('x')` / `require("x")` / ``require(`x`)`` 字面量参数；`node:` 前缀剥掉再和白名单匹配（与 `ScriptStdlib` 的 `requireModule` 一致，`require('node:crypto')` → `crypto`）；多个模块按首次出现顺序去重记下；脚本 CRLF→LF 照旧。
+- 跳过 + warning（`.incompatible(reason)`，warning 括号里写明原因）：非白名单模块（`fs` / `lodash` / `child_process` / 相对路径 / `insomnia-environment`… → 「require('lodash') 不在沙箱内置模块白名单（crypto-js / crypto / assert / url / jsonpath / querystring）」）；动态 `require`（`require(name)` / `require('a' + 'b')` / 无参 / 带插值的模板字符串 / 未闭合字符串 / `require.resolve(...)` / `const r = require` → 「动态 require：只能 require('模块名') 字面量…」）；`insomnia.*`（含解构 `const { environment } = insomnia`）、`module.exports`、`__dirname`、`__filename`（前缀沿用「用到了 Insomnia / Node 专属 API（insomnia.* / module.exports / __dirname / __filename）」）。同一脚本多处问题时按出现顺序报第一处。
+- 最小 JS 词法（`InsomniaScriptAnalyzer.tokenize`）后再判定：`//` 与 `/* */` 注释、字符串 / 模板字符串、正则字面量（按前一个 token 区分除号，`a / b` 不误认成正则）里的 `require` / `insomnia` 不算；整词匹配（`myrequire(` / `requireX` 不算）；`foo.require(...)` 属性访问、对象字面量键名 `{ insomnia: 1 }` 不算。不执行脚本、不校验语法。
+- 局限（刻意）：静态判定只拦「静态可看出来」的东西。放行的脚本如果还有运行时问题（语法错误、用了沙箱没有的 Node 全局如 `process` / `Buffer` / `setTimeout`、依赖宿主对象结构），导入时不报错，发送 / 测试时由 `ScriptEngine` 报错。白名单本身没变（`docs/SECURITY.md` 不改）。
+- 导入 warning：照搬的脚本仍发「已按原样导入」；用到内置模块时写「…前置脚本已按原样导入（使用沙箱内置模块：crypto-js, crypto；只提供 request / env / context / console 等沙箱接口，insomnia.* API 不可用）」。`InsomniaImporter.usesInsomniaOnlyAPI(_:)` 保留，语义变为 `!analyze(script).isImportable`（`InsomniaScriptAnalysisTests` 校验等价）。
+
+**2. 接线（`Sources/TRequestCore/Insomnia/InsomniaImporter.swift`）**
+- 删掉旧 `usesInsomniaOnlyAPI` 的 5 个 `contains` token；`mapScripts` 前置 / 后置脚本改走 `applyScript(_:phase:sandboxObjects:label:ctx:assign:)`：照搬（`.importable`，把脚本写进 `preRequestScript` / `postResponseScript`）或跳过 + 原因 warning。前置 / 后置的 warning 文案与原来只差括号里的具体原因。
+
+**测试**：新 `Tests/TRequestCoreTests/InsomniaScriptAnalysisTests.swift` **16 项**（白名单 6 个模块各自可导入含单 / 双引号与括号内空白；`node:` 前缀剥掉再匹配且不能把 `node:fs` 洗白；多模块顺序去重；注释 / 字符串 / 模板字符串 / 正则里的 `require`、`insomnia` 不算；除号斜杠后面的真 `require` 仍被看见；非白名单与相对路径跳过；动态 `require` 各种形态；`insomnia.*`（含解构）、`module.exports`、`__dirname`、`__filename` 仍跳过；属性访问 / 对象键 / 标识符子串不误判；`usesInsomniaOnlyAPI` 等价；导入接线（照搬脚本 CRLF→LF + 各 warning 文案 + 各原因跳过）；端到端：导入出的前置 HmacSHA256 签名 + 后置 `crypto-js` + `node:crypto` + `assert` 的 `pm.test` 直接丢给 `ScriptEngine.runPreRequest` / `runPostResponse` 跑通、签名头 / 环境变量正确、断言通过）。既有 `InsomniaImporterTests` 32 项未改仍全绿。Core 1523 → **1539**（+16），App 550 不变，总 2073 → **2089**。
+**验证**：worktree `bash scripts/test.sh` 2089/2089 绿（Core 1539 + App 550，79 s）；`bash scripts/lint.sh` 严重失败 0 / 告警 0；`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-ins2-dd build` BUILD SUCCEEDED 0 warning。未启动 GUI、未动 `build/tRequest.app`、未改 App 源码 / `scripts/*`。
+**文档**：本 CHANGELOG、`README.md` / `README.en.md` Insomnia 导入条目（补脚本规则）、`docs/ARCHITECTURE.md` §0 目录树 `Insomnia/` 行、`docs/ROADMAP.md` Insomnia 导入行。`docs/SECURITY.md` 白名单没变，不改。
+
 ### 内存优化二期：响应文本按可见行虚拟化 + 落盘按需读 + 换模式不重建（`perf/render-virtualize`）
 
 用户反馈（2026-12-31 11:45）：「不能应用流式加载来压内存占用吗？还有用完就释放或者暂存到硬盘或者 mmap 之类的技术吗」。复测与数字见 `docs/bench/REPORT-20261231-r3.md`（上一轮 `perf/memory-fix` / `REPORT-20261231-r2.md` 的 32,000 字符上限 +「显示全部」方案被替换）。

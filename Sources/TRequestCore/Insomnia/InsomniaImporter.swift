@@ -766,11 +766,36 @@ public enum InsomniaImporter {
 
     // MARK: - 脚本
 
-    /// Insomnia 专属 / Node 专属 API：tRequest 的脚本沙箱（request / env / context / console 等）没有这些，
-    /// 原样导入会在发送时抛错，所以整段跳过并 warning。
+    /// 脚本里有没有 tRequest 脚本沙箱（request / env / context / console 等）提供不了的东西：
+    /// Insomnia 宿主 API（`insomnia.*`）、Node 专属（`module.exports` / `__dirname` / `__filename`）、
+    /// 不在白名单的模块或动态 `require`。判定细节见 `InsomniaScriptAnalyzer`。
+    ///
+    /// **白名单 `require` 不算**：`require('crypto-js')` 这类只用沙箱内置模块（`ScriptStdlib.moduleNames`）
+    /// 的脚本可以照搬，所以以前「含 `require(` 就整段跳过」的规则已改成按模块名判定。
     static func usesInsomniaOnlyAPI(_ script: String) -> Bool {
-        let tokens = ["insomnia.", "require(", "module.exports", "__dirname", "__filename"]
-        return tokens.contains { script.contains($0) }
+        !InsomniaScriptAnalyzer.analyze(script).isImportable
+    }
+
+    /// 一条已规整（CRLF→LF）的脚本：按静态分析结果照搬或跳过 + warning。
+    private static func applyScript(
+        _ script: String,
+        phase: String,
+        sandboxObjects: String,
+        label: String,
+        ctx: Collector,
+        assign: (String) -> Void
+    ) {
+        switch InsomniaScriptAnalyzer.analyze(script) {
+        case .importable(let modules):
+            assign(script)
+            if modules.isEmpty {
+                ctx.warn("请求「\(label)」的\(phase)脚本已按原样导入（只提供 \(sandboxObjects) 等沙箱接口，insomnia.* API 不可用）")
+            } else {
+                ctx.warn("请求「\(label)」的\(phase)脚本已按原样导入（使用沙箱内置模块：\(modules.joined(separator: ", "))；只提供 \(sandboxObjects) 等沙箱接口，insomnia.* API 不可用）")
+            }
+        case .incompatible(let reason):
+            ctx.warn("请求「\(label)」的\(phase)脚本用到了 Insomnia / Node 专属 API（\(reason.summary)）：tRequest 脚本沙箱不提供，未导入")
+        }
     }
 
     private static func mapScripts(_ dict: [String: Any], request: inout APIRequest, label: String, ctx: Collector) {
@@ -810,20 +835,14 @@ public enum InsomniaImporter {
 
         if !preScripts.isEmpty {
             let script = normalizedScript(preScripts.joined(separator: "\n\n"))
-            if usesInsomniaOnlyAPI(script) {
-                ctx.warn("请求「\(label)」的前置脚本用到了 Insomnia / Node 专属 API（insomnia.* / require / module.exports）：tRequest 脚本沙箱不提供，未导入")
-            } else {
-                request.preRequestScript = script
-                ctx.warn("请求「\(label)」的前置脚本已按原样导入（只提供 request / env / context / console 等沙箱接口，insomnia.* API 不可用）")
+            applyScript(script, phase: "前置", sandboxObjects: "request / env / context / console", label: label, ctx: ctx) {
+                request.preRequestScript = $0
             }
         }
         if !postScripts.isEmpty {
             let script = normalizedScript(postScripts.joined(separator: "\n\n"))
-            if usesInsomniaOnlyAPI(script) {
-                ctx.warn("请求「\(label)」的后置脚本用到了 Insomnia / Node 专属 API（insomnia.* / require / module.exports）：tRequest 脚本沙箱不提供，未导入")
-            } else {
-                request.postResponseScript = script
-                ctx.warn("请求「\(label)」的后置脚本已按原样导入（只提供 response / request / env / context / console 等沙箱接口，insomnia.* API 不可用）")
+            applyScript(script, phase: "后置", sandboxObjects: "response / request / env / context / console", label: label, ctx: ctx) {
+                request.postResponseScript = $0
             }
         }
     }
