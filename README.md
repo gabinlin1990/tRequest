@@ -22,7 +22,7 @@ less install.sh && bash install.sh
 ```
 
 - 默认装到 `/Applications/tRequest.app`（当前用户没有写权限时自动回退 `~/Applications/tRequest.app`）；下载优先 GitHub Releases，失败且配置了 Gitee 镜像时回退 Gitee。`--install-dir` / `--local-zip` / `--source` / `--dry-run` 等参数、校验方式、覆盖安装与回滚说明见 [docs/INSTALL.md](docs/INSTALL.md)。
-- **旧 Release 资产的超时**：GitHub Releases 上已发布的 v0.1.0 里的 `install.sh` 还是旧版（下载 `--max-time 300`，20–30 KB/s 慢链路会超时）。仓库脚本已加固（15 分钟上限 + 低速判定 + 退避重试 + 断点续传），下次发版生效；在那之前慢链路请改用手动安装（下载 zip 后 `bash install.sh --local-zip <zip>` 或拖进「应用程序」）。
+- **慢链路**：v0.1.1 起 Release 里的 `install.sh` 已加固（下载最长等 15 分钟 + 低速判定 + 退避重试 + 断线续传），20–30 KB/s 的慢链路也能装完；只有 v0.1.0 那份旧资产还是 `--max-time 300`，请始终用 `releases/latest/download/install.sh`。
 - 系统要求：macOS 14 或更新版本（发布包同时支持 Apple 芯片与 Intel）。
 - 手动安装（不跑脚本）：从 [GitHub Releases](https://github.com/gabinlin1990/tRequest/releases) 下载 `tRequest-<版本>.zip`，解压后把 `tRequest.app` 拖进「应用程序」；发布包用 **Apple Development 证书**签名并启用 Hardened Runtime、**未做 Apple 公证**，首次打开请在「应用程序」里对 `tRequest.app` **右键 → 打开**（或到「系统设置 → 隐私与安全性」点「仍要打开」），之后正常双击即可。也可以用安装脚本装本地 zip：`bash install.sh --local-zip ~/Downloads/tRequest-<版本>.zip`。
 - 从旧沙盒版切换：先退出旧版再跑一行安装；旧包第一次换成 direct 版时可能仍要放行一次（右键 → 打开），之后不再出现；direct 首次启动会把旧沙盒容器里的偏好与 `vault/` 自动迁移过来（见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)）。

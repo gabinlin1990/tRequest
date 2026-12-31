@@ -195,6 +195,15 @@ curl -fsSL https://github.com/gabinlin1990/tRequest/releases/latest/download/ins
 - [x] 决定要不要 Gitee 镜像：本次（v0.1.0）**不镜像**，只发 GitHub（`GITEE_REPO=""`，`appcast.json` 无 `zipMirrors`、`install.sh` 无 Gitee 回退）；以后要镜像由用户建仓后填 `GITEE_REPO`、放 `~/.config/trequest/gitee-token`、确认 SSH 可推
 - [x] 确认首个版本号：用户定首次公开版本 = `0.1.0`（`Config/Info.plist` `0.1.0` build 1）
 
+### 发布历史（Release 资产核对）
+
+| 版本 | 日期 | release 提交 / tag | Release | `tRequest-<版本>.zip` | `appcast.json` | `install.sh` | Gitee |
+|---|---|---|---|---|---|---|---|
+| 0.1.0 | 2026-12-31 | `6fbbf7b` / `v0.1.0` | [v0.1.0](https://github.com/gabinlin1990/tRequest/releases/tag/v0.1.0) | 10,709,869 B · `d8cd532dc2a9…cdbb6e7` | 12,922 B · `f994e9907f41…4ec22f2e` | 21,710 B · `f07f4e883d0d…68368eb54`（`--max-time 300`） | 未镜像 |
+| 0.1.1 | 2027-01-01 | `5d7a4f0` / `v0.1.1` | [v0.1.1](https://github.com/gabinlin1990/tRequest/releases/tag/v0.1.1) | 10,758,377 B · `ca2b42b9b8b2e038759b3f1d41ffcc8ecd64ffc15e3df50a68b0bafe0781f7fd` | 9,413 B · `d709b87e60dbb33fe2e726972a4a283f2e667992f342ee24c928fa9e8ee25d06` | 28,903 B · `1d31c33cf36b853dbdca510aaf8dbfc1e6632b5a2211718e2b89c2cf8b9821ba`（`--max-time 900` 加固版） | 未镜像 |
+
+核对方法：`gh api repos/gabinlin1990/tRequest/releases/tags/v<版本>` 的资产 `digest` 与上表 sha256 一致；`appcast.json` 用 `scripts/appcast-public-key.txt` Ed25519 验签；细节见 `CHANGELOG.md` 对应版本段与 `~/alma/scratch/trequest-v0.1.1-release/`。
+
 ## 7) Developer ID 公证（评估，待用户定）
 
 现在**不公证**（见开头与 §5）。要不要做、`scripts/make-release.sh` 要改哪几处、成本与 Gatekeeper 体验对比写在 [NOTARIZATION.md](NOTARIZATION.md)——结论是维持现状，升级到 Developer ID + 公证由用户确认后再做。
