@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/json-tree` + `feat/local-history` 合入后：响应体 JSON 树状视图、本地版本历史库 + 撤掉 Git 面板 UI 已落地）· 单测：`scripts/test.sh` 1957 项全绿（Core 1476 + App 481）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/script-stdlib` + `feat/json-tree` + `feat/local-history` 合入后：脚本沙箱内置模块 + 安全 require 白名单、响应体 JSON 树状视图、本地版本历史库 + 撤掉 Git 面板 UI 已落地）· 单测：`scripts/test.sh` 1991 项全绿（Core 1510 + App 481）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`，手动验收清单见 [MANUAL-QA.md](MANUAL-QA.md)，gRPC / 公证评估见 [GRPC.md](GRPC.md) / [NOTARIZATION.md](NOTARIZATION.md)。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -79,11 +79,12 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 52,900 行（`Sources/` 157 个 Swift 文件），1957 个 XCTest（Core 1476 + App 481）。
+代码约 54,200 行（`Sources/` 158 个 Swift 文件），1991 个 XCTest（Core 1510 + App 481）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
 | 响应体 JSON 树状视图（0.4） | `TRequestApp/JSONTreeSupport.swift`（`JSONTreeParser` 严格 RFC 8259 自写解析器 + `JSONTreeLenientPreprocessor` 宽松回退（注释 / 尾随逗号）/ `JSONTreeValue` / `JSONTreeDocument` / `JSONTreeFormat`（路径 `$.data.items[0].name`、复制值、双语摘要）/ `JSONTreeViewModel`（展开折叠、全部展开折叠、数组 50 分页、节点上限 50,000 截断、搜索、按 id 复制））+ `JSONTreeViews.swift`（SwiftUI LazyVStack 扁平行：工具条 / 非标 JSON 提示条 / 行交互 / 右键菜单 / 页脚）+ `AppModel` 的 `ResponseTreeState` / `loadResponseTree()`（`Task.detached` 后台解析 + 代次防竞态，2 MB 字节上限 / 200,000 字符上限）+ `ResponsePanelView` 的「树状」分段（JSON：树状 / Pretty / Raw，默认仍 Raw）；`JSONTreeTests` 35 项；详见 `docs/ARCHITECTURE.md` §17 | `feat/json-tree` |
+| 脚本沙箱内置模块 + 安全 require（0.4） | `TRequestCore/Scripting/ScriptStdlib.swift`：`require()` 白名单 6 个内置模块（`crypto-js` CryptoJS 子集 / `crypto` Node 子集 / `assert` / `url` / `jsonpath` / `querystring`）+ 7 个宿主运算桥接操作（CryptoKit SHA256·SHA512·HMAC + Insecure.MD5·SHA1、`SecRandomCopyBytes`、`URLComponents`、`JSONPath.values`）；未知 / 危险模块抛错并列出可用模块；4 MiB 摘要输入 / 8 MiB JSONPath / 1 MiB randomBytes 上限；`ScriptStdlibTests` 34 项（总 1991）；详见 CHANGELOG 与 `docs/SECURITY.md` 白名单表 | `feat/script-stdlib` |
 | 本地版本历史 + 撤掉 Git 面板 UI（0.3） | `TRequestCore/Versions/`（`VersionHistoryStore` / `VersionLineDiff` / 模型；`.trequest/versions/` 内容寻址 blob + 快照清单、自动保存合并、保留 GC、孤儿 blob、LCS 行级 diff、预检 + 恢复前快照的恢复）+ `AppModel+VersionHistory.swift`（打开 / 自动保存 / ⌘S / 集合动作 / 删除前 / 撤销 / 环境触发）+ `VersionHistorySupport.swift` + `VersionHistoryViews.swift`（⇧⌘G 版本历史窗口 + 侧栏版本历史条）；删除 Git 面板 UI 三文件与 `GitAppModelTests`（Core Git 保留）；Core +30 / App 22 项测试（总 1922）；详见 CHANGELOG | `feat/local-history` |
 | 首次引导 / 欢迎页 / 最近项目（0.3） | `TRequestApp/WelcomeSupport.swift`（`RecentProject` / `RecentProjectsStore` UserDefaults `recentProjects` 最多 5 条 / `WelcomeSupport.recentsState` / `OnboardingPolicy` `onboardingSeen` / `OnboardingContent` 4 页双语）+ `WelcomeView.swift`（欢迎页）+ `OnboardingView.swift`（`OnboardingSheet` 520×420）+ `AppModel(preferences:)`（`presentOnboardingIfNeeded` / `showOnboarding` / `dismissOnboarding(markSeen:)` / `openRecentProject` / `apply(store:)` 记最近项目）+ 帮助菜单「入门引导」「最近项目」；`WelcomeOnboardingTests` 23 项；详见 CHANGELOG 与 `docs/ARCHITECTURE.md` §0 | `feat/onboarding` |
 | 保存响应示例（0.3） | `TRequestCore/Examples/`（`ResponseExample` / `ResponseExampleBuilder` / `ResponseExampleManager`）+ App「保存为示例」按钮与「示例」tab（`ResponseExampleSupport.swift`）+ OpenAPI 导出响应示例；详见 `docs/ARCHITECTURE.md` §16 | `feat/saved-examples` |
@@ -163,6 +164,7 @@
 | ✅ 前置脚本（改参数 / 头 / 调凭证）与后置脚本（提取响应字段写 `context`） | P0 | PRD §5 · 架构§3 |
 | ✅ 断言：状态码、JSONPath、响应时间阈值、字段存在性（声明式 `AssertionRule` + 脚本 `assert.*`，合并显示在响应区「测试」tab） | P0 | PRD §5 · 架构§3 |
 | ✅ 上下文链式传递：上一请求输出变量给下一请求用（`context.set` → `.trequest/state.json`，重启恢复） | P0 | PRD §5 |
+| ✅ 内置模块 + 安全 `require` 白名单（0.4）：`crypto-js` / `crypto` / `assert` / `url` / `jsonpath` / `querystring`，未知 / 危险模块拒绝 | P1 | 用户反馈 2026-12-31 |
 
 ### 3.4 变量与组织
 
