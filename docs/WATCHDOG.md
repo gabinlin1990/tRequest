@@ -94,6 +94,7 @@ tRequest 的实现照 tShot #135 的调研结论（`~/alma/scratch/resident-watc
 | 更新器在 AppTranslocation 只读副本里退出 | 0.3 秒后**直接 `exit(0)`**，不走 `willTerminate` | `atexit` 兜底删标记 → 守护不误判；新版 2 秒后由 `open` 拉起，宽限期 3 秒内没人拉起旧版 |
 | 新版启动中（旧版刚退） | — | 守护看到同路径主进程在跑 → `.idle`；宽限期兜底 |
 | 更新失败回滚旧版 | 旧版继续跑 / 被重新打开 | 照常守护（登记版本可能又被换回旧版 → 再 `unregister → register`） |
+| 重跑一行安装脚本 `install.sh` 覆盖安装（`docs/INSTALL.md`） | 只对从目标路径启动的进程发 `SIGTERM`（不走 `willTerminate`，标记会残留） | 脚本在确认旧进程退出后、替换 bundle 前**删掉 pid 属于它的 `running.json`**（= 正常退出，守护保持 idle、不拉起、不计入异常退出；别的 pid 的标记与 `state.json` 不碰）。新版启动时发现登记指纹变了 → `unregister → register` 换到新二进制。`--install-dir` 指到别处不碰正在跑的 app（按可执行路径匹配） |
 
 ## 7. 明确不做 / 局限
 

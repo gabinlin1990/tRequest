@@ -330,8 +330,9 @@ if [ "$VARIANT" = "store" ]; then
   echo "  ${OUT_DIR}/${ZIP_NAME}"
   echo "  sha256 = ${SHA}"
   echo
-  echo "说明：store 版不生成 appcast、不上传 GitHub/Gitee。App Store 上传请用 Xcode Organizer"
-  echo "      （archive → Distribute App → App Store Connect）或 Transporter（见 docs/DISTRIBUTION.md）。"
+  echo "说明：store 版不生成 appcast、不生成 install.sh（一行安装脚本只装 direct 版）、不上传 GitHub/Gitee。"
+  echo "      App Store 上传请用 Xcode Organizer（archive → Distribute App → App Store Connect）"
+  echo "      或 Transporter（见 docs/DISTRIBUTION.md）。"
   exit 0
 fi
 
@@ -457,11 +458,101 @@ then
 fi
 mv -f "$APPCAST_TMP" build/release/appcast.json
 
+# ---------- 生成 install.sh（一行安装脚本：模板 scripts/install.sh 注入版本 / zip sha256 / 仓库）----------
+# 用户一行命令：curl -fsSL https://github.com/<REPO>/releases/latest/download/install.sh | bash
+# 内嵌 APP_VERSION / ZIP_SHA256 是这一版 zip 的真实值（脚本只认这个 sha256 的包）；GITEE_REPO 为空则不启用 Gitee 回退。
+echo "==> 生成 install.sh（内嵌版本 ${VER} 与 zip sha256）"
+INSTALL_TEMPLATE="scripts/install.sh"
+[ -f "$INSTALL_TEMPLATE" ] || { echo "发布校验失败：找不到一行安装脚本模板 ${INSTALL_TEMPLATE}" >&2; exit 1; }
+if ! python3 - "$INSTALL_TEMPLATE" "build/release/install.sh" "$VER" "$SHA" "$REPO" "${GITEE_REPO:-}" <<'PY'
+import sys
+
+template_path, out_path, version, sha, github_repo, gitee_repo = sys.argv[1:7]
+with open(template_path, encoding="utf-8") as fh:
+    text = fh.read()
+for key, value in (
+    ("__APP_VERSION__", version),
+    ("__ZIP_SHA256__", sha),
+    ("__GITHUB_REPO__", github_repo),
+    ("__GITEE_REPO__", gitee_repo),
+):
+    if key not in text:
+        sys.exit(f"错误：scripts/install.sh 模板缺少占位符 {key}")
+    text = text.replace(key, value)
+with open(out_path, "w", encoding="utf-8") as fh:
+    fh.write(text)
+PY
+then
+  echo "发布校验失败：生成 build/release/install.sh 失败" >&2
+  exit 1
+fi
+chmod +x build/release/install.sh
+
+# install.sh 断言：占位符全部替换 / 语法 / 内嵌版本与 sha256 跟 zip 实际值一致 / dry-run 输出 / 本地 zip 冒烟安装
+if grep -qE '__APP_VERSION__|__ZIP_SHA256__|__GITHUB_REPO__|__GITEE_REPO__' build/release/install.sh; then
+  echo "发布校验失败：build/release/install.sh 里还有未替换的占位符" >&2
+  exit 1
+fi
+bash -n build/release/install.sh || { echo "发布校验失败：build/release/install.sh 语法错误（bash -n 未通过）" >&2; exit 1; }
+INSTALL_SHA="$(sed -n 's/^ZIP_SHA256="\(.*\)"$/\1/p' build/release/install.sh | head -1)"
+if [ "$INSTALL_SHA" != "$SHA" ]; then
+  echo "发布校验失败：install.sh 内嵌 ZIP_SHA256（${INSTALL_SHA:-空}）与 zip 实际 sha256（${SHA}）不一致" >&2
+  exit 1
+fi
+INSTALL_VER="$(sed -n 's/^APP_VERSION="\(.*\)"$/\1/p' build/release/install.sh | head -1)"
+if [ "$INSTALL_VER" != "$VER" ]; then
+  echo "发布校验失败：install.sh 内嵌 APP_VERSION（${INSTALL_VER:-空}）与版本号（${VER}）不一致" >&2
+  exit 1
+fi
+INSTALL_DRY_OUT="$(bash build/release/install.sh --dry-run)"
+for expected in "version:" "$VER" "$SHA" "$ZIP_URL"; do
+  if ! printf '%s\n' "$INSTALL_DRY_OUT" | grep -qF -- "$expected"; then
+    echo "发布校验失败：install.sh --dry-run 输出缺少「${expected}」" >&2
+    printf '%s\n' "$INSTALL_DRY_OUT" >&2
+    exit 1
+  fi
+done
+if [ -n "${GITEE_ZIP_URL:-}" ]; then
+  printf '%s\n' "$INSTALL_DRY_OUT" | grep -qF -- "https://gitee.com/${GITEE_REPO}/releases/download/v${VER}/${ZIP_NAME}" \
+    || { echo "发布校验失败：install.sh --dry-run 输出缺少 Gitee 回退地址" >&2; exit 1; }
+fi
+
+# 冒烟安装：用刚打好的 zip 走一遍 --local-zip 安装到临时目录（--no-open，不碰 /Applications、不打开 GUI）
+INSTALL_SMOKE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_NAME}-install-smoke.XXXXXX")"
+INSTALL_SMOKE_LOG="${INSTALL_SMOKE_DIR}/install.log"
+INSTALL_SMOKE_APP="${INSTALL_SMOKE_DIR}/Applications/${PROJECT_NAME}.app"
+trap 'rm -f "$APPCAST_PAYLOAD" "$APPCAST_TMP" "${INSTALL_SMOKE_LOG:-}"; [ -n "${INSTALL_SMOKE_DIR:-}" ] && rm -rf "$INSTALL_SMOKE_DIR"' EXIT
+if ! bash build/release/install.sh --local-zip "build/release/${ZIP_NAME}" --install-dir "${INSTALL_SMOKE_DIR}/Applications" --no-open > "$INSTALL_SMOKE_LOG" 2>&1; then
+  echo "发布校验失败：install.sh 冒烟安装失败（--local-zip ... --no-open）" >&2
+  cat "$INSTALL_SMOKE_LOG" >&2
+  exit 1
+fi
+if [ ! -f "${INSTALL_SMOKE_APP}/Contents/Info.plist" ]; then
+  echo "发布校验失败：install.sh 冒烟安装后找不到 ${INSTALL_SMOKE_APP}/Contents/Info.plist" >&2
+  cat "$INSTALL_SMOKE_LOG" >&2
+  exit 1
+fi
+SMOKE_VARIANT="$(/usr/libexec/PlistBuddy -c 'Print :TRequestVariant' "${INSTALL_SMOKE_APP}/Contents/Info.plist" 2>/dev/null || true)"
+SMOKE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${INSTALL_SMOKE_APP}/Contents/Info.plist" 2>/dev/null || true)"
+if [ "$SMOKE_VARIANT" != "direct" ] || [ "$SMOKE_VERSION" != "$VER" ]; then
+  echo "发布校验失败：install.sh 冒烟装出的 app 不对（TRequestVariant=${SMOKE_VARIANT:-空}，版本=${SMOKE_VERSION:-空}）" >&2
+  exit 1
+fi
+if xattr -lr "${INSTALL_SMOKE_APP}" 2>/dev/null | grep -q 'com.apple.quarantine'; then
+  echo "发布校验失败：install.sh 冒烟装出的 app 仍带 com.apple.quarantine" >&2
+  exit 1
+fi
+rm -f "$INSTALL_SMOKE_LOG"
+rm -rf "$INSTALL_SMOKE_DIR"
+INSTALL_SMOKE_DIR=""
+echo "==> install.sh 校验通过（占位符已替换 / bash -n / 内嵌版本与 sha256 对齐 / dry-run 输出 / 本地 zip 冒烟安装到临时目录）"
+
 echo
 echo "完成："
 echo "  ${APP}"
 echo "  build/release/${ZIP_NAME}"
 echo "  build/release/appcast.json"
+echo "  build/release/install.sh"
 echo "  sha256 = ${SHA}"
 [ -n "$GITEE_ZIP_URL" ] && echo "  镜像 = ${GITEE_ZIP_URL}"
 echo
@@ -469,5 +560,6 @@ echo "下一步："
 echo "  - 完整一键发版（自动升版本 / 提交 / tag / 推送 / GitHub Release）：bash scripts/release.sh"
 echo "  - 或手动上传（手动流程需自己保证版本号与 CHANGELOG / RELEASE_NOTES 已归档）："
 echo "      git tag v${VER} && git push origin v${VER}"
-echo "      gh release create v${VER} build/release/${ZIP_NAME} build/release/appcast.json --title \"v${VER}\" --notes \"${NOTES}\""
-echo "      （没有 gh CLI：网页 Releases → Draft a new release → 选 v${VER} → 上传上面两个文件 → Publish）"
+echo "      gh release create v${VER} build/release/${ZIP_NAME} build/release/appcast.json build/release/install.sh --title \"v${VER}\" --notes \"${NOTES}\""
+echo "      （没有 gh CLI：网页 Releases → Draft a new release → 选 v${VER} → 上传上面三个文件 → Publish；"
+echo "        一行安装命令：curl -fsSL https://github.com/${REPO}/releases/latest/download/install.sh | bash）"

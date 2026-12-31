@@ -8,10 +8,24 @@
 
 ## 安装与首次打开
 
+一行命令安装 **direct 版**（非沙盒、带应用内更新；自动校验 sha256、装完清掉隔离属性，不再弹「仍要打开」）：
+
+```bash
+curl -fsSL https://github.com/gabinlin1990/tRequest/releases/latest/download/install.sh | bash
+```
+
+想先看一眼脚本再跑：
+
+```bash
+curl -fsSL -o install.sh https://github.com/gabinlin1990/tRequest/releases/latest/download/install.sh
+less install.sh && bash install.sh
+```
+
+- 默认装到 `/Applications/tRequest.app`（当前用户没有写权限时自动回退 `~/Applications/tRequest.app`）；下载优先 GitHub Releases，失败且配置了 Gitee 镜像时回退 Gitee。`--install-dir` / `--local-zip` / `--source` / `--dry-run` 等参数、校验方式、覆盖安装与回滚说明见 [docs/INSTALL.md](docs/INSTALL.md)。
 - 系统要求：macOS 14 或更新版本（发布包同时支持 Apple 芯片与 Intel）。
-- 从 [GitHub Releases](https://github.com/gabinlin1990/tRequest/releases) 下载 `tRequest-<版本>.zip`，解压后把 `tRequest.app` 拖进「应用程序」。
-- 发布包是 **direct 变体**（非沙盒，带应用内更新），用 **Apple Development 证书**签名并启用 Hardened Runtime，**未做 Apple 公证**。首次打开请到「应用程序」里对 `tRequest.app` **右键 → 打开**（或到「系统设置 → 隐私与安全性」点「仍要打开」），之后正常双击即可。
-- 另有 **store 变体**（App Store 沙盒备选：沙盒 + 网络权限、更新器入口编译期去掉）只本地打包、不发布到 GitHub；两个变体同一个 bundle id，同机不要同时安装。构建 / 打包 / 迁移说明见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
+- 手动安装（不跑脚本）：从 [GitHub Releases](https://github.com/gabinlin1990/tRequest/releases) 下载 `tRequest-<版本>.zip`，解压后把 `tRequest.app` 拖进「应用程序」；发布包用 **Apple Development 证书**签名并启用 Hardened Runtime、**未做 Apple 公证**，首次打开请在「应用程序」里对 `tRequest.app` **右键 → 打开**（或到「系统设置 → 隐私与安全性」点「仍要打开」），之后正常双击即可。也可以用安装脚本装本地 zip：`bash install.sh --local-zip ~/Downloads/tRequest-<版本>.zip`。
+- 从旧沙盒版切换：先退出旧版再跑一行安装；旧包第一次换成 direct 版时可能仍要放行一次（右键 → 打开），之后不再出现；direct 首次启动会把旧沙盒容器里的偏好与 `vault/` 自动迁移过来（见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)）。
+- 另有 **store 变体**（App Store 沙盒备选：沙盒 + 网络权限、更新器入口编译期去掉）只本地打包、不发布到 GitHub（也不产一行安装脚本）；两个变体同一个 bundle id，同机不要同时安装。构建 / 打包 / 迁移说明见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
 - 除了你主动发送的请求和检查更新，应用不访问网络；没有账号、没有遥测。
 
 也可以从源码运行（需要 Xcode 16 或更新版本）：
@@ -103,6 +117,7 @@ open Package.swift               # 或在 Xcode 里打开 Package.swift → sche
 - 发布与更新（签名 / 打包 / appcast）：`docs/RELEASE.md`
 - 双变体分发（direct 非沙盒 / store 沙盒、旧沙盒数据迁移）：`docs/DISTRIBUTION.md`
 - 进程守护（direct 变体，主进程异常退出后自动恢复）：`docs/WATCHDOG.md`
+- 安装（一行 install.sh / 手动安装 / 参数与校验 / Gitee 回退）：`docs/INSTALL.md`
 - 公证评估（Developer ID / 待定）：`docs/NOTARIZATION.md`
 - gRPC 评估（结论：暂不做）：`docs/GRPC.md`
 - CI 与静态检查：`docs/CI.md`
@@ -218,7 +233,7 @@ bash scripts/test.sh        # 编译 + 全部单测（提交前必跑）
 bash scripts/lint.sh        # 静态检查（密钥 / 禁用写法 / 脚本语法 / workflow YAML）
 bash scripts/build-app.sh   # 组装 build/tRequest.app（direct，本地 ad-hoc 签名、不开沙盒，开发用）
 bash scripts/build-app.sh --variant store   # 组装 build/tRequest-store.app（store 沙盒变体，无更新器）
-bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # direct 发版打包：build/release/tRequest-<版本>.zip + appcast.json（见 docs/RELEASE.md）
+bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # direct 发版打包：build/release/tRequest-<版本>.zip + appcast.json + install.sh（见 docs/RELEASE.md）
 bash scripts/make-release.sh --variant store --notes-file docs/RELEASE_NOTES.md   # store 只本地打包：build/store-release/tRequest-<版本>-store.zip（不生成 appcast / 不发布）
 bash scripts/bench.sh       # 性能基准：内存 / CPU / 响应时间（--headless 只跑无窗口部分）
 bash scripts/release.sh --dry-run   # 一键发版预览（改版本号 / 归档说明 / 打包 / 推送，见 docs/RELEASE.md）

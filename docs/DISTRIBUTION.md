@@ -50,9 +50,9 @@ bash scripts/build-app.sh --variant store       # → build/tRequest-store.app�
 
 # 发布包（通用二进制 arm64 + x86_64，Apple Development 签名 + Hardened Runtime）
 bash scripts/make-release.sh --variant direct --notes-file docs/RELEASE_NOTES.md
-#   → build/release/tRequest.app、tRequest-<版本>.zip、appcast.json
+#   → build/release/tRequest.app、tRequest-<版本>.zip、appcast.json、install.sh（一行安装脚本，内嵌版本号与 zip sha256）
 bash scripts/make-release.sh --variant store --notes-file docs/RELEASE_NOTES.md
-#   → build/store-release/tRequest.app、tRequest-<版本>-store.zip（不生成 appcast、不发布）
+#   → build/store-release/tRequest.app、tRequest-<版本>-store.zip（不生成 appcast / install.sh、不发布）
 #   只本地调试签名可用 TREQUEST_ADHOC=1
 
 # 一键发版（store 变体强制跳过发布）
@@ -73,6 +73,18 @@ bash scripts/release.sh --variant store --dry-run
   `gabinlin1990/tRequest/releases` / `gitee.com/api/v5` 字符串；且**没有** `Contents/Library/LaunchAgents` 目录、
   二进制无 `WatchdogAgent` / `WatchdogController` / `WatchdogLoop` 符号、无 `TREQUEST_WATCHDOG_AGENT` /
   `trequest.watchdog` 字符串（进程守护 direct-only，见 [`docs/WATCHDOG.md`](WATCHDOG.md)）。
+
+## 用户安装（direct：一行脚本）
+
+- direct 版的推荐安装方式是 Release 里的 `install.sh`（`make-release.sh --variant direct` 生成、随 zip / appcast 一起上传）：
+
+  ```bash
+  curl -fsSL https://github.com/gabinlin1990/tRequest/releases/latest/download/install.sh | bash
+  ```
+
+  它下载 direct zip → 校验内嵌 sha256 → 校验 `TRequestVariant=direct` 与版本号 → 装到 `/Applications/tRequest.app`（无写权限回退 `~/Applications`）→ `xattr -dr com.apple.quarantine` → 打开。GitHub 下载失败且 `release.conf` 配了 `GITEE_REPO` 时回退 Gitee。详见 [INSTALL.md](INSTALL.md)。
+- **store 变体不产 install.sh**（`make-release.sh --variant store` 不生成、`release.conf` 的 store `RELEASE_ASSETS` 不含它、`release.sh` 断言 store 不得上传它）；install.sh 也会拒装 `TRequestVariant != direct` 的包。store 分发走 App Store / Xcode，不经过这个脚本。
+- 两个变体共用 bundle id，`install.sh` 装 direct 会替换 `/Applications/tRequest.app` 上的旧版（含旧沙盒包）；旧沙盒包第一次换 direct 可能仍要放行一次，之后不再被 quarantine 拦。替换前脚本只结束从该路径启动的旧进程（SIGTERM），并清掉它残留的进程守护 `running.json` 标记，免得守护在安装中途把 app 重新拉起（见 `docs/WATCHDOG.md` §6）。
 
 ## 旧沙盒容器数据迁移（direct 首次启动）
 
