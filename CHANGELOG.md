@@ -5,6 +5,40 @@
 
 ## [Unreleased]
 
+### 新功能 / 变更：本地版本历史库 + 移除 Git 面板 UI（`feat/local-history`）
+
+用户决策（2026-12-31）：tRequest 不再保留 Git 面板 UI——Git 只留给用户自己在终端做主动推送 / 云同步；App 里的「版本历史」改成本地自带的快照历史（按时间回看改动、整项目或单文件一键恢复）。Core 的 Git 模块（`Sources/TRequestCore/Git/` + `GitClientTests`）**保留不删**，作为以后「一键同步」的基础。
+
+**移除（Git 面板 UI）**
+- 删除 `Sources/TRequestApp/GitPanelView.swift`（`GitWindow` / `GitPanelView` / `GitDiffText` / `SidebarGitBar`）、`GitSupport.swift`（`GitServicing` / `GitState` / `GitDiffState` / `GitChangeList` / `GitBranchSupport` / `GitErrorText` / `GitDiffSupport` / `GitTimeFormat`）、`AppModel+Git.swift`（全部 Git 操作与刷新）；`AppModel.swift` 的 Git 状态段（`gitServiceFactory` / `gitService` / `gitEnabled` / `gitState` / `gitBusy` / `gitOperationNote` / `gitPullMergeHint` / `gitSelectedChange` / `gitDiff` / `gitCommitMessage` / 任务与代次）与 `apply(store:)` 里的 `resetGitForProjectChange` / `bindGitService` / `refreshGitStatus`、`persistDraft` 里的 `refreshGitStatus`。
+- 菜单「文件 → Git…」⇧⌘G → 「文件 → 版本历史…」⇧⌘G（`VersionHistoryWindow.show`）；侧栏底部 `SidebarGitBar` → `SidebarVersionHistoryBar`（最近快照时间 / 条数，点开版本历史）；`HelpView` 表 Git 行 → 版本历史行（窗高不变）+ 底部说明改「本地版本历史（.trequest/versions）」；`OnboardingContent` 快捷键行「⇧⌘G 版本历史」；`AppModel.auxiliaryWindowIdentifiers` 的 `GitWindow` → `VersionHistoryWindow`。
+- 测试：删 `Tests/TRequestAppTests/GitAppModelTests.swift`（32 项 App 侧 Git UI / fake 服务测试）；`AuxiliaryWindowHostTests` 窗口标识改 `VersionHistoryWindow`。Core `GitClientTests` 50 项保留。
+
+**Core：本地版本历史库（新 `Sources/TRequestCore/Versions/`）**
+- `VersionHistoryModels.swift`：`VersionHistoryPolicy`（`maxSnapshots` 200 / `maxAgeDays` 30 / `maxTotalBlobBytes` 100 MB / `maxFileBytes` 1 MB / `autosaveCoalesceWindow` 120 秒 / `minRetainedSnapshots` 10 / `minRetainedRecentSeconds` 24 小时）；`VersionSnapshot`（`schemaVersion` / 可排序 `id` = 13 位毫秒 + 8 位随机 hex / `createdAt` / `updatedAt?` / `action` / `files: [VersionFileEntry{path, sha256, byteCount}]`，容忍解码）；`VersionFileChange` / `VersionChangeKind`（added / modified / deleted）；`VersionDiffLine` / `VersionFileDiff` / `VersionDiffBaseline`（`.previousSnapshot` / `.current`）；`VersionRestoreReport` / `VersionGCReport` / `VersionHistoryStatistics`；`VersionHistoryError`（`snapshotNotFound` / `invalidPath` / `pathNotInSnapshot` / `missingBlob` / `blobCorrupted` / `writeFailed`）；`VersionTrackedPaths` 白名单（`project.json`、`credentials/refs.json`、`collections|environments|suites` 下直接 `*.json`；`isSafeRelativePath` 拒 `..` / 绝对路径 / 空段 / NUL / 反斜杠）。
+- `VersionHistoryStore.swift`（class，可注入时钟 `now:`）：存储 `.trequest/versions/blobs/<sha256>`（原始字节、内容寻址去重、原子写、0600 / 目录 0700）+ `.trequest/versions/snapshots/<id>.json`（只引用 blob，不嵌内容）。
+  - `capture(action:coalescable:now:)`：扫白名单文件（跳 > `maxFileBytes` / 非 UTF-8 / 符号链接 / `.trequest` / README / `.git`）→ 与最近一条清单完全一致返回 nil → 写缺失 blob → 自动保存类同 action 且在 120 秒窗口内**原地合并**最近一条（保留 id / createdAt，更新 files 与 `updatedAt`）→ 否则按单调可排序 id 新建 → 轻量判断是否需要 GC（超条数 / 最旧超龄且超保留底线 / blob 总量超限）→ `gc(now:)`。
+  - 查询：`listSnapshots()`（id 降序；坏清单跳过 + `warnings`）、`snapshot(id:)`、`changes(for:)` / `changes(from:to:)`（vs 上一条的 A/M/D，最老一条全算 added）、`statistics()`（快照数 / blob 数 / 字节数 / 最新时间，只读目录与最新一条清单）、`blobData(sha256:)`（校验 sha 缺失 / 不匹配抛错）、`fileContent(snapshotID:path:)`、`fileDiff(snapshotID:path:against:)`（上一条或当前磁盘；`kind == nil` = 未变）。
+  - `restore(snapshotID:paths:preRestoreAction:now:)`：目标路径校验 → **预检全部 blob**（缺失 / 损坏直接抛错、不动任何项目文件）→ `capture("恢复前")`（内容一致时自动跳过）→ 原子写回（整项目恢复额外删掉当前有、快照里没有的白名单文件；单文件只动该文件；不碰 `.trequest/` / 非白名单文件）。
+  - `gc(now:)`：按年龄（受最近 24h + 最近 10 条底线保护）→ 按条数（`maxSnapshots`）→ 按 blob 总体积（引用计数扣减、不破底线）删最旧快照 → `pruneOrphanBlobs()`；有坏 manifest 时保守一个 blob 都不删（返回 `skippedCorruptSnapshots`）。`needsGarbageCollection` 轻量判断，不在每次 capture 都全量 GC。
+- `VersionLineDiff.swift`：零依赖 LCS 行级 diff（`splitLines` 末尾换行不产空行；去公共前后缀 + LCS，中间段乘积 > 1,000,000 退化为全删全加；默认最多输出 4000 行并标 `truncated`，`added/removed` 仍按完整结果统计）。
+- `ProjectTemplates`：`Directory.versions` / `versionSnapshots` / `versionBlobs` + `requiredDirectories` 加 `.trequest/versions` / `.../snapshots` / `.../blobs`（`.gitignore` 已含 `.trequest/`）；老项目没有 versions 目录首次 capture 自动创建。
+- 测试：新 `Tests/TRequestCoreTests/VersionHistoryStoreTests.swift` 30 项（采集 / 无变化 nil / 只写变化 blob / 同内容去重 / 白名单与跳过规则 / 自定义 maxFileBytes / 老项目无目录 / 模板含 versions / action 与时钟排序 / 同毫秒单调 id / 自动保存合并与窗口 / 非合并与不同 action / maxSnapshots、maxAge、maxTotalBlobBytes 三种保留与底线 / 孤儿 blob 保守回收 / 坏清单跳过 / 变更列表 A/M/D / 统计 / diff 增删改空中文 / 对比当前 / 截断 / 大输入退化 / 单文件与整项目恢复 / 恢复前快照 / 缺 blob 与坏 blob 报错 / 恶意 `../` 路径拒绝 / 白名单校验）。Core 1446 → 1476。
+
+**App：触发接线 + 版本历史窗口**
+- `AppModel.swift` 新增版本历史状态：`versionStore` / `versionHistoryPolicy` / `versionHistoryClock`（可注入）/ `@Published versionSnapshotCount` / `versionLatestSnapshotAt` / `versionRevision`；`apply(store:captureVersion:)` 开头 `resetVersionHistoryForProjectChange()`、末尾 `bindVersionHistory(for:)` +（内容变化时）抓「打开项目」。
+- 触发点：`persistDraft(announce: false)` → `自动保存`（`coalescable: true`，2 分钟窗口合并）；`persistDraft(announce: true)`（⌘S）→ `保存请求`；`applyCollectionChange(named:)` 成功后按动作名立即新建（导入 cURL / OpenAPI / Postman / Insomnia、新建 / 复制 / 删除 / 移动请求、重命名、分组、集合 / 分组设置…）；`deleteRequests` / `deleteEnvironment` 前抓「删除前」（内容一致时不重复）；`undo()` / `redo()` → `撤销` / `重做`；环境新建 / 重命名 / 删除 / 批量保存（可合并「修改环境」）。
+- 新 `Sources/TRequestApp/AppModel+VersionHistory.swift`：`captureVersionSnapshot(action:coalescable:)`（同步、抓完刷新统计 + `versionRevision`）、`refreshVersionSummary()`、`versionSnapshots()` / `versionChanges(for:)` / `versionStatistics()` / `versionDiff(...)`、`restoreVersionSnapshot(id:paths:)`（Core restore → `ProjectStore.loadProject` → `apply(store:captureVersion: false)` → 尽量选回原选中 → 抓「恢复」→ 成功 / 失败 message）、`runVersionGarbageCollection()`。
+- 新 `Sources/TRequestApp/VersionHistorySupport.swift`（纯显示逻辑）：`VersionHistoryFormatting`（相对时间 / `HH:mm` / `yyyy-MM-dd` / 今天·昨天·日期分组 id 与标题 / 字节数 / 文件·快照计数 / 变更摘要 `3 个文件 · +1 新增 · 1 修改 · 1 删除` / `+12 −3` / 动作名占位；日期格式按语言缓存 `DateFormatter`）；`VersionHistoryTimeline.sections`；`VersionDiffPresentation`（带行号 + `+` / `−` 前缀，增绿删红）。
+- 新 `Sources/TRequestApp/VersionHistoryViews.swift`：`VersionHistoryWindow`（独立 NSWindow 1000×640、`AuxiliaryWindowHost` 关窗即释放，identifier `tRequest.versionHistory`）+ `VersionHistoryView`（左列：快照数 / 占用大小 +「清理旧快照…」（确认）+ 按今天 / 昨天 / 日期分组的快照列表（HH:mm · 相对时间 · 动作名 · 文件数 · 变更摘要）；右列：选中快照的变更文件列表（A/M/D 徽标）+ 选中文件的行级 diff（等宽、增绿删红、过长截断提示）+「恢复此快照…」（整项目，确认）与「恢复此文件…」（文件行右键 / diff 头按钮，仅快照里有的文件）；空状态「还没有版本快照…」；`versionRevision` 变化时刷新但不重置选中）+ `SidebarVersionHistoryBar`（侧栏底部：版本历史 + 条数 · 最近相对时间）。
+- 快照采集不进撤销栈；恢复快照走 `apply(store:)` 重新载入，撤销栈随之清空（已在测试中断言）。
+- 测试：新 `Tests/TRequestAppTests/VersionHistoryAppModelTests.swift` 14 项（打开建初始快照 / 重开无变化不新增 / 自动保存合并与超窗新建 / ⌘S 立即新建 / 导入与集合动作 label / 删除后恢复请求回来 + 「恢复」/ 整项目恢复与选中回退 / 单文件恢复不动其它集合 / 抓快照不碰撤销栈、恢复清空 / 未知快照失败 / 无项目不采集不恢复 / GC 与统计刷新 / 环境增改删采集与合并 / 换项目重绑）；新 `VersionHistorySupportTests.swift` 8 项（时间线分组 / 英文分组 / 时钟与日期 / 中英相对时间 / 摘要与徽标 / diff 行文本与着色 / 英文界面无中文残留）。App 456 → 446（删 32 + 加 22）；总 1902 → **1922**（Core 1476 + App 446）。
+
+**文档**：本 CHANGELOG、`docs/ARCHITECTURE.md`（目录树 + §1 versions 目录 + §6 本地版本历史与 Git 集成 + §7）、`docs/MEMORY.md`（§3.4 W6 快照规则 + §6.4 版本历史落地约定）、`docs/ROADMAP.md`（0.3 两项 + §1 表 + 计数）、`README.md` / `README.en.md`（功能总览 Git 面板 → 本地版本历史、快捷键 ⇧⌘G、Git 由用户在终端同步）、`docs/MANUAL-QA.md`（删 Git 组 N → 标已移除；新增「X. 版本历史」验收组；B9 / P4 / Q1 改版本历史）、`docs/I18N.md`（术语与 Support 列表）。
+
+**验证**：worktree `bash scripts/test.sh` **1922/1922** 绿（Core 1476 + App 446）；`bash scripts/lint.sh` 严重失败 0 / 告警 0；`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -scheme TRequestApp -destination 'platform=macOS' -derivedDataPath /tmp/tr-lh-dd build` BUILD SUCCEEDED 0 warning。**未启动 GUI**：版本历史窗口布局、时间线滚动、文件行选中 / 右键、alert 确认框、侧栏版本历史条只从代码推断；未重打包 `build/tRequest.app`（用户正在试跑）。
+
+
 ### 新功能：首次引导 + 欢迎页 + 最近项目（`feat/onboarding`）
 
 新用户打开 app 不再对着一块空状态：没有项目时的主区域换成欢迎页（定位一句 + 新建 / 打开项目 + 最近项目 + 页脚链接），首次启动自动弹一次 4 页入门引导（之后不再自动弹，帮助菜单 / 欢迎页可再开）；打开过的项目记进「最近项目」（只写本机 `UserDefaults`，不写项目目录）。

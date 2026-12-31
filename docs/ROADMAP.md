@@ -1,6 +1,6 @@
 # tRequest 路线图与待办总表
 
-> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/onboarding` 合入后：首次引导 / 欢迎页 / 最近项目 0.3 已落地）· 单测：`scripts/test.sh` 1902 项全绿（Core 1446 + App 456）
+> 更新：2026-12-31（Asia/Shanghai）· 基线：`main`（`feat/local-history` 合入后：本地版本历史库 + 撤掉 Git 面板 UI）· 单测：`scripts/test.sh` 1922 项全绿（Core 1476 + App 446）
 > 用途：一眼看清「做什么 / 什么时候做 / 还差什么」。需求出处见 `docs/PRD.md`，设计见 `docs/ARCHITECTURE.md`，发版见 `docs/RELEASE.md`，手动验收清单见 [MANUAL-QA.md](MANUAL-QA.md)，gRPC / 公证评估见 [GRPC.md](GRPC.md) / [NOTARIZATION.md](NOTARIZATION.md)。
 > 优先级：**P0** = 当前主线 / 发版前必须；**P1** = 核心价值，主线之后立刻排；**P2** = 可后置或看情况再定。
 > 来源缩写：PRD / 架构§n / 竞品调研（`~/alma/scratch/feature-survey/REPORT.md`）/ HIG 调研（`~/alma/scratch/mac-interaction-style/REPORT.md`）/ MEMORY（`docs/MEMORY.md`）/ 用户。
@@ -17,7 +17,7 @@
 |---|---|---|---|---|
 | **0.1.0** | REST 核心首版 | 首个可发布版本：本机 REST 调试 + 凭证 vault + 脚本断言 + 自检 + 更新器 | M0–M3 + 0.1 发布准备：工程骨架 / 原生 UI 重排 / 侧栏交互、环境与变量（环境级）、JSON 编辑器与响应查看器、请求体类型编辑器、图片预览、cURL 导入与复制、请求历史、凭证 vault（Basic / Bearer / API Key）、脚本沙箱 + 断言、流式上传 / 下载（进度 + 取消）、`--self-test`、发版管线 + AppUpdater、图标 / README / 发版说明 | 0.2、0.3 的任何项（即使代码已在 main，Release Notes 归到 0.2，不纳入 0.1 验收）；公证 / Gitee 镜像（P2 待定） |
 | **0.2.0** | 效率与生态 | 把「Core 已做完、差一层 App 皮」的全部接完，形成完整可用的效率套件 | SSE、OpenAPI / Postman / 代码生成、OAuth2 + 自定义 HTTP 凭证、网络设置、多级变量 + secret + 继承（**这五块 Core 或 Core+App 已在 main，随 0.2 发版**）+ 补 App UI：Runner UI + 报告导出（增值）、变量 / 继承 / secret 编辑 UI、请求级超时 / 重定向编辑 UI、GraphQL Core + UI、Postman `pm.*` 垫片、代码生成预览 / 另存、响应大小上限、记住上次打开的项目、变量自动补全 | WebSocket / gRPC / Git 面板 / CLI / i18n / Cookie Jar / CI / 覆盖率 / 性能收尾（→ 0.3）；付费墙代码（PRD §四：现在不写） |
-| **0.3.0** | 第三版：深度与工程化 | 协议深度 + 工程化 + 质量债收尾，做到「能进 CI、能长期维护」 | WebSocket、gRPC 评估 / 实验、Git 面板、CLI runner、i18n（zh-Hans + en）、Cookie Jar、保存响应示例、Insomnia 导入、CI + 覆盖率 + 静态检查、性能 / 记忆收尾（P0-E 残留、大 body 快照、辅助窗复用、AppModel 拆分）、质量审计 P2/P3、无障碍完善、Developer ID 公证评估 | 团队协作 / 云同步 / RPA / 压测 / 跨平台（PRD §三 永远不做） |
+| **0.3.0** | 第三版：深度与工程化 | 协议深度 + 工程化 + 质量债收尾，做到「能进 CI、能长期维护」 | WebSocket、gRPC 评估 / 实验、本地版本历史（Git 面板 UI 已撤，Core Git 保留）、CLI runner、i18n（zh-Hans + en）、Cookie Jar、保存响应示例、Insomnia 导入、CI + 覆盖率 + 静态检查、性能 / 记忆收尾（P0-E 残留、大 body 快照、辅助窗复用、AppModel 拆分）、质量审计 P2/P3、无障碍完善、Developer ID 公证评估 | 团队协作 / 云同步 / RPA / 压测 / 跨平台（PRD §三 永远不做） |
 
 ### 0.1 发布门槛 checklist（全勾才发 0.1.0）
 
@@ -52,7 +52,7 @@
 |---|---|---|---|
 | **WebSocket**：连接管理、收发文本 / 二进制帧、消息时间线。Core 第一版 `feat/websocket-core` 已落地（`RequestMode.websocket` + `RequestPreparer` 接线 + `TRequestCore/WebSocket/`：`WebSocketClient` / `WebSocketSession`，事件流 / 收发文本 & 二进制 / ping / close / 1 MB 入站上限 / 256 KB 发送上限，44 项测试，见 §1 表）；**App UI 已落地**（`feat/websocket-ui`：请求编辑区 HTTP / SSE / GraphQL / WebSocket 四选模式、`AppModel+WebSocket.swift` 状态机 + 消息时间线（最近 500 条 / 文本 2 MB，二进制只留 64 字节预览）、发送框（文本，256 KB 内联错误）、Ping 延迟、连接 / 断开 / 停止 / 清空、历史记录；`WebSocketViews.swift`）。仍待：二进制消息发送 UI、自动重连、WS 的后置脚本 / 断言求值 | ✅ | P2 | PRD §1.1 · 架构§4/§7 |
 | **gRPC**：评估完成，结论 **0.3 / 当前不做**（`docs/GRPC.md`）：Swift 无系统自带 gRPC 客户端；引入 `grpc-swift`（SwiftNIO 栈）违背零第三方依赖；`URLSession` 拿不到 HTTP/2 trailer（`grpc-status` 在 trailer 里）；自研 HTTP/2 + protobuf 成本不成比例。低成本替代「gRPC-Web / Connect 一元调用，复用现有 HTTP 层」记为 **0.4 可选项**；破例引入依赖（SwiftNIO + grpc-swift）需用户拍板。**未实测**：没有写代码、没做 HTTP/2 协商验证 | ✅（评估，不做） | P2 | PRD §1.1 · 架构§4 · `docs/GRPC.md` |
-| **Git 面板**：status / diff / add / commit / pull / push / 切分支；冲突只列文件，不自动合并 | ✅ | P1 | PRD §3 · 架构§6 |
+| **本地版本历史**（原 Git 面板 → 用户决策改本地）：`.trequest/versions/` 内容寻址 blob + 快照清单（200 条 / 30 天 / 100 MB 保留、自动保存 2 分钟合并、孤儿 blob 回收、零依赖 LCS 行级 diff、整项目 / 单文件恢复含恢复前快照）；App「文件 → 版本历史…」⇧⌘G + 侧栏「版本历史」条（时间线分组 / A·M·D 变更 / diff / 恢复 / 清理）；**Git 面板 UI 已移除**，Core `TRequestCore/Git/` + `GitClientTests` 保留（以后一键同步基础），Git 推送 / 同步由用户在终端做。见 CHANGELOG `feat/local-history` 与 `docs/ARCHITECTURE.md` §6.1 | ✅ | P1 | PRD §3 · 架构§6 · 用户 |
 | **CLI runner（`trequest run`）**：复用 Runner Core 跑集合 + 数据集，输出 JUnit / JSON，供 CI 用 —— 已落地（`TRequestCore/CLI/` + `TRequestApp/CLIEntry.swift` 入口拦截，见 CHANGELOG）；仍缺「命令行带 Cookie Jar（opt-in）」与真实打包二进制实机跑一遍 | ✅ / ⬜ | P1 | 用户 · PRD §6 |
 | **i18n**：App 层界面文案 zh-Hans + en 双语（`L10n.swift`：`L10n.t("中文", "English")` 调用点即表；`appLanguage` 设置 + 设置窗「语言」Picker：跟随系统 / 简体中文 / English；全 App 约 1250 处 `L10n.t`；`L10nTests` 21 项）；规则 / 英文术语表 / 未抽部分（Core 错误文案、AppUpdaterUI）见 `docs/I18N.md`、§ARCHITECTURE §15 | ✅ | P1 | 用户 · HIG |
 | **Cookie Jar + 响应 Cookie 查看**：Core `feat/cookie-jar` + App 接线 `feat/cookie-ui` 已落地（项目级 `.trequest/cookies.json`、自动管理 Cookie 开关（默认开）、设置里清空（带确认）、响应头 tab 顶部「Set-Cookie（N 条）」小节、HTTP / SSE / Runner / 历史重放都带 jar；见 §1）。仍缺「管理 Cookie…」窗口（逐条查看 / 删除） | ✅ / ⬜ | P2 | 竞品调研 |
@@ -78,10 +78,11 @@
 
 ## 1. 已完成（截至 2026-12-31）
 
-代码约 50,400 行（`Sources/` 152 个 Swift 文件），1902 个 XCTest（Core 1446 + App 456）。
+代码约 51,100 行（`Sources/` 155 个 Swift 文件），1922 个 XCTest（Core 1476 + App 446）。
 
 | 块 | 内容 | 提交 |
 |---|---|---|
+| 本地版本历史 + 撤掉 Git 面板 UI（0.3） | `TRequestCore/Versions/`（`VersionHistoryStore` / `VersionLineDiff` / 模型；`.trequest/versions/` 内容寻址 blob + 快照清单、自动保存合并、保留 GC、孤儿 blob、LCS 行级 diff、预检 + 恢复前快照的恢复）+ `AppModel+VersionHistory.swift`（打开 / 自动保存 / ⌘S / 集合动作 / 删除前 / 撤销 / 环境触发）+ `VersionHistorySupport.swift` + `VersionHistoryViews.swift`（⇧⌘G 版本历史窗口 + 侧栏版本历史条）；删除 Git 面板 UI 三文件与 `GitAppModelTests`（Core Git 保留）；Core +30 / App 22 项测试（总 1922）；详见 CHANGELOG | `feat/local-history` |
 | 首次引导 / 欢迎页 / 最近项目（0.3） | `TRequestApp/WelcomeSupport.swift`（`RecentProject` / `RecentProjectsStore` UserDefaults `recentProjects` 最多 5 条 / `WelcomeSupport.recentsState` / `OnboardingPolicy` `onboardingSeen` / `OnboardingContent` 4 页双语）+ `WelcomeView.swift`（欢迎页）+ `OnboardingView.swift`（`OnboardingSheet` 520×420）+ `AppModel(preferences:)`（`presentOnboardingIfNeeded` / `showOnboarding` / `dismissOnboarding(markSeen:)` / `openRecentProject` / `apply(store:)` 记最近项目）+ 帮助菜单「入门引导」「最近项目」；`WelcomeOnboardingTests` 23 项；详见 CHANGELOG 与 `docs/ARCHITECTURE.md` §0 | `feat/onboarding` |
 | 保存响应示例（0.3） | `TRequestCore/Examples/`（`ResponseExample` / `ResponseExampleBuilder` / `ResponseExampleManager`）+ App「保存为示例」按钮与「示例」tab（`ResponseExampleSupport.swift`）+ OpenAPI 导出响应示例；详见 `docs/ARCHITECTURE.md` §16 | `feat/saved-examples` |
 | Insomnia 导入（0.3） | `TRequestCore/Insomnia/`（`InsomniaImporter` / `InsomniaImportResult`）+ App `ImportPlanKind.insomnia` / `makeInsomniaPlan` / 文件菜单「导入 Insomnia…」；详见 CHANGELOG 与 `docs/ARCHITECTURE.md` §0 | `feat/insomnia-import` |
@@ -190,12 +191,12 @@
 | ~~Runner 数据驱动（CSV / JSON 数据集）+ JUnit XML 报告导出~~ ✅ Core 已落地（`RunnerDataSource` / `JUnitReportExporter` / `RunnerJSONExporter`）；App 窗口可选 CSV / JSON 文件（≤4 MB）并导出 JUnit XML / JSON | P2 | PRD §8（增值） |
 | license 校验 / 付费边界 | P2 | PRD §4（发版前再切，现阶段不写 paywall） |
 
-### 3.7 Git
+### 3.7 Git（Core 保留，App 面板 UI 已移除）
 
 | 项 | 优先级 | 来源 |
 |---|---|---|
-| ~~项目内 Git 操作入口：status / diff / add / commit / pull / push / 切换分支；**冲突只提示列文件，不自动合并**~~ ✅ 已落地（Core `feat/git-core` + App 接线 `feat/git-ui`：菜单「文件 → Git…」⇧⌘G / 侧栏底部 Git 条，独立窗口 `GitPanelView.swift`：顶栏分支 + ↑/↓ + 拉取 ▾（仅快进 / 合并并拉取）/ 获取 / 推送（无上游走 -u）/ 刷新、冲突橙色提示条 + 中止合并、变更列表（U/S/M/? 徽标，行内暂存 / 取消暂存 / 全部暂存）、逐文件 diff（等宽语义色，512 KB 截断）、提交区 + 最近提交、分支切换 / 新建分支） | P1 | PRD §3 · 架构§6（M6） |
-| Git 面板仍缺：合并后的 `git merge --continue`、冲突文件的「标记为已解决（暂存）」按钮、hunk 级暂存、逐文件 A/M/D 细分（`GitStatus` 只有路径列表无 XY 码，已暂存统一显示 `S`）、真机 UI 实测 | P2 | 0.3 接线遗留 |
+| ~~项目内 Git 操作入口（status / diff / add / commit / pull / push / 切换分支，冲突只列文件不自动合并）~~ App 面板 UI 已撤（`feat/local-history`，2026-12-31 用户决策：Git 推送 / 云同步由用户在终端主动做）；Core `TRequestCore/Git/`（`GitClient` / `GitRunner` / 模型 + `GitClientTests` 50 项）保留，留给以后「一键同步」 | — | PRD §3 · 架构§6 |
+| ~~本地「版本历史」（自带的快照历史，替代 Git 面板）~~ ✅ `feat/local-history`：`.trequest/versions/` 内容寻址 blob + 快照清单 + 自动保存合并 + 保留 GC + 行级 diff + 整项目 / 单文件恢复；UI「文件 → 版本历史…」⇧⌘G + 侧栏条；见 CHANGELOG 与架构 §6.1 | P1 | 用户 · 架构§6.1 |
 
 ### 3.8 凭证
 
@@ -288,13 +289,14 @@
 - [ ] 质量修复批次新增的 UI 行为（同样只看过编译）：请求区「准备告警」小字条、发送前「项目外文件」确认弹窗（默认按钮「取消」）、滚动 / 输入时的高亮与行号刷新、辅助窗口关窗即释放（重开重建）、凭证窗关闭后明文草稿清空
 - [ ] SSE：请求名旁 HTTP / SSE 分段切换、SSE 模式隐藏「请求体」tab 与说明条、响应区 `SSEStreamView`（事件列表 / 自动滚动 / 点选详情 / 复制 data / 停止 / 清空 / 错误条）、工具条与菜单「连接 / 停止 SSE」、真实远端 `text/event-stream` 服务（含 gzip / HTTP/2 / 长连接空闲超时）
 - [ ] `chore/audit-quality-p2` 新增行为（只编译 + 单测）：OAuth2 凭证 401 自动刷新并重放一次（响应显示最终结果、历史一条）、批量运行配置草稿关窗 / 重启后恢复、Postman 导入的 prerequest / test 脚本直接执行（`pm.*` 垫片）、GraphQL variables 插值后非法 JSON 的转义提示、历史时间格式（缓存 formatter 后仍正确）、图片预览后台解码、在辅助窗口里按 ⌘Z 不撤主窗口集合操作
+- [ ] 本地版本历史（⇧⌘G / 侧栏「版本历史」条）：时间线分组、变更文件 A/M/D、行级 diff、整项目 / 单文件恢复（含恢复前快照）、清理旧快照、英文界面无中文
 - [ ] 批量运行窗（菜单「运行 → 运行集合…」⇧⌘R / 侧栏集合右键「运行集合…」）：集合 / 环境 / 并发 Stepper / 首错即停 / 数据源 CSV·JSON（文件面板、文件名 + 行数、错误内联、清除）/ 请求勾选清单（全选 / 全不选）/ 运行 → 停止 / 进度条 / 统计条与状态码分布 / `Table` 阈值配色与行选中详情 / 清空结果 / 导出 JUnit XML·JSON（NSSavePanel）/ 关窗重开报告仍在
 
 ---
 
 ## 7. 建议的下 3 步（按顺序）
 
-> 2026-12-31 更新：0.2 / 0.3 的开发项（SSE、OpenAPI / Postman / 代码生成、Runner、OAuth2、变量继承、网络设置、GraphQL、WebSocket、Git 面板、CLI runner、i18n、CI / 覆盖率 / lint、性能收尾、质量审计）都已进 `main`。现在排序如下：
+> 2026-12-31 更新：0.2 / 0.3 的开发项（SSE、OpenAPI / Postman / 代码生成、Runner、OAuth2、变量继承、网络设置、GraphQL、WebSocket、本地版本历史（原 Git 面板）、CLI runner、i18n、CI / 覆盖率 / lint、性能收尾、质量审计）都已进 `main`。现在排序如下：
 
 1. **走一遍真机验收：`docs/MANUAL-QA.md` 的「必做」项（再走 §6）。**
    理由：所有单测都是纯逻辑，**唯一没验证过的是界面本身**（开发环境无 GUI 权限）；越晚实机验收，越可能一次性爆出一堆交互问题；App Sandbox / Keychain / 文件选择这些只有真机能暴露。验收发现的坑优先级高于任何新功能。

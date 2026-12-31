@@ -198,7 +198,7 @@ struct HelpView: View {
         (L10n.t("导入 Postman…", "Import Postman…"), "⇧⌘P"),
         (L10n.t("导入 Insomnia…", "Import Insomnia…"), L10n.t("仅菜单", "Menu only")),
         (L10n.t("导出 OpenAPI…", "Export OpenAPI…"), "⇧⌘E"),
-        (L10n.t("Git 面板…", "Git Panel…"), "⇧⌘G"),
+        (L10n.t("版本历史…", "Version History…"), "⇧⌘G"),
         (L10n.t("复制为 cURL", "Copy as cURL"), "⇧⌘C"),
         (L10n.t("复制为代码（cURL / Swift / Python / JS）", "Copy as Code (cURL / Swift / Python / JS)"), L10n.t("编辑器按钮 ▾ / 编辑菜单", "Editor button ▾ / Edit menu")),
         (L10n.t("运行集合…", "Run Collection…"), "⇧⌘R"),
@@ -228,7 +228,7 @@ struct HelpView: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(L10n.t("请求改动会自动保存到项目目录（Git 仓库）；凭证只记引用，不写明文。", "Changes are saved automatically to the project folder (a Git repository). Credentials are stored as references only, never in plain text."))
+            Text(L10n.t("请求改动会自动保存到项目目录并记入本地版本历史（.trequest/versions）；凭证只记引用，不写明文。", "Changes are saved automatically to the project folder and recorded in local version history (.trequest/versions). Credentials are stored as references only, never in plain text."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -71,7 +71,7 @@ final class AuxiliaryWindowHostTests: XCTestCase {
             EnvironmentManagerWindow.windowIdentifier,
             HelpWindow.windowIdentifier,
             CurlImportWindow.windowIdentifier,
-            GitWindow.windowIdentifier,
+            VersionHistoryWindow.windowIdentifier,
             RunnerWindow.windowIdentifier,
             ScopeSettingsWindow.collectionWindowIdentifier,
             ScopeSettingsWindow.groupWindowIdentifier
