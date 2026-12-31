@@ -1,12 +1,30 @@
 {
-  "originHash" : "626fc3a7143dce238f7ca6e1006108b683eecfa5336aa031f68fe8df8d6103ca",
+  "originHash" : "be350834ecee5d17bd7c63bcda7a22275756d8f3d569006335bad55e8ad98b3e",
   "pins" : [
+    {
+      "identity" : "apphelper",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/gabinlin1990/AppHelper.git",
+      "state" : {
+        "revision" : "11ab6809683fcf3cc18326d684a84eb6ab144de0",
+        "version" : "0.1.0"
+      }
+    },
     {
       "identity" : "appupdater",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/gabinlin1990/AppUpdater.git",
       "state" : {
-        "revision" : "a6d0a6681bdf7e15910e00c1622edb80615dd6e8",
+        "revision" : "8e890023077140b2d2ec58f52c884bc4c334bde9",
+        "version" : "0.2.0"
+      }
+    },
+    {
+      "identity" : "appwatchdog",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/gabinlin1990/AppWatchdog.git",
+      "state" : {
+        "revision" : "7cd2c628d794263caf27f20389db78cf9a7b2eb4",
         "version" : "0.1.0"
       }
     }

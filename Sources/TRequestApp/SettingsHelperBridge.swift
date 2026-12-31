@@ -4,7 +4,7 @@ import TRequestCore
 
 /// 主进程侧 settings-helper 的接线（App 层唯一入口）：
 /// - 菜单「tRequest → 设置… ⌘,」调 `show(model:)`：按需拉起 helper / 已在跑则发 `show` 激活；
-/// - 把 coordinator 的依赖接到真实的 `AppModel` / `WatchdogController` / `AppUpdaterSupport` / `NSApp`；
+/// - 把 coordinator 的依赖接到真实的 `AppModel` / `TRequestWatchdogController` / `AppUpdaterSupport` / `NSApp`；
 /// - 主进程正常退出（`AppDelegate.applicationWillTerminate`）调 `shutdown()`：关掉 helper 的 stdin，helper 读到 EOF 自己退。
 ///
 /// 主进程**不再创建 / 持有设置窗口**（SwiftUI `Settings` 场景已删）；helper 关窗即退出，内存随进程归还。
@@ -57,7 +57,7 @@ final class SettingsHelperBridge {
         state.cookieCount = model?.cookieCount ?? 0
         state.hasProject = model?.projectURL != nil
         #if !TREQUEST_STORE
-        let watchdog = WatchdogController.shared
+        let watchdog = TRequestWatchdogController.shared
         state.watchdogEnabled = watchdog.enabled
         state.watchdogStatus = watchdog.wireStatus.rawValue
         state.watchdogDetail = watchdog.wireStatusDetail
@@ -75,11 +75,11 @@ final class SettingsHelperBridge {
         }
     }
 
-    /// helper 切了进程守护开关：走主进程 `WatchdogController.setEnabled`（登记 / 注销 LaunchAgent、写 / 删 running 标记）。
+    /// helper 切了进程守护开关：走主进程 `TRequestWatchdogController.setEnabled`（包 `WatchdogController` 登记 / 注销 LaunchAgent、写 / 删 running 标记）。
     func setWatchdogEnabled(_ enabled: Bool) -> Bool {
         #if !TREQUEST_STORE
-        WatchdogController.shared.setEnabled(enabled)
-        return WatchdogController.shared.enabled == enabled
+        TRequestWatchdogController.shared.setEnabled(enabled)
+        return TRequestWatchdogController.shared.enabled == enabled
         #else
         return false
         #endif

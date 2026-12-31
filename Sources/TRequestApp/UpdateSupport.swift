@@ -43,6 +43,15 @@ enum AppUpdaterSupport {
             defaults: defaults,
             expectedTeamIdentifier: expectedTeamIdentifier
         )
+        // AppUpdater 0.2.0：更新替换前停掉目标 App 的进程守护（AppWatchdog 的 WatchdogMaintenance：
+        // best-effort `launchctl bootout` + 清旧主进程的 running 标记，state.json 不碰）——与 install.sh 语义一致。
+        configuration.preparesWatchdogForReplacement = true
+        // 安装 / 替换失败（含自动回滚成功、旧版继续运行）后重新登记守护 + 刷新状态。
+        configuration.restoreWatchdogAfterFailedReplacement = {
+            Task { @MainActor in
+                TRequestWatchdogController.shared.refreshRegistrationStatus()
+            }
+        }
         #if DEBUG
         // 仅本地调试构建（build-app.sh 出来的 ad-hoc 包没有 Team ID）：允许安装同样 ad-hoc 的新包
         // （仍要求签名有效 + bundle id 一致）。Release 保持默认 false（fail-closed）。

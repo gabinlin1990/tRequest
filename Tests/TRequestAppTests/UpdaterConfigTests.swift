@@ -42,6 +42,26 @@ final class UpdaterConfigTests: XCTestCase {
         XCTAssertNil(configuration.debugAppcastOverrideURL)
         XCTAssertNil(configuration.debugReleasesPageOverrideURL)
         #endif
+        // AppUpdater 0.2.0：更新替换前停守护（AppWatchdog 的 WatchdogMaintenance：bootout + 清旧主进程标记），
+        // 安装 / 回滚失败后回调宿主刷新守护登记状态。
+        XCTAssertTrue(configuration.preparesWatchdogForReplacement)
+        XCTAssertNotNil(configuration.restoreWatchdogAfterFailedReplacement)
+    }
+
+    func testUpdaterConfigurationDefaultsForWatchdogReplacement() {
+        // 包默认：preparesWatchdogForReplacement = true；restore 回调默认 nil（tRequest 显式接上）
+        let bare = AppUpdaterConfiguration(
+            appName: "tRequest",
+            bundleIdentifier: "io.github.gabinlin1990.trequest",
+            sources: [],
+            publicKeyBase64: AppUpdaterSupport.publicKeyBase64
+        )
+        XCTAssertTrue(bare.preparesWatchdogForReplacement)
+        XCTAssertNil(bare.restoreWatchdogAfterFailedReplacement)
+        // AppUpdater 0.2.0 的 Package.resolved 锁定（版本 0.2.0 / revision 8e89002…）
+        let resolved = try? String(contentsOf: Self.repoRoot.appendingPathComponent("Package.resolved"), encoding: .utf8)
+        XCTAssertTrue(resolved?.contains("\"version\" : \"0.2.0\"") ?? false, "AppUpdater 锁到 0.2.0")
+        XCTAssertTrue(resolved?.contains("8e890023077140b2d2ec58f52c884bc4c334bde9") ?? false, "AppUpdater 0.2.0 = 8e89002")
     }
 
     func testSourcesPointToGitHubRepo() {

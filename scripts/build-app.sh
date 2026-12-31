@@ -105,6 +105,23 @@ if [ "$VARIANT" = "direct" ]; then
     echo "找不到进程守护 LaunchAgent plist：${WATCHDOG_PLIST_SRC}" >&2
     exit 1
   fi
+  # plist 由 AppWatchdog 包的模板 + Scripts/render-watchdog-plist.sh 渲染：构建前重新渲染一份，
+  # 与仓库里的 Config/<label>.plist 逐字节比较（防手改 / 配置值漂移；依赖已解析后有 .build/checkouts/AppWatchdog）。
+  WATCHDOG_RENDERER=".build/checkouts/AppWatchdog/Scripts/render-watchdog-plist.sh"
+  if [[ -f "${WATCHDOG_RENDERER}" ]]; then
+    WATCHDOG_RENDERED="$(mktemp "${TMPDIR:-/tmp}/trequest-watchdog-plist.XXXXXX")"
+    if ! sh "${WATCHDOG_RENDERER}" --bundle-id "io.github.gabinlin1990.trequest" --executable "${APP_NAME}" --output "${WATCHDOG_RENDERED}" >/dev/null; then
+      rm -f "${WATCHDOG_RENDERED}"
+      echo "AppWatchdog 的 render-watchdog-plist.sh 渲染失败" >&2
+      exit 1
+    fi
+    if ! cmp -s "${WATCHDOG_RENDERED}" "${WATCHDOG_PLIST_SRC}"; then
+      rm -f "${WATCHDOG_RENDERED}"
+      echo "Config/${WATCHDOG_LABEL}.plist 与 AppWatchdog 包的 render-watchdog-plist.sh 渲染结果不一致；请用该脚本重新渲染" >&2
+      exit 1
+    fi
+    rm -f "${WATCHDOG_RENDERED}"
+  fi
   mkdir -p "${CONTENTS_DIR}/Library/LaunchAgents"
   cp "${WATCHDOG_PLIST_SRC}" "${CONTENTS_DIR}/Library/LaunchAgents/${WATCHDOG_LABEL}.plist"
   plutil -lint "${CONTENTS_DIR}/Library/LaunchAgents/${WATCHDOG_LABEL}.plist" >/dev/null
@@ -151,8 +168,12 @@ if [ "$VARIANT" = "store" ]; then
     echo "签名校验失败：store 变体不应包含 Contents/Library/LaunchAgents（进程守护只给 direct）" >&2
     exit 1
   fi
-  if [ -n "$(nm "${STORE_BINARY}" 2>/dev/null | grep -E 'WatchdogAgent|WatchdogController|WatchdogLoop' || true)" ]; then
-    echo "签名校验失败：store 变体二进制仍含进程守护符号（检查 -D TREQUEST_STORE 与 #if !TREQUEST_STORE）" >&2
+  # 注：SwiftPM 会把依赖包（AppWatchdog / AppUpdaterCore 等）的模块元数据静态链进来（未引用的类型也留元数据符号），
+  # 所以这里查的是 tRequest 自己的守护类型（TRequestWatchdog / TRequestWatchdogController / TRequestWatchdogProbe）
+  # ——它们在 -D TREQUEST_STORE 下整块不编译；包里的 TREQUEST_WATCHDOG_AGENT / trequest.watchdog 字面量
+  # 也不存在（由宿主配置在运行时派生），下面的字符串断言进一步兜底。
+  if [ -n "$(nm "${STORE_BINARY}" 2>/dev/null | grep -E 'TRequestWatchdog' || true)" ]; then
+    echo "签名校验失败：store 变体二进制仍含进程守护符号（TRequestWatchdog*；检查 -D TREQUEST_STORE 与 #if !TREQUEST_STORE）" >&2
     exit 1
   fi
   STORE_WATCHDOG_STRINGS="$(strings "${STORE_BINARY}" | grep -E 'TREQUEST_WATCHDOG_AGENT|trequest\.watchdog' || true)"
@@ -180,8 +201,36 @@ else
     echo "签名校验失败：LaunchAgent plist 的 BundleProgram 不是 Contents/MacOS/${APP_NAME}" >&2
     exit 1
   fi
-  if [ -z "$(strings "${CONTENTS_DIR}/MacOS/${APP_NAME}" | grep -F 'TREQUEST_WATCHDOG_AGENT' || true)" ]; then
-    echo "签名校验失败：direct 变体二进制里找不到守护入口环境变量 TREQUEST_WATCHDOG_AGENT" >&2
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:TREQUEST_WATCHDOG_AGENT' "${WATCHDOG_PLIST_DST}" 2>/dev/null || true)" != "1" ]; then
+    echo "签名校验失败：LaunchAgent plist 的 EnvironmentVariables 里没有 TREQUEST_WATCHDOG_AGENT=1" >&2
+    exit 1
+  fi
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables' "${WATCHDOG_PLIST_DST}" 2>/dev/null | grep -c '=' || true)" != "1" ]; then
+    echo "签名校验失败：LaunchAgent plist 的 EnvironmentVariables 必须只有 TREQUEST_WATCHDOG_AGENT 一项" >&2
+    exit 1
+  fi
+  for wd_field in "ThrottleInterval=10" "RunAtLoad=true" "KeepAlive=true" "LimitLoadToSessionType=Aqua" "ProcessType=Background"; do
+    wd_key="${wd_field%%=*}"
+    wd_want="${wd_field#*=}"
+    wd_got="$(/usr/libexec/PlistBuddy -c "Print :${wd_key}" "${WATCHDOG_PLIST_DST}" 2>/dev/null || true)"
+    if [ "${wd_got}" != "${wd_want}" ]; then
+      echo "签名校验失败：LaunchAgent plist 的 ${wd_key} 不是 ${wd_want}（实际：${wd_got}）" >&2
+      exit 1
+    fi
+  done
+  if /usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "${WATCHDOG_PLIST_DST}" >/dev/null 2>&1; then
+    echo "签名校验失败：LaunchAgent plist 不应带 ProgramArguments（用 BundleProgram + 环境变量进守护模式）" >&2
+    exit 1
+  fi
+  # 守护入口在二进制里：AppWatchdog 包的配置在运行时由 bundle id 派生环境变量键（TREQUEST + _WATCHDOG_AGENT，
+  # 两段都是 Swift 小字符串，内联在代码里、不会作为整串出现在 strings 输出），所以查：① 已编译链接的
+  # TRequestWatchdog* 类型（direct-only 的守护接线）；② 包内 LaunchAgent plist 的路径字面量。
+  if [ -z "$(nm "${CONTENTS_DIR}/MacOS/${APP_NAME}" 2>/dev/null | grep -E 'TRequestWatchdog' || true)" ]; then
+    echo "签名校验失败：direct 变体二进制里找不到进程守护入口（TRequestWatchdog* 符号）" >&2
+    exit 1
+  fi
+  if [ -z "$(strings "${CONTENTS_DIR}/MacOS/${APP_NAME}" | grep -F 'Contents/Library/LaunchAgents/' || true)" ]; then
+    echo "签名校验失败：direct 变体二进制里找不到 AppWatchdog 的 LaunchAgent plist 路径（Contents/Library/LaunchAgents/）" >&2
     exit 1
   fi
 fi

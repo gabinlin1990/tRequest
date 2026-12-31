@@ -1,5 +1,7 @@
 import XCTest
+import AppWatchdog
 import TRequestCore
+@testable import TRequestApp
 
 /// 一行安装脚本 `scripts/install.sh`（模板）+ 发版接入（`scripts/make-release.sh` / `scripts/release.conf` / `scripts/release.sh`）
 /// 的校验，外加用临时目录 + 假 app bundle 实跑 `/bin/bash`（macOS 自带 bash 3.2）的端到端用例。
@@ -863,19 +865,22 @@ final class InstallScriptTests: XCTestCase {
     }
 
     #if !TREQUEST_STORE
-    func testWatchdogMarkerPathMatchesCoreConstants() throws {
+    func testWatchdogMarkerPathMatchesAppWatchdogConfiguration() throws {
         let template = try readRepoFile("scripts/install.sh")
-        // install.sh 里写死的路径必须跟 TRequestCore/App/ProcessWatchdog.swift（#91）的常量一致
+        // install.sh 里写死的路径必须跟 AppWatchdog 包的目录约定（tRequest 配置）一致
         let expectedSuffix = "Library/Application Support/\(AppVariant.directApplicationSupportSubdirectory)/\(WatchdogStore.directoryName)/\(WatchdogStore.runningMarkerFileName)"
         XCTAssertEqual(expectedSuffix, "Library/Application Support/tRequest/watchdog/running.json")
+        XCTAssertEqual(expectedSuffix,
+                       "Library/Application Support/\(TRequestWatchdog.configuration.applicationSupportSubdirectory)/watchdog/running.json")
         XCTAssertTrue(template.contains("${HOME}/\(expectedSuffix)"),
-                      "install.sh 的守护 running 标记路径要与 WatchdogStore 常量一致：\(expectedSuffix)")
+                      "install.sh 的守护 running 标记路径要与 AppWatchdog 配置目录一致：\(expectedSuffix)")
         // 只删 running 标记（= 正常退出）；不碰 state.json（崩溃计数 / 暂停状态由 App 自己管）
         XCTAssertFalse(template.contains("watchdog/state.json"))
-        // bootout 用的 LaunchAgent 标签必须跟 Core 的 WatchdogConstants.label 一致
-        XCTAssertEqual(WatchdogConstants.label, "io.github.gabinlin1990.trequest.watchdog")
-        XCTAssertTrue(template.contains("WATCHDOG_LABEL=\"\(WatchdogConstants.label)\""),
-                      "install.sh 的 WATCHDOG_LABEL 要与 WatchdogConstants.label 一致")
+        // bootout 用的 LaunchAgent 标签必须跟 AppWatchdog 配置派生的 label 一致
+        XCTAssertEqual(TRequestWatchdog.label, "io.github.gabinlin1990.trequest.watchdog")
+        XCTAssertEqual(TRequestWatchdog.label, TRequestWatchdog.configuration.label)
+        XCTAssertTrue(template.contains("WATCHDOG_LABEL=\"\(TRequestWatchdog.label)\""),
+                      "install.sh 的 WATCHDOG_LABEL 要与 AppWatchdog 配置 label 一致")
         XCTAssertTrue(template.contains("launchctl bootout \"gui/${uid}/${WATCHDOG_LABEL}\" >/dev/null 2>&1 || true"),
                       "bootout 失败 / 未登记不能中断安装")
     }

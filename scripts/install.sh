@@ -40,7 +40,7 @@ set -euo pipefail
 PROJECT_NAME="tRequest"
 APP_NAME="tRequest"          # 可执行文件名 / 进程名（Contents/MacOS/tRequest）
 BUNDLE_NAME="tRequest.app"
-# 进程守护 LaunchAgent 标签（与 Sources/TRequestCore/App/ProcessWatchdog.swift 的 WatchdogConstants.label 一致）
+# 进程守护 LaunchAgent 标签（与 AppWatchdog 配置 `TRequestWatchdog.configuration.label` 一致：io.github.gabinlin1990.trequest + ".watchdog"）
 WATCHDOG_LABEL="io.github.gabinlin1990.trequest.watchdog"
 
 # ---------- 发版时由 scripts/make-release.sh 替换的占位符（GITEE_REPO 留空 = 不启用 Gitee 回退）----------
@@ -362,7 +362,7 @@ stop_watchdog_agent() {
 #   - 标记 pid 属于别的活进程（例如从别的路径跑的同名 app 写的）或解析不出 pid → 不动；
 #   - 文件本来就不存在（正常退出已删）→ 静默返回。
 # 只删 running.json 本身，不碰 watchdog 目录里别的文件（state.json 崩溃计数 / 暂停状态由 App 自己管）。
-# 路径与字段以 Sources/TRequestCore/App/ProcessWatchdog.swift（WatchdogStore.directoryName /
+# 路径与字段以 AppWatchdog 包的 WatchdogStore（configuration.applicationSupportSubdirectory = tRequest /
 # runningMarkerFileName）为准，InstallScriptTests 会对照 Core 常量校验。
 clear_watchdog_running_marker() {
   [ -f "$WATCHDOG_MARKER" ] || return 0

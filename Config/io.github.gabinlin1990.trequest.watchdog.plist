@@ -1,18 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  进程守护 LaunchAgent（direct 变体专用；store 变体不打包这份 plist）。
+  进程守护 LaunchAgent plist 模板（由 Scripts/render-watchdog-plist.sh 渲染占位符后使用）。
 
-  打包脚本（scripts/build-app.sh / scripts/make-release.sh）把它拷进
-  tRequest.app/Contents/Library/LaunchAgents/io.github.gabinlin1990.trequest.watchdog.plist，
-  App 运行时用 SMAppService.agent(plistName:) 登记 / 注销（见 Sources/TRequestApp/WatchdogController.swift）。
+  打包脚本把它渲染成 Config/<label>.plist，再拷进
+  <App>.app/Contents/Library/LaunchAgents/<label>.plist（必须在 codesign 之前放进去），
+  App 运行时用 SMAppService.agent(plistName:) 登记 / 注销。
+  store / 沙盒变体不打包这份 plist。
 
-  - BundleProgram：同一个二进制（Contents/MacOS/tRequest），靠环境变量 TREQUEST_WATCHDOG_AGENT=1 进入守护（watchdog）模式，
-    不初始化 NSApplication，只跑 1 秒一跳的判定循环（Sources/TRequestApp/WatchdogAgent.swift）。
+  - Label：<bundle id>.watchdog
+  - BundleProgram：同一个二进制（Contents/MacOS/<executable>），靠环境变量进入守护（watchdog）模式，
+    不初始化界面，只跑 1 秒一跳的判定循环（WatchdogAgent / WatchdogLoop）。
   - KeepAlive：守护进程本身常驻（它负责拉起崩溃的主进程；正常退出时主进程会注销这个 agent 把它停掉）。
-  - ThrottleInterval：守护自身异常退出时 launchd 的重启限速（10 秒）。
+  - ThrottleInterval：守护自身异常退出时 launchd 的重启限速（秒）。
   - LimitLoadToSessionType：只在 Aqua（图形登录会话）里跑，ssh / 后台会话不拉起。
-  常量与代码一致性由 Tests/TRequestCoreTests/ProcessWatchdogTests.swift 校验。
+  - ProcessType：按后台任务调度，不抢前台资源。
 -->
 <plist version="1.0">
 <dict>
