@@ -11,18 +11,19 @@
 | 并发 | `concurrency: ci-${{ github.workflow }}-${{ github.ref }}`，`cancel-in-progress: true`（同一 ref 只留最新一次） |
 | 权限 | `permissions: contents: read`（最小权限；不写 issue / package / release） |
 | runner | `macos-15-intel`（GitHub 托管 x86_64 镜像：macOS 15.8.3 / 默认 Xcode 16.4 → Swift 6.1.2；`xcode-select -p` = `/Applications/Xcode_16.4.app/Contents/Developer`）。**不用 `macos-15`（arm64）**：2026-12-31 实测 arm64 镜像排队 15 分钟拿不到机器（见下「GitHub 上首次真跑」）；不用 `macos-latest`，避免镜像升级悄悄换 Xcode 大版本 |
-| 超时 | 每个 job `timeout-minutes: 45` |
+| 超时 | `test` / `app-build` `timeout-minutes: 25`；`bench-headless` `timeout-minutes: 20` |
 
-两个 job（互不依赖，并行）：
+三个 job（互不依赖，并行）：
 
 | job | 做什么 | 产物 |
 |---|---|---|
 | `test` | 1) 打印工具链（`xcode-select -p` / `xcodebuild -version` / `swift --version`）2) `bash scripts/test.sh` 3) `bash scripts/lint.sh` 4) `bash scripts/coverage.sh --out "$RUNNER_TEMP/coverage" --lcov`（`continue-on-error: true`，非阻塞） | artifact `coverage-report`（`coverage.txt` + `summary.txt` + `lcov.info`，保留 7 天） |
 | `app-build` | 先 `bash scripts/build-app.sh --variant direct` 打 `build/tRequest.app`（ad-hoc、不开沙盒；校验可执行文件 / 图标 / `codesign --verify` / 版本号 / `TRequestVariant=direct` / 无 `app-sandbox`）；再 `bash scripts/build-app.sh --variant store` 打 `build/tRequest-store.app`（`-DTREQUEST_STORE`；校验 `TRequestVariant=store` / 有 `app-sandbox` + `network.client` / 无 `AppUpdaterSupport` 符号）。**不启动 GUI** | artifact `tRequest-app`（`build/tRequest.app`，保留 7 天；store 只构建校验不上传） |
+| `bench-headless` | 无界面基准（`scripts/bench.sh --headless --skip-build --strict`，详见 §1.1）：`bash scripts/build-app.sh --variant direct` 预构建后跑 `--self-test` ×3、Core JSON 200 KB 微基准 ×3、`scripts/test.sh`（耗时 + 测试数）；**不开窗口、不依赖屏幕解锁 / 辅助功能授权、不碰 recentProjects**；`--strict` 下任一场景 `failed` 或 headless 三个场景没跑成全 `ok` → job 红（不设数值硬门槛，先只报告）；不阻塞 `test`（三个 job 并行） | artifact `bench-headless`（`bench-headless.json`，schemaVersion 2，保留 14 天）+ job summary 里的关键数字与 `docs/MEMORY.md` §5.3 基线参照 |
 
 工具链：`scripts/test.sh` 的 `DEVELOPER_DIR` 探测逻辑在 GitHub runner 上直接命中——runner 的 `xcode-select -p` 指向完整 Xcode（macos-15-intel 上是 `/Applications/Xcode_16.4.app/Contents/Developer`，里面有 `XCTest.framework`），所以不需要改 `test.sh`，也不需要 workflow 里设 `DEVELOPER_DIR`。`build-app.sh` 优先用 `/Applications/Xcode.app/Contents/Developer`，在 macos-15-intel 镜像上 `Xcode.app` 就是 16.4（同一套 16.4 工具链）。本机默认 `xcode-select` 是 CommandLineTools 时，脚本照旧回退 `/Applications/Xcode.app/Contents/Developer`（`coverage.sh` / `build-app.sh` 用同一套探测）。
 
-缓存（`actions/cache@v4`）：缓存 `~/Library/Caches/org.swift.swiftpm`（依赖仓库缓存）与 `.build`；key = `<job 前缀>-${{ runner.os }}-hashFiles('Package.resolved','Package.swift')-${{ github.sha }}`，`restore-keys` 按 `<job 前缀>-<os>-<依赖哈希>-` 前缀复用最近一次缓存。`test` 与 `app-build` 用不同前缀（`swift-test-` / `swift-app-`），互不覆盖；`Package.resolved` 或 `Package.swift` 一变 key 就变，旧缓存只作 restore 来源。
+缓存（`actions/cache@v4`）：缓存 `~/Library/Caches/org.swift.swiftpm`（依赖仓库缓存）与 `.build`；key = `<job 前缀>-${{ runner.os }}-hashFiles('Package.resolved','Package.swift')-${{ github.sha }}`，`restore-keys` 按 `<job 前缀>-<os>-<依赖哈希>-` 前缀复用最近一次缓存。`test` 与 `app-build` 用不同前缀（`swift-test-` / `swift-app-`），互不覆盖；`bench-headless` 故意复用 `swift-test-` 前缀，直接拿 `test` job 落下的 `.build`（release 打包与 debug 测试树都放这里），不重复冷缓存；`Package.resolved` 或 `Package.swift` 一变 key 就变，旧缓存只作 restore 来源。
 
 双变体（`docs/DISTRIBUTION.md`）：CI 不发布，两个变体都构建验证——direct（默认，非沙盒）与 store（`--variant store`，沙盒 + `network.client` + 编译期裁掉更新器）。`swift build` 传了不同 `-DTREQUEST_STORE` 会让 SwiftPM 重新编译 App 目标，所以 store 步骤会多花一次增量构建时间；产物校验都在脚本 / 步骤里断言（不跑 GUI）。
 
@@ -30,8 +31,28 @@
 
 - **不跑 `make-release.sh` / `release.sh`**：发布要 Apple Development 证书与 appcast Ed25519 签名私钥（`~/.config/trequest/appcast-signing-key`），只在维护者本机存在；`release.sh` 还要 push + 建 GitHub Release（需要写权限 + 凭据）。最小权限 CI 拿不到也不该拿这些，见 §5。
 - **不启动任何 GUI**：`test.sh` / `lint.sh` / `coverage.sh` / `build-app.sh` 全部无窗口；`app-build` 只验证打包与签名，不运行 App。本地想额外验证无界面自检可以跑 `build/tRequest.app/Contents/MacOS/tRequest --self-test`（见 `docs/RELEASE.md`），CI 暂不跑。
-- **不跑 bench**：`scripts/bench.sh`（v2：每场景四段口径 baseline / peak / steady / released + 回收率，schemaVersion 2，见 `docs/bench/REPORT-20261231-benchv2.md`）的 GUI 部分依赖真实窗口与辅助功能授权，无窗口部分耗时也长（`scripts/test.sh` 80+ s），暂不进 CI（ROADMAP 0.3 仍留作后续）。
+- **不跑 GUI bench**：`scripts/bench.sh`（v2：每场景四段口径 baseline / peak / steady / released + 回收率，schemaVersion 2，见 `docs/bench/REPORT-20261231-benchv2.md`）的 8 个 GUI 场景依赖真实窗口、屏幕解锁与辅助功能授权，只在维护者本机跑；只把**无界面部分**（`--headless`：`--self-test` / Core JSON 微基准 / `scripts/test.sh` 耗时与测试数）放进 CI 的 `bench-headless` job（§1.1）。
 - 除 SwiftPM 拉取 AppUpdater（`Package.swift` 里唯一的 GitHub 依赖）外不联网；测试只连 `127.0.0.1`。
+
+### 1.1 无界面基准 job（`bench-headless`，2026-12-31 `ci/bench-headless`）
+
+`scripts/bench.sh` 的 v2 基准（`docs/bench/REPORT-20261231-benchv2.md`）分为 GUI 场景与无窗口场景。GUI 场景要真实窗口 + 辅助功能授权，不进 CI；**无窗口部分进 CI**：
+
+```bash
+# CI 里实际跑的（先 build-app 预构建 release，再 --headless --skip-build --strict）
+bash scripts/build-app.sh --variant direct
+bash scripts/bench.sh --headless --skip-build --strict --out "$RUNNER_TEMP/bench/bench-headless.json"
+
+# 本地等价复跑（不带 --skip-build 时 bench 自己会先 build-app.sh）
+bash scripts/bench.sh --headless --out /tmp/bench-headless.json
+```
+
+- `--headless`：只跑无窗口场景 `test_suite`（`scripts/test.sh` 墙钟 + 测试数/失败数）、`self_test`（`build/tRequest.app/Contents/MacOS/tRequest --self-test <临时目录>` ×3：passed/total、peak footprint、RT）、`core_json_200kb`（`bench_micro.swift` 链接 `.build/release/libTRequestCore.a`，200 KB JSON ×15 次中位 ×3 轮：prettyJSON / tokenize / tokenizeRanges / validateJSON / minifyJSON、max RSS）；**不启动 GUI 进程、不需要屏幕解锁 / 辅助功能授权（AX 只做 `AXIsProcessTrusted` 只读查询不弹框）、不读写 `recentProjects`**（JSON 里 `recentProjectsRestored=false` 表示「没碰过」，不是失败）。
+- JSON（schemaVersion 2）：`mode: "headless"`；`scenarios` 里 8 个 GUI 场景（`cold_idle` / `open_demo_project` / `send_local_request` / `json_200kb_pretty` / `mode_switch_cycle` / `history_window` / `idle_cpu_10s` / `image_preview_1200x800`）状态 `skipped`、`runs: 0`、note `headless 模式（--headless）：未启动 GUI`；3 个无窗口场景 `ok`（四段口径字段为 `null`，数值在 `tests` / `duration_s` / `passed` / `total` / `footprint_mb` / `rt_ms` / `prettyJSON_ms` … 里）。
+- `--strict`（CI 用）：结果写完后检查 JSON —— 任一场景 `status=failed`，或 `--headless` 下 `test_suite` / `self_test` / `core_json_200kb` 不是全 `ok` → 退出码 1。只跑数字、**不设数值硬门槛**（runner 与本机不同尺，先看趋势）；`skipped` 不算失败。不加 `--strict` 时照旧退出 0（保持本机手动跑的口径）。
+- job：`runs-on: macos-15-intel`、`timeout-minutes: 20`，与 `test` / `app-build` 并行（互不依赖）；缓存复用 `swift-test-` 前缀 key；步骤 = checkout → 工具链 → 缓存 → `build-app.sh --variant direct` → `bench.sh --headless --skip-build --strict` → 写 `$GITHUB_STEP_SUMMARY`（三个场景的关键数字 + `docs/MEMORY.md` §5.3 第四轮的基线参照，机器不同只看趋势，`if: always()`）→ 上传 artifact `bench-headless`（JSON，保留 14 天，`if: always()`）。job 失败即 workflow 红（`continue-on-error` 不设，作为回归基线；不卡数值阈值，避免 runner 噪声误报）。
+- 本地实跑（2026-12-31，worktree `ci/bench-headless` 基于 `6150ef9`，Apple M1 Max / macOS 27.3.1 / Xcode 27；全新 `.build`）：`bench.sh --headless` 总 5 分 16 秒 = `build-app.sh` 170 s + `test.sh` **2073 tests / 132.1 s**（含 debug 全新编译，0 失败，2 个 .xctest 套件）+ `--self-test` 12/12 · footprint **4.56 MB** · RT 48 ms + Core 微基准 `prettyJSON` **31.81 ms** / `tokenize` 20.41 / `tokenizeRanges` 9.84 / `validateJSON` 24.86 / `minifyJSON` 30.18 / max RSS 24.02 MB；`--headless --strict --skip-build`（已构建）约 2 分 20 秒、退出码 0（`严格检查通过：ok=3…skipped=8`）；`recentProjects` 偏好哈希跑前跑后一致。
+- 远程首跑：待 `ci/bench-headless` 推到 `main` 后观察（见下「无界面基准 job 首跑」）。
 
 ### GitHub 上首次真跑（2026-12-31，`chore/ci-verify`）
 
@@ -157,6 +178,8 @@ bash scripts/test.sh                       # 类型检查 + 编译 + 单测（CI
 bash scripts/lint.sh                       # 静态检查（CI test job 第 2 步）
 bash scripts/coverage.sh                   # 覆盖率（CI test job 第 3 步，非阻塞）
 bash scripts/build-app.sh                  # 开发打包（CI app-build job）
+bash scripts/bench.sh --headless           # 无界面基准（CI bench-headless job；先 build-app 再跑无窗口三场景，约 5 分钟含全新构建）
+bash scripts/bench.sh --headless --skip-build --strict --out /tmp/bench-headless.json   # 已构建时复跑 + 严格退出码
 ```
 
 本机（锁屏 / 无 GUI 环境，macOS 27.3.1 / Xcode 27.3）验过：`test.sh` 1797 项全绿；`lint.sh` 严重失败 0、告警 0；`coverage.sh --skip-test --lcov` 输出 57.21%（`--min 99` 时退出码 1，门槛生效）；`ruby -ryaml -e 'YAML.load_file(...)' .github/workflows/ci.yml` 可解析。`build-app.sh` 在 GitHub runner 的 `app-build` job 上已实跑成功（本轮本地未重跑）。GitHub 上的首次真跑结果见 §1 末尾「GitHub 上首次真跑」。

@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+### CI：无界面基准 job（`bench.sh --headless --strict` + `bench-headless`）（`ci/bench-headless`）
+
+把 `scripts/bench.sh`（bench v2）的无窗口部分纳入 GitHub Actions，补上 ROADMAP 里「CI 无窗口 bench job」。
+
+- **`scripts/bench.sh`**：`--headless` 原本就有（只跑 `test_suite` / `self_test` / `core_json_200kb`，8 个 GUI 场景写 `skipped`、`mode: "headless"`、不碰 `recentProjects`，本分支只补文档与严格模式）；新增 **`--strict`**：写完 JSON 后校验 —— 任一场景 `status=failed`，或 `--headless` 下三个无窗口场景不是全 `ok` → 退出码 1；`skipped` 不算失败，不加 `--strict` 时行为不变（退出 0）。usage / 文件头同步。
+- **`.github/workflows/ci.yml`**：新 job `bench-headless`（`macos-15-intel`，`timeout-minutes: 20`，与 `test` / `app-build` 并行、互不依赖；缓存 key 复用 `swift-test-` 前缀拿 `test` job 的 `.build`）：
+  1. checkout@v4 → 工具链 → cache@v4；
+  2. `bash scripts/build-app.sh --variant direct`（release 预构建：`--self-test` 要 app，Core 微基准要 `.build/release/libTRequestCore.a`）；
+  3. `bash scripts/bench.sh --headless --skip-build --strict --out "$RUNNER_TEMP/bench/bench-headless.json"`；
+  4. `if: always()` 写 `$GITHUB_STEP_SUMMARY`：三场景关键数字（`tests` / `failures` / `duration_s`、`passed`/`total`/`footprint_mb`/`rt_ms`、`prettyJSON_ms` / `tokenize_ms` / `validateJSON_ms` / `minifyJSON_ms` / `max_rss_mb`、跳过的 8 个 GUI 场景）+ `docs/MEMORY.md` §5.3 第四轮的基线参照（本机 arm64，只作趋势）；
+  5. `if: always()` 上传 artifact `bench-headless`（JSON，保留 14 天）。
+  不开窗口、不依赖屏幕解锁 / AX 授权；不设数值硬门槛（只报告），但 `--strict` 失败即 job 红（`continue-on-error` 不设，作为回归基线）。
+- **本地实测（Apple M1 Max / macOS 27.3.1 / Xcode 27，worktree `ci/bench-headless` 基于 `6150ef9`）**：
+  - `bash scripts/bench.sh --headless --out ...`（全新 `.build`）：总 5 分 16 秒 — `build-app.sh` 170 s；`test_suite` **2073 tests**（Core 1523 + App 550）/ 0 失败 / **132.1 s**（含 debug 全新编译）；`--self-test` 3 轮 **12/12**、footprint **4.56 MB**、RT **48 ms**；Core JSON 200 KB 微基准 `prettyJSON` **31.81 ms**、`tokenize` 20.41、`tokenizeRanges` 9.84、`validateJSON` 24.86、`minifyJSON` 30.18、max RSS 24.02 MB。
+  - JSON `schemaVersion: 2`、`mode: "headless"`、`recentProjectsRestored: false`（没碰过）；GUI 8 场景 `skipped`、`runs: 0`；`recentProjects` 偏好导出哈希跑前跑后一致。
+  - 已构建后 `--headless --strict --skip-build`（锁屏态 `锁定=1` 下跑完）：2 分 23 秒、**退出码 0**、`严格检查通过：ok=3（test_suite, self_test, core_json_200kb），skipped=8`；`test_suite` 107.9 s、self-test 4.80 MB / 12/12（机器同时有别的线程编译，微基准中位被抢占抬高到 132 ms，min 32.5 ms —— 只记趋势）。
+  - 假失败 JSON（`self_test.status=failed`）喂严格检查 → `严格检查未通过：self_test（failed）`、rc=1。
+- 文档：`docs/CI.md` 新 §1.1（job 说明 / 本地复跑 / JSON 字段 / 耗时 / 首次远程结果）、§1 job 表与「不做什么」、§4 本地复跑；`docs/MEMORY.md` §5.2 补 `--headless` / `--strict` 用法一句；`docs/ROADMAP.md` CI 行 ✅。
+- 合前校验：rebase 到 `d7fc323`（并入 `chore/insomnia-require`，总测试 2073 → **2089** = Core 1539 + App 550）后再跑 `bash scripts/test.sh` **全绿**（RC=0，`==> 全部通过`，2 分 45 秒）；`bash scripts/lint.sh` 严重失败 0 / 告警 0；`ruby -ryaml` 解析 `ci.yml` 通过；`bash -n scripts/bench.sh` 通过。
 ### Insomnia 导入：只 `require` 脚本沙箱内置模块的脚本不再整段跳过（`chore/insomnia-require`）
 
 0.4 给脚本沙箱加了 `require` 白名单（`ScriptStdlib.moduleNames`：`crypto-js` / `crypto` / `assert` / `url` / `jsonpath` / `querystring`，见 `docs/SECURITY.md` 白名单表）；Insomnia 导入之前只要脚本里出现 `require(` 就整段跳过，现在只跳过真正跑不了的。
