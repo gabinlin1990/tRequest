@@ -6,7 +6,7 @@ tRequest 的发布包是 **direct 变体**（非沙盒，带应用内自更新�
 世面上下载的 zip 带 `com.apple.quarantine` 时，首次打开会被 Gatekeeper 拦一次（右键 → 打开 / 仍要打开）。一行安装脚本把这件事做掉：
 下载 → 校验 sha256 → 解压 → 校验变体与版本 → 停守护 agent → 结束旧进程 → 同卷暂存 + 原子替换 → 清隔离属性 → 打开。
 
-> **说明：v0.1.1 起 Release 资产里的 `install.sh` 已按下面「下载源与 Gitee 回退」加固**（`--max-time 900` + 低速判定 + 退避重试 + `-C -` 断点续传）。只有 GitHub Releases 上 v0.1.0 那份旧资产还是 `--max-time 300`（20–30 KB/s 慢链路会超时）；请始终用 `releases/latest/download/install.sh`（当前 v0.1.1）。
+> **说明：v0.1.1 起 Release 资产里的 `install.sh` 已按下面「下载源与 Gitee 回退」加固**（`--max-time 900` + 低速判定 + 退避重试 + `-C -` 断点续传）。只有 GitHub Releases 上 v0.1.0 那份旧资产还是 `--max-time 300`（20–30 KB/s 慢链路会超时）；请始终用 `releases/latest/download/install.sh`（当前 v0.1.2）。
 
 ## 一行安装
 
