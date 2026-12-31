@@ -58,6 +58,20 @@ ps -o pid,rss,vsz,comm -p <pid>   # RSS 参考值（不是预算口径）
 | 10 | 长跑 8 小时（开关窗口、上千次请求） | ≤ B + 15 MB | **B + 30 MB** | 看是否线性上涨 |
 | 11 | 大响应（30 MB 文本 / 大图，目标做法：落盘 + 读片段） | ≤ B + 10 MB | **B + 25 MB** | 规则 §3.1 落地后按此验；落地前单独记峰值 |
 
+**判定口径（bench v2 起，`scripts/bench.sh` schemaVersion 2）——每行用四段里的哪一段比：**
+
+| 预算行 | 判定用哪一段 | 说明 |
+|---|---|---|
+| #1 冷启空载 | **steady**（10s 稳态绝对值） | `peak`（启动瞬态）只记录不判 |
+| #2 打开项目 → B | **steady**（稳态绝对值 = B） | `peak`（启动 + 加载项目过程最高点）只记录 |
+| #3 发请求中峰值 | **peak**（`peak_delta_mb` = peak − baseline） | 字面就是峰值场景；`steady_delta_mb` / `residual_delta_mb` 一并记录 |
+| #4 200 KB JSON Pretty | **steady**（Pretty 阶段 `stage.pretty.steady_delta_mb`） | 切换瞬时峰值 `stage.pretty.peak_delta_mb` 是观察项（不设硬线） |
+| #5 同一响应 Raw / Text | **steady**（`stage.raw.steady_delta_mb`） | 同上 |
+| #6 图片预览 | **steady**（`steady_delta_mb`） | |
+| #7 历史窗 | **steady**（`steady_delta_mb`）+ **released**（`residual_delta_mb` / `recovered_percent`） | 「关窗回落 ≥ 2/3」= `recovered_percent ≥ 66.7` |
+| #8 凭证窗（待测） | **steady** + **released** | 同 #7 |
+| #3～#11 通用 | **released**（`residual_delta_mb`） | 释放口径：响应类 = 清空响应（侧栏选另一条请求）；窗口类 = 关窗。`residual ≈ 0` 才是真回落；`recovered_percent` 是回收比例 |
+
 ### 2.1 估算（未实测，只是首次校准的参照）
 
 | 场景 | 估算 footprint | 依据 |
@@ -185,6 +199,17 @@ kill "$PID"
 > **2026-12-31 第二轮（`93a9800`，屏幕已解锁）全量 10 个场景跑通**：详见 [`bench/REPORT-20261231.md`](bench/REPORT-20261231.md) 与 [`bench/93a9800-20261231.json`](bench/93a9800-20261231.json)
 > （Apple M1 Max / macOS 27.3.1 arm64 / 2 屏 / Release ad-hoc 二进制 sha `1ba639c6…` / 每场景 3 轮取中位 / `--skip-build`，构建 70.6 s）。
 > 下表已用本轮实测替换首轮「待实测（待解锁）」行；**B = 打开演示项目稳态 = 66.70 MB**；判定按 §2 硬线。
+>
+> **四段口径（2026-12-31 bench v2 起，`scripts/bench.sh` schemaVersion 2，[`bench/REPORT-20261231-benchv2.md`](bench/REPORT-20261231-benchv2.md)）**：每个场景记四段，单位都是 phys_footprint MB——
+>   - `baseline`：动作前稳态，静置 10s 的末 2s 中位（100ms 步）；
+>   - `peak`：动作窗口内峰值，触发动作前起每 50ms 轮询取 max；
+>   - `steady`：动作完成后再等 2s、采 2s（200ms 步）中位；
+>   - `released`：**释放动作**完成后再等 2s、采 2s 中位；
+>   - 派生：`peakDelta = peak − baseline`、`steadyDelta = steady − baseline`、`residualDelta = released − baseline`、`recoveredPercent = (peak − released) / (peak − baseline) × 100`（peak≈baseline 记 null）。
+>   - **释放动作**：响应类场景（发请求 / 200KB JSON / 模式循环 / 图片）= 在侧栏选中另一条请求（`response = nil`，响应区回到「还没有响应」）；历史窗 = 关窗（`AXCloseButton`）；冷启 / 打开项目 / 闲时 CPU 没有释放动作（`released = null`）。
+>   - **残留口径**：allocator 保留（`Malloc Large (empty)`）与 SwiftUI/AppKit 一次性视图缓存不还给 OS 的部分都算在 `residual` 里——`residual ≈ 0` 才是真回落；`leaks` 0 只说明没有泄漏，不等于已归还系统。
+>   - **判定**（见 §2「判定口径」）：按 **steady** 判 #1 #2 #4 #5 #6 #7 #8；按 **peak** 判 #3「发请求中峰值」；切换瞬时峰值与 `residual` / `recoveredPercent` 先作观察项（#7 关窗回落目标 = `recoveredPercent ≥ 66.7`）。
+>   - **HIToolbox 输入法菜单事件**：JSON 里 `hitoolbox_suspected_runs`（静置 / 启动轨迹相邻采样单步上涨 ≥ 20 MB 的启发式）与 `idle_jump_mb` / `idle_jump_at_ms` 记录是否触发；命中时绝对数整体 +~35 MB，跨轮比较用同一场景的 delta，别据此改硬线。
 
 | 日期 | commit | 场景 | footprint (MB) | RSS (MB, 参考) | 环境 / 备注（判定） |
 |---|---|---|---:|---:|---|
@@ -215,6 +240,24 @@ kill "$PID"
 | 2026-12-31 | `3f9a397` | `scripts/test.sh` | — | — | **81.5 s**，**2037 tests**（Core 1513 + App 524）0 失败，exit 0 |
 | 2026-12-31 | `3f9a397` | `--self-test` | 峰值 **4.69** | 18.64（峰值） | 12/12 passed；RT 中位 44 ms |
 | 2026-12-31 | `3f9a397` | Core JSON 微基准（200 KB） | 进程 max RSS 24.53 | — | `prettyJSON` 32.53 ms、`validateJSON` 25.63、`tokenize` 21.16、`tokenizeRanges` 10.06、`minify` 31.70：较 93a9800 +2–6%，噪声内 |
+
+**2026-12-31 第三轮（bench v2 四段口径，脚本 `038431d`，App 源码 `be6855b`）**：全量 11 场景 `ok`（8 GUI + 3 无窗口），每场景 3 轮中位；详见 [`bench/REPORT-20261231-benchv2.md`](bench/REPORT-20261231-benchv2.md) 与 [`bench/038431d-20261231.json`](bench/038431d-20261231.json)。`recentProjectsRestored=true`。8 个 GUI 场景里 7 个 3/3 命中 HIToolbox（`hitoolbox_suspected_runs=3`）、`idle_cpu_10s` 1/3 —— 绝对数带 +~35 MB，看 delta。
+
+| 日期 | commit | 场景 | 四段（MB）：baseline → peak / steady / released | RSS (MB, 参考) | 判定与备注 |
+|---|---|---|---:|---:|---|
+| 2026-12-31 | `038431d` | 冷启空载（10 s 稳态） | n/a → peak 80.70 / steady **80.44** / n/a（轨迹 1 s 80.59 · 3 s 80.59 · 10 s 80.44） | 136.33 | **超硬线 70**：3/3 HIToolbox（+35.14 台阶 @303 ms）→ 扣事件 ≈ 45.3。baseline / released 不适用 |
+| 2026-12-31 | `038431d` | 打开演示项目 → B | n/a → peak 100.17 / steady **99.56**（2 s 点 99.80）/ n/a | 158.14 | **超硬线 85**：3/3 HIToolbox（+35.12，窗口出现后 ~0.3 s）→ 扣事件 ≈ 64.4（≈ 93a9800 的 66.70） |
+| 2026-12-31 | `038431d` | 发请求 0.5 KB | 99.25 → **123.14（Δ+23.61）** / 117.33（+17.84）/ 113.28（+13.81，回收 **41.5%**） | 182.09 | #3 按 peak 判：**超目标 15、硬线 30 内**（余量 6.39）；RT 574 ms |
+| 2026-12-31 | `038431d` | 200 KB JSON · Raw（stage raw） | 99.38 → peak 129.39（+30.08）/ steady **123.67（+24.36）** | 193.20 | #5 按 steady 判：**硬线 25 内擦线**（余量 0.64），超目标 12.4（含首次响应面板固定成本） |
+| 2026-12-31 | `038431d` | 200 KB JSON · Pretty（stage pretty） | → peak 177.78（+78.47）/ steady **144.88（+45.57）** | — | #4 按 steady 判：**超硬线 40（+5.57）**；相对 Raw 再增 +21.21（r2 +21.86，持平）；切换瞬时峰值 +78.47 观察项 |
+| 2026-12-31 | `038431d` | 200 KB JSON · 显示全部（show_all） | → peak 175.95（+76.64）/ steady 147.95（+48.64） | — | opt-in 290,914 字符；清空后 released 127.59（residual +28.28，回收 **64.0%**；3 轮 residual `[+28.28, −7.63, +31.58]`） |
+| 2026-12-31 | `038431d` | 模式切换循环（Raw→Pretty→树状→Raw→清空） | 100.11 → 初始 Raw 稳态 124.74；Pretty +82.02/+48.88；树状 +56.24/+37.39；回 Raw +46.22/+40.58；released +35.38（回收 56.9%） | — | 峰值**不叠加**（最高 = 切 Pretty +82.02，后续更低）；稳态一次切换后回不到初始 Raw（+37～+41 vs +24.6） |
+| 2026-12-31 | `038431d` | 历史窗开 / 关（200 条） | 102.27 → peak 120.02（+17.60）/ steady **119.81（+17.48）** / released 116.88（+14.45，回收 **17.9%**） | — | #7：超目标 15（+2.48）、硬线 25 内；关窗回落未达 ≥2/3（一次性视图缓存，0 leaks） |
+| 2026-12-31 | `038431d` | 闲时 CPU 10 s | 100.27 → peak 100.27 / steady 100.20（Δ−0.07） | 161.17 | **OK**：CPU 10 s 增量 0.000 s，峰值 0.00% |
+| 2026-12-31 | `038431d` | 图片预览 1200×800 | 100.50 → peak 139.03（+38.89）/ steady **132.27（+32.03）** / released 122.95（+22.66，回收 41.7%） | — | #6 按 steady 判：超目标 20、**硬线 35 内**（余量 2.97）；第 3 轮波动见报告 §7 |
+| 2026-12-31 | `038431d` | `scripts/test.sh` | — | — | **103.8 s**，**2037 tests**（Core 1513 + App 524）0 失败，exit 0 |
+| 2026-12-31 | `038431d` | `--self-test` | 峰值 **4.64** | 18.31（峰值） | 12/12 passed；RT 中位 43 ms |
+| 2026-12-31 | `038431d` | Core JSON 微基准（200 KB） | 进程 max RSS 24.31 | — | `prettyJSON` 31.81 ms、`validateJSON` 25.33、`tokenize` 20.91、`tokenizeRanges` 10.16、`minify` 31.21：与 r2 同量级 |
 
 > **⚠️ 输入法菜单事件（2026-12-31 r2 bench 的解释变量）**：某些进程启动后 ~1.5 s 内，HIToolbox 会为当前输入法往菜单栏装菜单（采样栈：`ActivateTSMDocument_GetMenu_TimerHandler → utTryToSetupInputMethodMenu → IMKClient_Modern menuWithCompletionHandler → CreateMenuData`），一次分配 ~70 MB 后释放，留下 **35.1 MB `Malloc Large (empty)`** 不归还（`vmmap` 可见）。实测：旧 main 构建（`93a9800`，把自动检查偏好关掉）同样 50.8 → 86.5；新构建手动 11 轮里 4 轮触发；本次全量 bench 12+ 个进程全部触发 → **所有绝对数字整体 +~35 MB**。它与 tRequest 代码无关（输入法/AppKit 行为），测量口径上要么等一个没触发的窗口，要么把「基线 / 增量」当同比口径；不要在它面前改预算硬线。
 
