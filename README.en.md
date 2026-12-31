@@ -44,7 +44,7 @@ open Package.swift               # or open Package.swift in Xcode → scheme TRe
 - **Copy as code**: from the editor's "Copy as Code ▾" menu, the sidebar context menu, or the Edit menu, copy the current request as cURL / Swift / Python / JavaScript with variables resolved against the current environment.
 - **Request history**: every send is recorded automatically (last 200 entries); the History window supports search, resend, load into editor, delete, and clear. Sensitive values are masked automatically.
 - **Local version history**: project changes are recorded automatically as content-addressed snapshots in `.trequest/versions/` (never committed to Git). Only text JSON project files (collections / environments / project.json, …) up to 1 MB are tracked, and identical content is stored once; autosave snapshots coalesce within 2 minutes, and up to 200 snapshots / 30 days / 100 MB are kept (the newest 10 are never trimmed) with automatic cleanup of old snapshots and unreferenced blobs. Open a dedicated window via File → Version History… (⇧⌘G) or the Version History bar at the bottom of the sidebar: a snapshot timeline grouped by Today / Yesterday / date (time, action, change summary), the changed-files list (Added / Modified / Deleted badges), and a line-by-line diff (green additions, red deletions). Restore a whole snapshot or a single file in one click — a “Before Restore” snapshot is recorded first so you can undo it. **There is no Git panel**: projects are still `git init`-ed by default, but pushing / cloud sync / conflict handling is left to you in a terminal.
-- **Native macOS experience**: sidebar search / collapse / drag to reorder, dedicated History, Credentials, and Environment windows, Settings (request timeout, body font size, response line numbers, update switch), in-app update checks, and a headless `--self-test`.
+- **Native macOS experience**: project header at the top of the sidebar (project name, shortened path, New Request button, ⋯ menu with new group / new collection / reveal in Finder / copy path), always-visible `+` and `⋯` buttons on collection and group headers, `⋯` on request rows when hovered or selected (no longer shortcut- or right-click-only), sidebar search / collapse / drag to reorder, a toolbar that compresses the URL field first so Send always stays visible, dedicated History, Credentials, and Environment windows, Settings (request timeout, body font size, response line numbers, update switch), in-app update checks, and a headless `--self-test`.
 
 Not done / not planned: RPA, load testing, cloud sync, online collaboration, cross-platform support, auto-merging Git conflicts. See [docs/ROADMAP.md](docs/ROADMAP.md) for current status and what's next, and [docs/PRD.md](docs/PRD.md) for product positioning and boundaries.
 
@@ -64,6 +64,9 @@ Not done / not planned: RPA, load testing, cloud sync, online collaboration, cro
 | New project | ⇧⌘N |
 | Open project | ⌘O |
 | New request | ⌘N |
+| New group | ⌥⌘N |
+| New collection | Menu only (sidebar top ⋯) |
+| Rename (selected request) | Return (with a row selected) / File → Rename |
 | Import cURL… | ⇧⌘I |
 | Import OpenAPI… | ⇧⌘O |
 | Import Postman… | ⇧⌘P |

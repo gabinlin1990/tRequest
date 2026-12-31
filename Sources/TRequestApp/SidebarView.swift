@@ -138,6 +138,8 @@ struct SidebarView: View {
     @State private var itemFrames: [UUID: CGRect] = [:]
     /// 集合 / 分组标题的单击折叠任务：等过双击间隔再切，双击时取消去改名。
     @State private var headerClickTask: Task<Void, Never>?
+    /// 当前鼠标悬停的行（请求行 hover 时才显示行尾「⋯」按钮；集合 / 分组标题的按钮常显）。
+    @State private var hoveredItemID: UUID?
 
     var body: some View {
         List(selection: $model.selectedRequestIDs) {
@@ -161,6 +163,16 @@ struct SidebarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         )
         .searchable(text: $searchText, placement: .sidebar, prompt: L10n.t("搜索请求", "Search Requests"))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // 侧栏顶部项目区：项目名 + 路径（缩略、悬停看完整路径）+「新建请求」按钮 + 项目菜单。
+            if model.projectURL != nil {
+                VStack(spacing: 0) {
+                    SidebarProjectHeader()
+                    Hairline()
+                }
+                .background(.bar)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // 侧栏底部「版本历史」条（最近快照时间 / 条数，点开版本历史窗口）；没有项目时不显示。
             if model.projectURL != nil {
@@ -170,6 +182,11 @@ struct SidebarView: View {
                 }
                 .background(.bar)
             }
+        }
+        .onChange(of: model.editingSidebarID) { _, newValue in
+            // 菜单「重命名」/ 新建分组等由 AppModel 直接设 editingSidebarID 时，这里补上行内改名的初始文本。
+            guard let newValue, let name = model.sidebarItemName(for: newValue) else { return }
+            if renameDraft != name { renameDraft = name }
         }
         .onDisappear {
             headerClickTask?.cancel()
@@ -280,12 +297,40 @@ struct SidebarView: View {
     @ViewBuilder
     private func requestRow(_ request: SidebarRequest) -> some View {
         let isEditing = model.editingSidebarID == request.id
-        let row = SidebarRow(
-            request: request,
-            editingText: isEditing ? $renameDraft : nil,
-            onCommitRename: { text in commitRename(id: request.id, to: text) },
-            onCancelRename: { cancelRename() }
+        let showsAccessory = SidebarActions.showsAccessories(
+            kind: .request,
+            hovered: hoveredItemID == request.id,
+            selected: model.selectedRequestIDs.contains(request.id)
         )
+        let row = HStack(spacing: 2) {
+            SidebarRow(
+                request: request,
+                editingText: isEditing ? $renameDraft : nil,
+                onCommitRename: { text in commitRename(id: request.id, to: text) },
+                onCancelRename: { cancelRename() }
+            )
+            if !isEditing {
+                // 请求行「⋯」菜单按钮：hover 或选中时显示（右键菜单照旧可用）。borderless 的 Menu
+                // 不会抢走 List 原生选择 / 多选；不用 onTapGesture，避免吞掉行选择。
+                Menu {
+                    rowMenu(for: request)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .foregroundStyle(.secondary)
+                .opacity(showsAccessory ? 1 : 0)
+                .allowsHitTesting(showsAccessory)
+                .help(L10n.t("更多操作：重命名、制作副本、删除…", "More: rename, duplicate, delete…"))
+                .accessibilityLabel(L10n.t("请求操作", "Request Actions"))
+            }
+        }
+        .onHover { hovering in updateHover(id: request.id, hovering: hovering) }
         .tag(request.id)
         .contentShape(Rectangle())
         .contextMenu { rowMenu(for: request) }
@@ -307,6 +352,15 @@ struct SidebarView: View {
         }
     }
 
+    /// 更新悬停行（只记当前这一行，移出时清掉自己）。
+    private func updateHover(id: UUID, hovering: Bool) {
+        if hovering {
+            hoveredItemID = id
+        } else if hoveredItemID == id {
+            hoveredItemID = nil
+        }
+    }
+
     /// 把一行（或标题）在列表坐标系里的位置记录到 preference（不参与命中测试）。
     private func frameReader(_ id: UUID) -> some View {
         GeometryReader { proxy in
@@ -321,95 +375,193 @@ struct SidebarView: View {
     // MARK: - 集合 / 分组标题
 
     private func sectionHeader(_ section: SidebarSection) -> some View {
-        HStack(spacing: 6) {
-            if model.editingSidebarID == section.id {
-                InlineTextField(
-                    text: $renameDraft,
-                    fontSize: 12,
-                    fontWeight: .semibold,
-                    onCommit: { commitRename(id: section.id, to: $0) },
-                    onCancel: { cancelRename() }
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text(section.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text("\(section.requests.count)")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+        HStack(spacing: 2) {
+            // 标题正文单独包一层再记行框：右侧「+ / ⋯」按钮不算进标题行框，
+            // 否则旁路指针会把点按钮当成「单击标题 → 折叠」。
+            HStack(spacing: 6) {
+                if model.editingSidebarID == section.id {
+                    InlineTextField(
+                        text: $renameDraft,
+                        fontSize: 12,
+                        fontWeight: .semibold,
+                        onCommit: { commitRename(id: section.id, to: $0) },
+                        onCancel: { cancelRename() }
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(section.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(section.requests.count)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .background(frameReader(section.id))
+            .contentShape(Rectangle())
+
+            if model.editingSidebarID != section.id {
+                collectionHeaderButtons(section)
             }
         }
-        .contextMenu {
-            Button(L10n.t("重命名", "Rename")) {
-                beginRename(id: section.id, currentName: section.title)
-            }
-            Button(L10n.t("集合设置…", "Collection Settings…")) {
-                ScopeSettingsWindow.showCollection(model: model, collectionID: section.id)
-            }
-            Button(L10n.t("运行集合…", "Run Collection…")) {
-                RunnerWindow.show(model: model, collectionID: section.id)
-            }
-            Button(L10n.t("在 Finder 中显示集合文件", "Reveal Collection File in Finder")) {
-                model.revealInFinder(collectionID: section.id)
-            }
-            Button(L10n.t("导出为 OpenAPI…", "Export as OpenAPI…")) {
-                model.beginOpenAPIExport(scopeCollectionID: section.id)
-            }
-            Button(model.collapsedCollectionIDs.contains(section.id)
-                ? L10n.t("展开", "Expand")
-                : L10n.t("折叠", "Collapse")) {
-                let expanded = expansion(for: section.id)
-                expanded.wrappedValue.toggle()
-            }
-        }
+        .contextMenu { collectionHeaderMenu(section) }
         .dropDestination(for: RequestDragPayload.self) { payloads, _ in
             dropIntoCollection(payloads, collectionID: section.id)
         } isTargeted: { targeted in
             updateDropTarget(section.id, targeted: targeted)
         }
         .background(dropHighlight(section.id))
-        .background(frameReader(section.id))
     }
 
     private func groupHeader(_ group: SidebarGroup, collectionID: UUID) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "folder")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if model.editingSidebarID == group.id {
-                InlineTextField(
-                    text: $renameDraft,
-                    fontSize: 12,
-                    fontWeight: .medium,
-                    onCommit: { commitRename(id: group.id, to: $0) },
-                    onCancel: { cancelRename() }
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text(group.name)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
+        HStack(spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if model.editingSidebarID == group.id {
+                    InlineTextField(
+                        text: $renameDraft,
+                        fontSize: 12,
+                        fontWeight: .medium,
+                        onCommit: { commitRename(id: group.id, to: $0) },
+                        onCancel: { cancelRename() }
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(group.name)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+            }
+            .background(frameReader(group.id))
+            .contentShape(Rectangle())
+
+            if model.editingSidebarID != group.id {
+                groupHeaderButtons(group, collectionID: collectionID)
             }
         }
-        .contextMenu {
-            Button(L10n.t("重命名", "Rename")) {
-                beginRename(id: group.id, currentName: group.name)
-            }
-            Button(L10n.t("分组设置…", "Group Settings…")) {
-                ScopeSettingsWindow.showGroup(model: model, collectionID: collectionID, groupID: group.id)
-            }
-        }
+        .contextMenu { groupHeaderMenu(group, collectionID: collectionID) }
         .dropDestination(for: RequestDragPayload.self) { payloads, _ in
             dropIntoGroup(payloads, groupID: group.id, collectionID: collectionID)
         } isTargeted: { targeted in
             updateDropTarget(group.id, targeted: targeted)
         }
         .background(dropHighlight(group.id))
-        .background(frameReader(group.id))
+    }
+
+    // MARK: - 标题右侧小按钮（+ / ⋯，常显）
+
+    /// 集合标题右侧：「+」直接在该集合下新建请求；「⋯」菜单（新建分组 / 重命名 / 集合设置… / 运行 / 导出…）。
+    private func collectionHeaderButtons(_ section: SidebarSection) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                model.performSidebarAction(.newRequest, target: .collection(section.id))
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help(L10n.t("在「\(section.title)」中新建请求", "New Request in “\(section.title)”"))
+            .accessibilityLabel(L10n.t("在「\(section.title)」中新建请求", "New Request in “\(section.title)”"))
+
+            Menu {
+                collectionHeaderMenu(section)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 20, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(.secondary)
+            .help(L10n.t("集合操作：新建分组、重命名、运行集合、导出…", "Collection actions: new group, rename, run, export…"))
+            .accessibilityLabel(L10n.t("集合操作", "Collection Actions"))
+        }
+    }
+
+    /// 分组标题右侧：「+」菜单（在此分组里新建请求 / 新建子分组）；「⋯」菜单（同上 + 重命名 / 分组设置…）。
+    private func groupHeaderButtons(_ group: SidebarGroup, collectionID: UUID) -> some View {
+        HStack(spacing: 0) {
+            Menu {
+                Button(SidebarActions.menuTitle(for: .newRequest, kind: .group)) {
+                    model.performSidebarAction(.newRequest, target: .group(group.id, collectionID: collectionID))
+                }
+                Button(SidebarActions.menuTitle(for: .newGroup, kind: .group)) {
+                    model.performSidebarAction(.newGroup, target: .group(group.id, collectionID: collectionID))
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(.secondary)
+            .help(L10n.t("在「\(group.name)」中新建请求或子分组", "New Request or Subgroup in “\(group.name)”"))
+            .accessibilityLabel(L10n.t("在「\(group.name)」中新建请求或子分组", "New Request or Subgroup in “\(group.name)”"))
+
+            Menu {
+                groupHeaderMenu(group, collectionID: collectionID)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 20, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(.secondary)
+            .help(L10n.t("分组操作：新建请求 / 子分组、重命名、分组设置…", "Group actions: new request / subgroup, rename, settings…"))
+            .accessibilityLabel(L10n.t("分组操作", "Group Actions"))
+        }
+    }
+
+    // MARK: - 标题菜单（右键菜单与 ⋯ 菜单共用）
+
+    @ViewBuilder
+    private func collectionHeaderMenu(_ section: SidebarSection) -> some View {
+        let target = SidebarActionTarget.collection(section.id)
+        ForEach(SidebarActions.moreMenuActions(for: .collection), id: \.self) { action in
+            if SidebarActions.showsDivider(before: action, in: .collection) {
+                Divider()
+            }
+            if action == .toggleCollapse {
+                Button(model.collapsedCollectionIDs.contains(section.id)
+                    ? L10n.t("展开", "Expand")
+                    : L10n.t("折叠", "Collapse")) {
+                    model.performSidebarAction(.toggleCollapse, target: target)
+                }
+            } else {
+                Button(SidebarActions.menuTitle(for: action, kind: .collection)) {
+                    model.performSidebarAction(action, target: target)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func groupHeaderMenu(_ group: SidebarGroup, collectionID: UUID) -> some View {
+        let target = SidebarActionTarget.group(group.id, collectionID: collectionID)
+        ForEach(SidebarActions.moreMenuActions(for: .group), id: \.self) { action in
+            if SidebarActions.showsDivider(before: action, in: .group) {
+                Divider()
+            }
+            Button(SidebarActions.menuTitle(for: action, kind: .group)) {
+                model.performSidebarAction(action, target: target)
+            }
+        }
     }
 
     // MARK: - 旁路指针：双击改名 / 标题单击折叠
@@ -494,7 +646,6 @@ struct SidebarView: View {
 
     @ViewBuilder
     private func rowMenu(for request: SidebarRequest) -> some View {
-        let selection = model.selectedRequestIDs
         let targets = contextTargets(for: request)
         let isMulti = targets.count > 1
 
@@ -503,71 +654,87 @@ struct SidebarView: View {
             Divider()
         }
 
-        Button(isMulti
-            ? L10n.t("新建分组…（包含所选 \(targets.count) 项）", "New Group… (with \(targets.count) selected)")
-            : L10n.t("新建分组…", "New Group…")) {
-            createGroup(targets: targets)
+        // 动作顺序来自 `SidebarActions.moreMenuActions(for: .request)`（和 ⋯ 菜单同一份）。
+        ForEach(SidebarActions.moreMenuActions(for: .request), id: \.self) { action in
+            if SidebarActions.showsDivider(before: action, in: .request) {
+                Divider()
+            }
+            requestMenuAction(action, request: request, targets: targets, isMulti: isMulti)
         }
+    }
 
-        Menu(L10n.t("移动到分组", "Move to Group")) {
-            if let collectionID = targetCollectionID(for: targets) {
-                let paths = model.groupPaths(inCollection: collectionID)
-                ForEach(paths) { path in
-                    Button(path.title) {
-                        model.moveRequests(ids: targets, intoGroup: path.id, inCollection: collectionID)
+    @ViewBuilder
+    private func requestMenuAction(
+        _ action: SidebarAction,
+        request: SidebarRequest,
+        targets: Set<UUID>,
+        isMulti: Bool
+    ) -> some View {
+        let target = SidebarActionTarget.request(request.id)
+        switch action {
+        case .newGroup:
+            // 多选时标题写明包含哪些；单个请求直接走 canonical 标题（带快捷键提示）
+            Button(isMulti
+                ? L10n.t("新建分组…（包含所选 \(targets.count) 项）", "New Group… (with \(targets.count) selected)")
+                : SidebarActions.menuTitle(for: .newGroup, kind: .request)) {
+                createGroup(targets: targets)
+            }
+        case .moveToGroup:
+            Menu(SidebarActions.title(for: .moveToGroup, kind: .request)) {
+                if let collectionID = targetCollectionID(for: targets) {
+                    let paths = model.groupPaths(inCollection: collectionID)
+                    ForEach(paths) { path in
+                        Button(path.title) {
+                            model.moveRequests(ids: targets, intoGroup: path.id, inCollection: collectionID)
+                        }
                     }
+                    if !paths.isEmpty { Divider() }
                 }
-                if !paths.isEmpty { Divider() }
                 Button(L10n.t("移出分组", "Remove from Group")) {
                     model.ungroupRequests(ids: targets)
                 }
                 .disabled(!model.hasGroupedSelection(targets))
             }
-        }
-
-        Button(L10n.t("制作副本", "Duplicate")) {
-            model.duplicateRequests(ids: targets)
-        }
-
-        if !isMulti {
-            Button(L10n.t("重命名", "Rename")) {
-                if !selection.contains(request.id) {
-                    model.selectOnly(request.id)
+        case .duplicate:
+            Button(SidebarActions.menuTitle(for: .duplicate, kind: .request)) {
+                model.duplicateRequests(ids: targets)
+            }
+        case .rename:
+            if !isMulti {
+                Button(SidebarActions.menuTitle(for: .rename, kind: .request)) {
+                    model.performSidebarAction(.rename, target: target)
                 }
-                beginRename(id: request.id, currentName: request.name)
             }
-            Button(L10n.t("复制为 cURL", "Copy as cURL")) {
-                model.copyRequestAsCurl(id: request.id)
+        case .copyAsCurl:
+            if !isMulti {
+                Button(SidebarActions.menuTitle(for: .copyAsCurl, kind: .request)) {
+                    _ = model.performSidebarAction(.copyAsCurl, target: target)
+                }
             }
-            Menu(L10n.t("复制为代码", "Copy as Code")) {
-                ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
-                    Button(language.displayName) {
-                        model.copyRequestAsCode(id: request.id, language: language)
+        case .copyAsCode:
+            if !isMulti {
+                Menu(SidebarActions.title(for: .copyAsCode, kind: .request)) {
+                    ForEach(CodeSnippetLanguage.allCases, id: \.self) { language in
+                        Button(language.displayName) {
+                            model.copyRequestAsCode(id: request.id, language: language)
+                        }
                     }
                 }
             }
-        }
-
-        Divider()
-
-        if !isMulti {
-            Button(L10n.t("在 Finder 中显示", "Reveal in Finder")) {
-                if !selection.contains(request.id) {
-                    model.selectOnly(request.id)
+        case .revealInFinder:
+            if !isMulti {
+                Button(SidebarActions.menuTitle(for: .revealInFinder, kind: .request)) {
+                    model.performSidebarAction(.revealInFinder, target: target)
                 }
-                model.revealInFinder(requestID: request.id)
             }
-            Divider()
-        }
-
-        Button(isMulti
-            ? L10n.t("删除 \(targets.count) 项", "Delete \(targets.count) Items")
-            : L10n.t("删除", "Delete"), role: .destructive) {
-            // 右键未选中的行：先按 mac 惯例把选择切到该行，再删（选区落到相邻请求上）
-            if !selection.contains(request.id) {
-                model.selectOnly(request.id)
+        case .delete:
+            Button(isMulti
+                ? L10n.t("删除 \(targets.count) 项", "Delete \(targets.count) Items")
+                : SidebarActions.menuTitle(for: .delete, kind: .request), role: .destructive) {
+                model.performSidebarAction(.delete, target: target)
             }
-            model.deleteRequests(ids: targets)
+        default:
+            EmptyView()
         }
     }
 

@@ -306,4 +306,42 @@ final class CollectionGroupEditingTests: XCTestCase {
         XCTAssertNil(collection.group(withID: collection.id))
         XCTAssertNil(collection.pathOfRequest(id: UUID()))
     }
+
+    func testAppendGroupAtRootAndNested() {
+        var collection = CollectionGroup(name: "主集合")
+        let top = group("空分组", [])
+        XCTAssertTrue(collection.appendGroup(top, toGroup: nil))
+        XCTAssertEqual(collection.items.count, 1)
+        XCTAssertEqual(collection.group(withID: top.id)?.name, "空分组")
+        XCTAssertTrue(collection.group(withID: top.id)?.items.isEmpty ?? false, "空分组可以单独存在")
+
+        let nested = group("子分组", [])
+        XCTAssertTrue(collection.appendGroup(nested, toGroup: top.id))
+        XCTAssertNotNil(collection.group(withID: top.id)?.group(withID: nested.id))
+        XCTAssertFalse(collection.items.compactMap(\.group?.id).contains(nested.id), "子分组不挂在集合顶层")
+
+        XCTAssertFalse(collection.appendGroup(group("孤儿", []), toGroup: UUID()), "目标分组不存在返回 false")
+        XCTAssertEqual(collection.items.count, 1)
+    }
+
+    func testAppendGroupToDeepNestedGroup() {
+        let middle = group("中层", [])
+        let outer = group("外层", [.group(middle)])
+        var collection = CollectionGroup(name: "主集合", items: [.group(outer)])
+        let deep = group("深层", [])
+        XCTAssertTrue(collection.appendGroup(deep, toGroup: middle.id))
+        XCTAssertNotNil(collection.group(withID: outer.id)?.group(withID: middle.id)?.group(withID: deep.id))
+    }
+
+    func testUniqueGroupNameAvoidsCollectionAndGroupNames() {
+        let a = request("A")
+        let collection = CollectionGroup(
+            name: "用户",
+            items: [.request(a), .group(group("新建分组", [.group(group("新建分组 2", []))]))]
+        )
+        XCTAssertEqual(collection.uniqueGroupName(base: "新建分组"), "新建分组 3", "整棵树里重名（含嵌套）自动续号")
+        XCTAssertEqual(collection.uniqueGroupName(base: "  "), "新建分组 3", "空名回退默认名后再按占用续号")
+        XCTAssertEqual(collection.uniqueGroupName(base: " 核心 "), "核心", "去首尾空白")
+        XCTAssertEqual(collection.uniqueGroupName(base: "用户"), "用户 2", "集合自己的名字也算占用")
+    }
 }
