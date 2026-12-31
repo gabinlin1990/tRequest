@@ -29,7 +29,7 @@ tRequest 是本机运行、本地优先的 API 调试工具：请求、凭证、
 
 ## 脚本沙箱内置模块白名单（0.4）
 
-`require('<name>')` 只认下表白名单；`node:` 前缀剥掉再匹配；模块对象是预置 JS 层现造的 null 原型对象，函数都是 JS 闭包，宿主运算通过既有桥接函数完成（`crypto.digest` / `crypto.hmac` / `crypto.randomBytes` / `crypto.randomUUID` / `url.parse` / `url.resolve` / `jsonpath.query`），不把 Swift / 宿主对象暴露给脚本。
+`require('<name>')` 只认下表白名单；`node:` 前缀剥掉再匹配；模块对象是预置 JS 层现造的 null 原型对象，函数都是 JS 闭包，宿主运算通过既有桥接函数完成（`crypto.digest` / `crypto.hmac` / `crypto.digestText` / `crypto.hmacText` / `crypto.randomBytes` / `crypto.randomUUID` / `url.parse` / `url.resolve` / `jsonpath.query`；`*Text` 两个是 utf8 字符串直传通道，原生侧按 UTF-8 转字节并做同样的 4 MiB 上限检查），不把 Swift / 宿主对象暴露给脚本。
 
 | `require(name)` | 能力 | 宿主运算 | 上限 / 拒绝 |
 |---|---|---|---|

@@ -15,9 +15,25 @@ final class ScriptStdlibTests: XCTestCase {
     private func runPre(
         _ script: String,
         environment: [String: String] = [:],
-        context: [String: String] = [:]
+        context: [String: String] = [:],
+        limits: ScriptLimits = .default
     ) -> PreRequestScriptResult {
-        ScriptEngine.runPreRequest(script: script, request: makeRequest(), environment: environment, context: context)
+        ScriptEngine.runPreRequest(
+            script: script,
+            request: makeRequest(),
+            environment: environment,
+            context: context,
+            limits: limits
+        )
+    }
+
+    /// 大输入上限用例（4 MiB）的脚本超时预算：用例验证的是「上限」语义，不是「默认 2 秒超时」；
+    /// 慢机（CI 的 x86 runner）上构造 / 转换 4 MiB 本身就慢，给足时间避免被误判成超时。
+    /// 默认 `ScriptLimits.default`（2 秒）不变，生产口径不受影响。
+    private var bulkInputLimits: ScriptLimits {
+        var limits = ScriptLimits.default
+        limits.timeoutMs = 60_000
+        return limits
     }
 
     @discardableResult
@@ -620,7 +636,7 @@ final class ScriptStdlibTests: XCTestCase {
         var big = 'a'.repeat(\#(ScriptStdlib.maxCryptoInputBytes + 1));
         crypto.createHash('sha256').update(big);
         console.log('unreachable');
-        """#)
+        """#, limits: bulkInputLimits)
         XCTAssertEqual(result.error?.kind, .runtime)
         XCTAssertTrue(result.error?.message.contains("输入过大") ?? false, result.error?.message ?? "")
         XCTAssertTrue(result.emptyLogsForOverlimit, "不应有后续日志")
@@ -628,7 +644,7 @@ final class ScriptStdlibTests: XCTestCase {
         let cryptoJS = runPre(#"""
         var CryptoJS = require('crypto-js');
         CryptoJS.SHA256('a'.repeat(\#(ScriptStdlib.maxCryptoInputBytes + 1)));
-        """#)
+        """#, limits: bulkInputLimits)
         XCTAssertEqual(cryptoJS.error?.kind, .runtime)
         XCTAssertTrue(cryptoJS.error?.message.contains("输入过大") ?? false, cryptoJS.error?.message ?? "")
     }
@@ -638,10 +654,42 @@ final class ScriptStdlibTests: XCTestCase {
         var crypto = require('crypto');
         var exact = 'a'.repeat(\#(ScriptStdlib.maxCryptoInputBytes));
         var digest = crypto.createHash('sha256').update(exact).digest('hex');
-        console.log(digest.length);
-        """#)
+        console.log(digest.length + ',' + digest);
+        """#, limits: bulkInputLimits)
         XCTAssertNil(result.error, result.error?.message ?? "")
-        XCTAssertEqual(result.logs, ["64"])
+        // 正好 4 MiB 的 'a' 摘要值（与 CryptoKit 直接算一致）：上限内不只是「接受」，结果也要对。
+        let expected = SHA256.hash(data: Data(repeating: 0x61, count: ScriptStdlib.maxCryptoInputBytes))
+            .map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(result.logs, ["64,\(expected)"])
+    }
+
+    /// 文本直传通道（`crypto.digestText` / `crypto.hmacText`）：多字节文本的摘要 / HMAC 与 CryptoKit 一致。
+    func testCryptoTextPathMatchesCryptoKitForMultibyteText() {
+        let text = "你好，世界🙂 café — sha256/hmac"
+        let utf8 = Data(text.utf8)
+        let sha = SHA256.hash(data: utf8).map { String(format: "%02x", $0) }.joined()
+        let key = "密钥🔑"
+        let mac = HMAC<SHA256>.authenticationCode(for: utf8, using: SymmetricKey(data: Data(key.utf8)))
+            .map { String(format: "%02x", $0) }.joined()
+        let logs = logsPre(#"""
+        var CryptoJS = require('crypto-js');
+        var nodeCrypto = require('crypto');
+        console.log(CryptoJS.SHA256('\#(text)').toString());
+        console.log(nodeCrypto.createHash('sha256').update('\#(text)').digest('hex'));
+        console.log(CryptoJS.HmacSHA256('\#(text)', '\#(key)').toString());
+        console.log(nodeCrypto.createHmac('sha256', '\#(key)').update('\#(text)').digest('hex'));
+        console.log(CryptoJS.algo.SHA256.create().update('\#(text)').finalize().toString());
+        console.log(CryptoJS.algo.HMAC.create(CryptoJS.algo.SHA256, '\#(key)').update('\#(text)').finalize().toString());
+        """#)
+        XCTAssertEqual(logs, [sha, sha, mac, mac, sha, mac])
+
+        // 落单代理项：文本直传通道走原生 UTF-8 转换 → U+FFFD（与 Node.js 的 Buffer.from(str, 'utf8') 一致）。
+        let replacement = SHA256.hash(data: Data("a\u{FFFD}b".utf8)).map { String(format: "%02x", $0) }.joined()
+        let surrogateLogs = logsPre(#"""
+        var nodeCrypto = require('crypto');
+        console.log(nodeCrypto.createHash('sha256').update('a' + String.fromCharCode(0xd800) + 'b').digest('hex'));
+        """#)
+        XCTAssertEqual(surrogateLogs, [replacement])
     }
 
     // MARK: - 端到端（前置 / 后置脚本 + pm.* + require）
