@@ -938,36 +938,44 @@ final class WatchdogSupportTests: XCTestCase {
     }
 
     func testWatchdogProbeExcludesHelperLikeProcessWithSameExecutablePath() throws {
-        // 复制一份 /bin/sh 到临时目录（可执行路径唯一），带 --settings-helper 起一个「像 helper 的进程」。
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("trequest-watchdog-helper-probe-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        let executable = dir.appendingPathComponent("fake-trequest")
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sh"), to: executable)
+        // 「同路径的另一个进程」直接用当前测试进程自己：可执行路径唯一、argv 现成能读。
+        // 以前是复制 /bin/sh 到临时目录再起子进程，CI 上不稳：
+        //   - `sh -c 'sleep 30'` 会立刻 exec 成 /bin/sleep（可执行路径变掉，测试时序敏感）；
+        //   - 新版 macOS（27）上复制出来的系统平台二进制一启动就被杀（~20ms 后 SIGKILL）。
+        // 这里测的是 `isMainProcessRunning` 对「同路径 + 参数里带/不带 helper 标志」的判定，自进程就够。
+        let ownPath = try XCTUnwrap(AppWatchdog.WatchdogProcessProbe.executablePath(of: getpid()))
+        let ownArgs = try XCTUnwrap(TRequestWatchdogProbe.arguments(of: getpid()), "能读到自己进程的 argv")
+        XCTAssertFalse(ownArgs.isEmpty)
+        // 用自己 argv 里确实存在的一项当 helper 标志：含它 → 不算主进程在跑。
+        let ownFlag = try XCTUnwrap(ownArgs.first)
+        let absentFlag = "--settings-helper-not-in-argv"
 
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["-c", "sleep 30", "--settings-helper"]
-        try process.run()
-        addTeardownBlock { if process.isRunning { process.terminate() } }
-
-        let path = try XCTUnwrap(AppWatchdog.WatchdogProcessProbe.executablePath(of: process.processIdentifier))
-        XCTAssertEqual(path, "/private" + executable.path, "proc_pidpath 给的是解析符号链接后的 /private/var/...")
-        let args = TRequestWatchdogProbe.arguments(of: process.processIdentifier)
-        XCTAssertEqual(args?.contains("--settings-helper"), true, "能读到子进程命令行参数")
-
+        // excluding 传 0（不排除任何进程）：要的就是「当前进程」作为那个同路径目标进程。
         XCTAssertFalse(
-            TRequestWatchdogProbe.isMainProcessRunning(executablePath: path, excluding: getpid(),
-                                                       hintPid: process.processIdentifier,
-                                                       helperFlag: "--settings-helper"),
-            "同一可执行路径的 --settings-helper 进程不算主进程在跑"
+            TRequestWatchdogProbe.isMainProcessRunning(executablePath: ownPath, excluding: 0,
+                                                       hintPid: getpid(), helperFlag: ownFlag),
+            "同一可执行路径、参数里带 helper 标志的进程不算主进程在跑"
         )
         XCTAssertTrue(
-            TRequestWatchdogProbe.isMainProcessRunning(executablePath: path, excluding: getpid(),
-                                                       hintPid: process.processIdentifier,
-                                                       helperFlag: "--other-flag"),
-            "别的标志不排除（同一可执行路径的进程算主进程在跑）"
+            TRequestWatchdogProbe.isMainProcessRunning(executablePath: ownPath, excluding: 0,
+                                                       hintPid: getpid(), helperFlag: absentFlag),
+            "标志不在参数里 → 同一可执行路径的进程算主进程在跑"
+        )
+        // hintPid 指向别的进程（launchd，路径不同）→ 走全表扫描，结论一致。
+        XCTAssertTrue(
+            TRequestWatchdogProbe.isMainProcessRunning(executablePath: ownPath, excluding: 0,
+                                                       hintPid: 1, helperFlag: absentFlag),
+            "hintPid 路径不符时全表扫描也能找到主进程"
+        )
+        XCTAssertFalse(
+            TRequestWatchdogProbe.isMainProcessRunning(executablePath: ownPath, excluding: 0,
+                                                       hintPid: nil, helperFlag: ownFlag),
+            "全表扫描同样按 helper 标志排除"
+        )
+        XCTAssertFalse(
+            TRequestWatchdogProbe.isMainProcessRunning(executablePath: ownPath + ".other", excluding: 0,
+                                                       hintPid: getpid(), helperFlag: absentFlag),
+            "可执行路径不同的进程不算"
         )
     }
 }

@@ -704,6 +704,10 @@ final class GitClientTests: XCTestCase {
         // 用项目模板生成的 .gitignore（`.trequest/` 等）：.trequest 下的本地数据不能进 git。
         let projectURL = makeTempDirectory().appendingPathComponent("project", isDirectory: true)
         _ = try ProjectStore.createProject(at: projectURL, name: "demo", initGit: true)
+        // 提交身份写仓库本地：夹具不读 ~/.gitconfig（isolatedEnv），别指望 git 按 hostname 自动识别
+        // （hostname 是 `bogon` 这类没有域名的主机时 git 自动识别失败，这里就会挂在 commit 上）。
+        gitOK(["config", "user.name", "Test User"], in: projectURL)
+        gitOK(["config", "user.email", "tester@example.com"], in: projectURL)
         write("{}", to: ".trequest/history/history.json", in: projectURL)
         write("{}", to: ".trequest/state.json", in: projectURL)
         write("{}", to: "collections/collection.json", in: projectURL)
