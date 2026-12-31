@@ -57,9 +57,14 @@ enum CurlImportOutcome: Equatable {
 }
 
 /// 响应体文本区当前显示的一份状态（Raw/Text 原文或 Pretty 后的文本，只保留一份）。
+///
+/// 大文本（超过 `ResponseTextRenderPolicy.virtualizationThreshold`）不再把正文留在内存里：
+/// `text` 为空、`displayFileURL` 指向响应缓存目录里的 UTF-8 显示文本临时文件（虚拟化视图按可见行
+/// `pread` 读取）；小文本内联在 `text`。换状态 / 清空响应时 AppModel 删除显示文件。
 struct ResponseTextViewState: Equatable {
+    /// 小文本的内联正文；大文本（虚拟化）为空串（正文在 `displayFileURL`）。
     var text: String
-    /// 当前 `text` 是否是 Pretty 格式化后的结果。
+    /// 当前显示的是否是 Pretty 格式化后的结果。
     var isPretty: Bool
     /// 是否因为超过 `bodyPreviewLimit` 只读/显示了前缀。
     var isTruncated: Bool
@@ -67,6 +72,30 @@ struct ResponseTextViewState: Equatable {
     var totalByteCount: Int
     /// 用户切到 Pretty，但响应声明 JSON 却解析失败（界面按原文显示并给提示）。
     var prettyFailed: Bool
+    /// 显示文本的字符总数（内联和虚拟化都有效；空文本为 0）。
+    var characterCount: Int
+    /// 大文本虚拟化时显示文本的落盘文件（小文本为 nil）。
+    var displayFileURL: URL?
+    /// 是否走虚拟化（正文落盘、按可见行读）。
+    var isVirtualized: Bool { displayFileURL != nil }
+
+    init(
+        text: String,
+        isPretty: Bool,
+        isTruncated: Bool,
+        totalByteCount: Int,
+        prettyFailed: Bool,
+        characterCount: Int? = nil,
+        displayFileURL: URL? = nil
+    ) {
+        self.text = text
+        self.isPretty = isPretty
+        self.isTruncated = isTruncated
+        self.totalByteCount = totalByteCount
+        self.prettyFailed = prettyFailed
+        self.characterCount = characterCount ?? text.count
+        self.displayFileURL = displayFileURL
+    }
 }
 
 /// 响应体 JSON 树（「树状」显示模式）的加载状态。只有用户主动切「树状」才构建（默认 `.idle`，不解析）。
@@ -260,6 +289,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var responseDisplay: ResponseBodyDisplay?
     /// 当前显示的一份响应文本（Raw/Text 原文或 Pretty 结果；同一时间只留一份）。
     @Published private(set) var responseTextView: ResponseTextViewState?
+    /// 当前响应文本状态持有的落盘显示文件（`deinit` 兜底清理；正常换状态 / 清空时已在 `replaceResponseTextView` 删掉）。
+    private var ownedDisplayFilePath: URL?
     /// 响应体 JSON 树的加载状态（「树状」显示模式专用；切到树状才懒解析，换响应 / 切回文本清空）。
     @Published private(set) var responseTreeState: ResponseTreeState = .idle
     /// 单测可注入的树构建器（默认 `AppModel.buildResponseTree`；用来模拟慢解析 / 竞态）。
@@ -578,6 +609,9 @@ final class AppModel: ObservableObject {
     deinit {
         if let languageObserver {
             NotificationCenter.default.removeObserver(languageObserver)
+        }
+        if let displayFileURL = ownedDisplayFilePath {
+            try? FileManager.default.removeItem(at: displayFileURL)
         }
     }
 
@@ -1668,10 +1702,53 @@ final class AppModel: ObservableObject {
     private func clearResponseDerivedState() {
         responseDisplay = nil
         responseDisplayForFile = nil
-        responseTextView = nil
+        replaceResponseTextView(nil)
         graphQLResponsePresentation = nil
         graphQLResponseForFile = nil
         clearResponseTreeState()
+    }
+
+    /// 替换响应文本状态（同一时间只留一份）：先删掉旧状态落盘的虚拟化显示文件，再发布新状态。
+    private func replaceResponseTextView(_ newState: ResponseTextViewState?) {
+        if let old = responseTextView, let oldFile = old.displayFileURL {
+            try? FileManager.default.removeItem(at: oldFile)
+        }
+        ownedDisplayFilePath = newState?.displayFileURL
+        responseTextView = newState
+    }
+
+    /// 大文本显示文件放响应体同一个缓存目录（`.trequest/cache/` 或系统临时目录的响应缓存目录）：
+    /// 权限和响应体一致 0600，遗留文件按 `ResponseBody.sweepStaleFiles` 的 24 小时规则清。
+    private func materializeDisplayTextFile(_ text: String) -> URL? {
+        let directory: URL
+        if let response {
+            directory = response.body.fileURL.deletingLastPathComponent()
+        } else {
+            directory = ResponseBody.defaultDirectory()
+        }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        let url = directory.appendingPathComponent("display-\(UUID().uuidString).txt")
+        do {
+            try Data(text.utf8).write(to: url, options: .atomic)
+            SecureFilePermissions.hardenFile(url)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    /// 当前显示文本的完整内容（「复制」按钮用）：小文本直接返回，虚拟化的大文本从显示文件读一次。
+    func fullDisplayedResponseText() -> String {
+        guard let state = responseTextView else { return "" }
+        if let displayFileURL = state.displayFileURL {
+            guard let data = try? Data(contentsOf: displayFileURL) else { return "" }
+            return String(decoding: data, as: UTF8.self)
+        }
+        return state.text
     }
 
     /// 清掉 JSON 树状态并作废进行中的后台构建（换响应 / 切回文本 / 新发送时调）。
@@ -1712,6 +1789,9 @@ final class AppModel: ObservableObject {
     /// - `pretty == false`：只从文件读文本前缀（不解析 JSON）；
     /// - `pretty == true`：才对该片段跑 `JSONTools.prettyJSON`（只有 JSON、未截断、且解析成功才用格式化结果；
     ///   否则回退原文并标记 `prettyFailed`）。
+    ///
+    /// 结果文本超过 `ResponseTextRenderPolicy.virtualizationThreshold` 时不留在内存：
+    /// 落到响应缓存目录的显示文件，状态只记文件 URL（虚拟化视图按可见行读）；换状态 / 清空时删旧文件。
     func loadResponseText(pretty: Bool) {
         guard let response else { return }
         let display = ensureDisplay(for: response)
@@ -1726,7 +1806,8 @@ final class AppModel: ObservableObject {
             let rawText: String
             let truncated: Bool
             let totalBytes: Int
-            if let state = responseTextView, !state.isPretty {
+            if let state = responseTextView, !state.isPretty, state.displayFileURL == nil {
+                // Raw 是内联的小文本：直接复用，不再读一次响应体。
                 rawText = state.text
                 truncated = state.isTruncated
                 totalBytes = state.totalByteCount
@@ -1737,21 +1818,21 @@ final class AppModel: ObservableObject {
                 totalBytes = slice.totalByteCount
             }
             if display.isJSON, !truncated, let pretty = JSONTools.prettyJSON(rawText) {
-                responseTextView = ResponseTextViewState(
+                replaceResponseTextView(makeResponseTextViewState(
                     text: pretty,
                     isPretty: true,
                     isTruncated: false,
                     totalByteCount: totalBytes,
                     prettyFailed: false
-                )
+                ))
             } else {
-                responseTextView = ResponseTextViewState(
+                replaceResponseTextView(makeResponseTextViewState(
                     text: rawText,
                     isPretty: false,
                     isTruncated: truncated,
                     totalByteCount: totalBytes,
                     prettyFailed: display.isJSON && !truncated
-                )
+                ))
             }
             return
         }
@@ -1759,12 +1840,43 @@ final class AppModel: ObservableObject {
         // Raw / Text：已经有一份非 Pretty 的文本就直接用。
         if let state = responseTextView, !state.isPretty { return }
         let slice = ResponseTextSlice.read(from: response.body, characterLimit: Self.bodyPreviewLimit)
-        responseTextView = ResponseTextViewState(
+        replaceResponseTextView(makeResponseTextViewState(
             text: slice.text,
             isPretty: false,
             isTruncated: slice.isTruncated,
             totalByteCount: slice.totalByteCount,
             prettyFailed: false
+        ))
+    }
+
+    /// 按 `ResponseTextRenderPolicy` 生成响应文本状态：小文本内联；大文本把显示文本落盘（内存里不留正文）。
+    private func makeResponseTextViewState(
+        text: String,
+        isPretty: Bool,
+        isTruncated: Bool,
+        totalByteCount: Int,
+        prettyFailed: Bool
+    ) -> ResponseTextViewState {
+        let characterCount = text.count
+        if ResponseTextRenderPolicy.shouldVirtualize(characterCount: characterCount),
+           let fileURL = materializeDisplayTextFile(text) {
+            return ResponseTextViewState(
+                text: "",
+                isPretty: isPretty,
+                isTruncated: isTruncated,
+                totalByteCount: totalByteCount,
+                prettyFailed: prettyFailed,
+                characterCount: characterCount,
+                displayFileURL: fileURL
+            )
+        }
+        return ResponseTextViewState(
+            text: text,
+            isPretty: isPretty,
+            isTruncated: isTruncated,
+            totalByteCount: totalByteCount,
+            prettyFailed: prettyFailed,
+            characterCount: characterCount
         )
     }
 
@@ -1782,8 +1894,8 @@ final class AppModel: ObservableObject {
         guard display.isJSON, !display.isBinary, !display.isImage else { return }
         let fileURL = response.body.fileURL
         if responseTreeForFile == fileURL, responseTreeState != .idle { return }
-        // 切到树状：丢掉当前文本那份（同一时间只留一种展示数据）。
-        responseTextView = nil
+        // 切到树状：丢掉当前文本那份（同一时间只留一种展示数据），顺手删掉虚拟化显示文件。
+        replaceResponseTextView(nil)
         let generation = responseTreeGeneration &+ 1
         responseTreeGeneration = generation
         responseTreeForFile = fileURL

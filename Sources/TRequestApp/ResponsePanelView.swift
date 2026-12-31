@@ -685,7 +685,7 @@ struct ResponsePanelView: View {
                         GraphQLResultBar(presentation: graphQL)
                         Hairline()
                     }
-                    bodyToolbar(display, mode: mode, text: state?.text ?? "")
+                    bodyToolbar(display, mode: mode, state: state)
                     Hairline()
                     bodyContent(response, display: display, mode: mode, state: state)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -729,7 +729,7 @@ struct ResponsePanelView: View {
         }
     }
 
-    private func bodyToolbar(_ display: ResponseBodyDisplay, mode: ResponseBodyMode, text: String) -> some View {
+    private func bodyToolbar(_ display: ResponseBodyDisplay, mode: ResponseBodyMode, state: ResponseTextViewState?) -> some View {
         HStack(spacing: 10) {
             // 图片响应只有「预览」一种展示方式，不显示树状 / Pretty / Raw / Text 分段
             if !display.isImage {
@@ -784,12 +784,12 @@ struct ResponsePanelView: View {
                 .help(L10n.t("把图片原始字节另存为文件…", "Save the image's raw bytes as a file…"))
             } else {
                 Button {
-                    copyDisplayedText(text)
+                    copyDisplayedText(model.fullDisplayedResponseText())
                 } label: {
                     Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
                 }
                 .controlSize(.small)
-                .disabled(text.isEmpty || mode == .tree)
+                .disabled((state?.characterCount ?? 0) == 0 || mode == .tree)
                 .help(mode == .tree
                       ? L10n.t("树状视图下请用右键菜单复制路径 / 值，或双击叶子复制值", "In tree view, right-click to copy a path or value, or double-click a leaf to copy its value")
                       : L10n.t("复制当前显示方式的完整文本（Raw / Pretty / Text，最多 200,000 字符）", "Copy the full text for the current display mode (Raw / Pretty / Text, up to 200,000 characters)"))
@@ -834,46 +834,22 @@ struct ResponsePanelView: View {
         } else if mode == .tree {
             responseTreeContent()
         } else if let state {
-            if state.text.isEmpty {
+            if state.characterCount == 0 {
                 Text(L10n.t("响应体为空", "The response body is empty"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                // 大响应默认只渲染前 32,000 个字符 + 「显示全部」（见 ResponseTextRenderPolicy）：
-                // 换响应 / 换显示方式时用 `.id` 重建，展开状态回到默认上限。
-                let renderIdentity = "\(response.body.fileURL.path)|\(mode.rawValue)|\(state.isPretty)"
-                switch mode {
-                case .pretty:
-                    RenderedResponseText(
-                        text: state.text,
-                        fontSize: editorFontSize,
-                        highlight: state.isPretty ? .json : .none,
-                        showLineNumbers: showLineNumbers,
-                        wrapsLines: false
-                    )
-                    .id(renderIdentity)
-                case .raw:
-                    RenderedResponseText(
-                        text: state.text,
-                        fontSize: editorFontSize,
-                        highlight: .none,
-                        showLineNumbers: showLineNumbers,
-                        wrapsLines: false
-                    )
-                    .id(renderIdentity)
-                case .text:
-                    RenderedResponseText(
-                        text: state.text,
-                        fontSize: editorFontSize,
-                        highlight: .none,
-                        showLineNumbers: false,
-                        wrapsLines: true
-                    )
-                    .id(renderIdentity)
-                case .tree:
-                    EmptyView()
-                }
+                // 小文本内联 NSTextView；大文本按可见行虚拟化（从落盘显示文件按需读）。
+                // 三种模式共用同一个 `RenderedResponseText`（同一个视图身份）：换模式只换参数/内容，
+                // 不重建视图，避免新旧两份文本视图 / 表格同时存在（也不再需要 `.id(...)`）。
+                RenderedResponseText(
+                    state: state,
+                    fontSize: editorFontSize,
+                    highlight: mode == .pretty && state.isPretty ? .json : .none,
+                    showLineNumbers: mode != .text && showLineNumbers,
+                    wrapsLines: mode == .text
+                )
             }
         } else {
             ProgressView()

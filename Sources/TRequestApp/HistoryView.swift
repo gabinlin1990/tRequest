@@ -27,7 +27,14 @@ enum HistoryWindow {
         candidate.minSize = NSSize(width: 700, height: 400)
         candidate.isReleasedWhenClosed = false
         candidate.center()
-        host = AuxiliaryWindowHost(window: candidate, onClose: { host = nil })
+        host = AuxiliaryWindowHost(window: candidate, onClose: {
+            // 关窗即释放：把 hosting controller（SwiftUI 视图树 + @State）从窗口上摘掉、清 delegate，
+            // 再放开静态引用，不等 AppKit / SwiftUI 缓存的释放时机（Q5）。
+            candidate.delegate = nil
+            candidate.contentViewController = nil
+            candidate.contentView = nil
+            host = nil
+        })
         candidate.makeKeyAndOrderFront(nil)
     }
 

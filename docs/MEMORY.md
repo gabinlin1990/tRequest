@@ -91,7 +91,7 @@ ps -o pid,rss,vsz,comm -p <pid>   # RSS 参考值（不是预算口径）
 - **R5 图片预览用下采样缩略图**：`CGImageSourceCreateThumbnailAtIndex` + `kCGImageSourceThumbnailMaxPixelSize`（长边 = min(2048, 视图容器最大边 × 屏 scale)，别固定拉满 2048）；尺寸用 `CGImageSourceCopyPropertiesAtIndex` 读像素宽高，**不要**为拿尺寸去 `NSImage.cgImage` / `NSImage(data:)` 整图解码。**禁止** `NSImage(data:)` 直接预览；同一张图按响应标识只解一次并复用（不要在每次 SwiftUI `body` 重建 / 每帧重新 decode）。现状：ImageIO 下采样已落地（`ResponseImageView.makePreview`，`12dce10`）；缩略图按 `body.fileURL` 在 `@State` 里只解一次（§6.1 P0-D 遗留项已补）。
 - **R6 大文件上传走文件 / 流式**：`uploadTask(with:fromFile:)` 或 `InputStream`；**禁止**把选中文件整份读成 `Data` 进内存再拼 multipart（multipart 流式拼装或写临时文件）。
 - **R7 大响应不 pretty、不整段高亮**（已实现，保留）：截断的 JSON 不给 Pretty；超过 `CodeTextLimits.highlightCharacterLimit`（200,000 UTF-16 码元）只显示纯文本不高亮。
-- **R9 响应文本渲染上限**（`ResponseTextRenderPolicy`，2026-12-31 `perf/memory-fix`）：Raw / Pretty / Text 默认只把前 **32,000 字符**交给只读 `NSTextView`（实测 19.6 万字符单行 JSON 的布局 + 绘制约 +46 MB，按字符线性），超过时顶部提示条 +「显示全部 / 收起」opt-in 渲染全文；小响应（≤32k）行为不变；复制仍取当前模式的完整文本（≤200,000 字符）。新增/改响应文本视图时保持这个上限，别再默认整段喂给文本视图。
+- **R9 响应文本按可见行虚拟化**（`ResponseTextRenderPolicy` / `VirtualTextSupport.swift` / `VirtualResponseTextView.swift`，2026-12-31 `perf/render-virtualize`）：Raw / Pretty / Text 显示文本 > **32,000 字符**时不再交给 `NSTextView`，而是 UTF-8 落到响应缓存目录的显示文件（`display-<uuid>.txt`，0600）+ `NSTableView` 固定行高按可见行渲染，每行从磁盘 `pread`（行索引只存字节偏移，整行按 120 列折显示行，CJK 2 列）；默认显示完整文本（仍受 `bodyPreviewLimit` 200,000 字符前缀上限），没有截断 /「显示全部」；小响应（≤32k）仍用只读 `NSTextView`（字符级选中 / ⌘F 不变）。换状态 / 清空 / 清响应时 AppModel 立即删显示文件（`replaceResponseTextView`），虚拟化文档按文件/模式原地换 `document`（不 `.id` 重建）；别再把大文本整段喂给 `NSTextView`，也别整份 mmap 常驻。
 - **R8 一份 body 只留一份**：同一份响应体不允许同时被 3 处引用/复制（body Data + 全文解码 String + pretty String 是现状的反例，见 §6 P0-A/B）。「完整响应用户要留」一律走「另存为…」原始字节（已有）或落盘缓存引用。
 
 ### 3.2 网络与凭证
@@ -215,6 +215,13 @@ kill "$PID"
 | 2026-12-31 | `3f9a397` | `scripts/test.sh` | — | — | **81.5 s**，**2037 tests**（Core 1513 + App 524）0 失败，exit 0 |
 | 2026-12-31 | `3f9a397` | `--self-test` | 峰值 **4.69** | 18.64（峰值） | 12/12 passed；RT 中位 44 ms |
 | 2026-12-31 | `3f9a397` | Core JSON 微基准（200 KB） | 进程 max RSS 24.53 | — | `prettyJSON` 32.53 ms、`validateJSON` 25.63、`tokenize` 21.16、`tokenizeRanges` 10.06、`minify` 31.70：较 93a9800 +2–6%，噪声内 |
+
+| 2026-12-31 | `perf/render-virtualize`（构建 `4ecc4109…`，基线 `be6855b`） | 响应文本按可见行虚拟化（`NSTableView` 只建可见行 + 显示文本落盘 `pread`；≤32k 仍 NSTextView）；完整文本默认显示、去掉 32k 截断/显示全部；换模式原地换 `document` 不重建；清状态/换响应即删显示文件 | 详细见 `docs/bench/REPORT-20261231-r3.md`（12:00–12:20 解锁期间实测；绝对数普遍带 +35 MB 输入法事件，一律看同进程相对增量） | — | 200 KB JSON **Raw B+20.96 → B+8.75~9.95**（完整 195,894 字符）；**Pretty 再增 +21.86 → +3.02**（另轮 +8.95 为 allocator 释放抖动，heap 只 +0.81 MB）；**Raw→Pretty 切换峰值 +69.27 → ≈0**（100 ms 采样不高于 Raw 稳态）；「显示全部」路径删除；600 行大文本 Text 相对 Raw −0.06；树状相对 Raw +15.89（未改，Raw 变轻后显出来） |
+| 2026-12-31 | 同上 | 模式来回切 Raw↔Pretty / 小响应 / 大文本 | — | — | Raw↔Pretty×3 稳态 119.2↔120.0↔120.3↔120.5（有界）；小 0.5 KB 发请求 峰值 B+22.24 / 稳态 B+16.47（与 r2 持平，小响应仍 NSTextView）；600 行 text/plain Raw B+8.30 → Text −0.06、峰值 +0.1 |
+| 2026-12-31 | 同上 | 首次响应固定成本拆解（0.5 KB，vmmap+heap 组内差） | 100.30 → 117.78（**+17.48**） | — | `mapped file` +11.37 MB + `__TEXT` +7.78 MB（AppKit/TextKit/CoreText 首次代码页）、`IOSurface` +6.34 MB（window backing surface）、图形层 ~+7 MB、heap malloc 合计仅 **+2.58 MB**（最大项字形 advance 缓存 0.39）。大响应虚拟化路径首响应只 B+8.8~9.9（不初始化 TextKit）；小响应要再降需把 ≤32k 也改虚拟化（失 ⌘F/字符选中），未做 |
+| 2026-12-31 | 同上 | 历史窗 开 / 关后残留（200 条） | base 102.08 → 开 **+17.58** → 关后 **+14.48**（二开 +3.74、二关残留 +14.84；另轮 +17.6 / +14.46） | — | 关窗显式摘 `contentViewController`/`contentView`/delegate 后残留不变；vmmap/heap diff：`mapped file` +8.60 + `__TEXT` +5.84 + `__LINKEDIT` +1.33 MB（框架映射代码页）+ heap +4.71 MB（non-object 2.21 + CoreSVG/SF Symbol 解析缓存 ~1.6）→ 系统框架页与进程级符号缓存，对象释放不归还；未达 B+5，评估不值得为它重写历史窗 |
+| 2026-12-31 | 同上 | `scripts/test.sh` | — | — | **2050 tests**（Core 1513 + App 537）0 失败；lint 0/0；新增 `VirtualTextSupportTests` 18 项、`ResponseTextRenderPolicyTests` 改 4 项、`JSONEditorSupportTests` 两处大响应断言改 `characterCount`+虚拟化 |
+| 2026-12-31 | 同上 | 冷启空载 10 s | 85.83 / 81.78（2 轮都带 +35 输入法事件；启动路径本轮未改） | — | 未改路径；绝对值随输入法事件 |
 
 > **⚠️ 输入法菜单事件（2026-12-31 r2 bench 的解释变量）**：某些进程启动后 ~1.5 s 内，HIToolbox 会为当前输入法往菜单栏装菜单（采样栈：`ActivateTSMDocument_GetMenu_TimerHandler → utTryToSetupInputMethodMenu → IMKClient_Modern menuWithCompletionHandler → CreateMenuData`），一次分配 ~70 MB 后释放，留下 **35.1 MB `Malloc Large (empty)`** 不归还（`vmmap` 可见）。实测：旧 main 构建（`93a9800`，把自动检查偏好关掉）同样 50.8 → 86.5；新构建手动 11 轮里 4 轮触发；本次全量 bench 12+ 个进程全部触发 → **所有绝对数字整体 +~35 MB**。它与 tRequest 代码无关（输入法/AppKit 行为），测量口径上要么等一个没触发的窗口，要么把「基线 / 增量」当同比口径；不要在它面前改预算硬线。
 
