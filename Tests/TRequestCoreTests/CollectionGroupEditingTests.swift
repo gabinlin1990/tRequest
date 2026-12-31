@@ -344,4 +344,73 @@ final class CollectionGroupEditingTests: XCTestCase {
         XCTAssertEqual(collection.uniqueGroupName(base: " 核心 "), "核心", "去首尾空白")
         XCTAssertEqual(collection.uniqueGroupName(base: "用户"), "用户 2", "集合自己的名字也算占用")
     }
+
+    // MARK: - removeGroup（删除分组，递归）
+
+    func testRemoveGroupAtRootRemovesWholeSubtreeAndKeepsSiblings() {
+        let a = request("A"), b = request("B"), c = request("C")
+        let nested = group("子组", [.request(c)])
+        let target = group("要删的组", [.request(b), .group(nested)])
+        let keep = group("保留组", [.request(request("D"))])
+        var collection = CollectionGroup(name: "主集合", items: [
+            .request(a),
+            .group(target),
+            .group(keep)
+        ])
+
+        let removed = collection.removeGroup(id: target.id)
+        XCTAssertEqual(removed?.id, target.id)
+        XCTAssertEqual(removed?.name, "要删的组")
+        XCTAssertEqual(removed?.items.compactMap { $0.request?.name }, ["B"], "连同组内请求一起摘掉")
+        XCTAssertEqual(removed?.group(withID: nested.id)?.name, "子组")
+        XCTAssertEqual(collection.items.compactMap { $0.request?.name }, ["A"])
+        XCTAssertEqual(collection.items.compactMap { $0.group?.name }, ["保留组"])
+        XCTAssertNil(collection.group(withID: target.id))
+        XCTAssertNil(collection.group(withID: nested.id), "嵌套子分组一起没了")
+        XCTAssertNil(collection.request(withID: b.id))
+        XCTAssertNil(collection.request(withID: c.id))
+        XCTAssertNotNil(collection.group(withID: keep.id))
+        XCTAssertEqual(names(collection), ["A", "D"])
+    }
+
+    func testRemoveGroupFindsNestedGroupAndUpdatesParent() {
+        let a = request("A")
+        let deep = group("深层", [.request(a)])
+        let middle = group("中层", [.group(deep)])
+        let outer = group("外层", [.group(middle), .request(request("B"))])
+        var collection = CollectionGroup(name: "主集合", items: [.group(outer)])
+
+        let removed = collection.removeGroup(id: deep.id)
+        XCTAssertEqual(removed?.name, "深层")
+        XCTAssertNil(collection.group(withID: deep.id))
+        XCTAssertNil(collection.request(withID: a.id))
+        XCTAssertNotNil(collection.group(withID: outer.id))
+        XCTAssertNotNil(collection.group(withID: middle.id))
+        XCTAssertEqual(collection.group(withID: middle.id)?.items.isEmpty, true)
+        XCTAssertEqual(names(collection), ["B"])
+        // 删除深层后外层 / 中层都还在原位
+        XCTAssertEqual(collection.items.count, 1)
+        XCTAssertEqual(collection.groupPaths().map(\.names), [["外层"], ["外层", "中层"]])
+    }
+
+    func testRemoveGroupUnknownIDReturnsNilAndLeavesTreeUnchanged() {
+        let a = request("A")
+        let g = group("G", [.request(a)])
+        let original = CollectionGroup(name: "主集合", items: [.group(g), .request(request("B"))])
+        var collection = original
+        XCTAssertNil(collection.removeGroup(id: UUID()))
+        XCTAssertEqual(collection, original)
+        XCTAssertNil(collection.removeGroup(id: collection.id), "只匹配子分组，不匹配集合自身")
+        XCTAssertEqual(collection, original)
+    }
+
+    func testRemoveGroupOnlyRemovesFirstMatchAndHandlesEmptyGroup() {
+        let empty = group("空组", [])
+        let twin = group("同名组", [.request(request("X"))])
+        var collection = CollectionGroup(name: "主集合", items: [.group(empty), .group(twin)])
+        let removed = collection.removeGroup(id: empty.id)
+        XCTAssertEqual(removed?.name, "空组")
+        XCTAssertEqual(collection.items.compactMap { $0.group?.name }, ["同名组"])
+        XCTAssertEqual(names(collection), ["X"])
+    }
 }

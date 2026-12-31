@@ -55,14 +55,14 @@ final class SidebarActionTests: XCTestCase {
     func testCollectionMenuActionsOrder() {
         XCTAssertEqual(
             SidebarActions.moreMenuActions(for: .collection),
-            [.newRequest, .newGroup, .rename, .settings, .runCollection, .revealInFinder, .exportOpenAPI, .toggleCollapse]
+            [.newRequest, .newGroup, .rename, .settings, .runCollection, .revealInFinder, .exportOpenAPI, .toggleCollapse, .deleteCollection]
         )
         XCTAssertEqual(SidebarActions.title(for: .revealInFinder, kind: .collection), "在 Finder 中显示集合文件")
         XCTAssertEqual(SidebarActions.title(for: .newGroup, kind: .collection), "新建分组")
     }
 
     func testGroupMenuActionsAndSubgroupTitle() {
-        XCTAssertEqual(SidebarActions.moreMenuActions(for: .group), [.newRequest, .newGroup, .rename, .settings])
+        XCTAssertEqual(SidebarActions.moreMenuActions(for: .group), [.newRequest, .newGroup, .rename, .settings, .deleteGroup])
         XCTAssertEqual(SidebarActions.title(for: .newGroup, kind: .group), "新建子分组")
         XCTAssertEqual(SidebarActions.title(for: .settings, kind: .group), "分组设置…")
         XCTAssertEqual(SidebarActions.title(for: .settings, kind: .collection), "集合设置…")
@@ -89,11 +89,11 @@ final class SidebarActionTests: XCTestCase {
     func testDividerPositions() {
         XCTAssertEqual(
             SidebarAction.allCases.filter { SidebarActions.showsDivider(before: $0, in: .collection) },
-            [.rename, .toggleCollapse]
+            [.rename, .toggleCollapse, .deleteCollection]
         )
         XCTAssertEqual(
             SidebarAction.allCases.filter { SidebarActions.showsDivider(before: $0, in: .group) },
-            [.rename]
+            [.rename, .deleteGroup]
         )
         XCTAssertEqual(
             SidebarAction.allCases.filter { SidebarActions.showsDivider(before: $0, in: .request) },

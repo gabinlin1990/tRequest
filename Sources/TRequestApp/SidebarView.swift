@@ -192,6 +192,18 @@ struct SidebarView: View {
             headerClickTask?.cancel()
             headerClickTask = nil
         }
+        // 删除集合 / 分组的确认弹窗（破坏性操作先确认）：内容来自 model.pendingSidebarDeletion，
+        // 由菜单动作 `performSidebarAction(.deleteCollection / .deleteGroup)` 填上；确认后真正删除。
+        .alert(
+            model.pendingSidebarDeletion?.title ?? L10n.t("删除？", "Delete?"),
+            isPresented: deleteConfirmationShown,
+            presenting: model.pendingSidebarDeletion
+        ) { confirmation in
+            Button(confirmation.cancelTitle, role: .cancel) { model.cancelPendingSidebarDeletion() }
+            Button(confirmation.confirmTitle, role: .destructive) { model.confirmPendingSidebarDeletion() }
+        } message: { confirmation in
+            Text(confirmation.message)
+        }
         .onKeyPress(.return) {
             // 选中一行后按 Return 进入行内改名（只在单选、且没在改名时）
             guard model.editingSidebarID == nil,
@@ -201,6 +213,14 @@ struct SidebarView: View {
             beginRename(id: primary, currentName: name)
             return .handled
         }
+    }
+
+    /// 删除确认弹窗是否显示（绑到 `model.pendingSidebarDeletion != nil`；弹窗被关掉时清空）。
+    private var deleteConfirmationShown: Binding<Bool> {
+        Binding(
+            get: { model.pendingSidebarDeletion != nil },
+            set: { if !$0 { model.cancelPendingSidebarDeletion() } }
+        )
     }
 
     // MARK: - 过滤与折叠
@@ -543,6 +563,10 @@ struct SidebarView: View {
                     : L10n.t("折叠", "Collapse")) {
                     model.performSidebarAction(.toggleCollapse, target: target)
                 }
+            } else if action == .deleteCollection {
+                Button(SidebarActions.menuTitle(for: action, kind: .collection), role: .destructive) {
+                    model.performSidebarAction(action, target: target)
+                }
             } else {
                 Button(SidebarActions.menuTitle(for: action, kind: .collection)) {
                     model.performSidebarAction(action, target: target)
@@ -558,8 +582,14 @@ struct SidebarView: View {
             if SidebarActions.showsDivider(before: action, in: .group) {
                 Divider()
             }
-            Button(SidebarActions.menuTitle(for: action, kind: .group)) {
-                model.performSidebarAction(action, target: target)
+            if action == .deleteGroup {
+                Button(SidebarActions.menuTitle(for: action, kind: .group), role: .destructive) {
+                    model.performSidebarAction(action, target: target)
+                }
+            } else {
+                Button(SidebarActions.menuTitle(for: action, kind: .group)) {
+                    model.performSidebarAction(action, target: target)
+                }
             }
         }
     }

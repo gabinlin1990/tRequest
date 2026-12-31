@@ -682,7 +682,15 @@ struct ResponsePanelView: View {
                     // GraphQL 响应：结果条（data 正常 / errors 列表 / 解析失败）在响应体上方；
                     // 结果由 `ensureGraphQLResponseParsed()` 按需解析一次（下面的 task 触发），视图只读缓存。
                     if model.responseIsGraphQL, let graphQL = model.graphQLResponsePresentation {
-                        GraphQLResultBar(presentation: graphQL)
+                        GraphQLResultBar(
+                            presentation: graphQL,
+                            treeMode: (mode == .tree && display.isJSON && graphQL.dataText != nil)
+                                ? Binding(
+                                    get: { model.graphQLTreeMode },
+                                    set: { model.setGraphQLTreeMode($0) }
+                                )
+                                : nil
+                        )
                         Hairline()
                     }
                     bodyToolbar(display, mode: mode, state: state)

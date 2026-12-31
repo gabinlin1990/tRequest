@@ -390,6 +390,82 @@ final class ProjectStoreTests: XCTestCase {
         let result = ProjectStore.runProcess(executable: "/definitely/not/here/\(UUID().uuidString)", arguments: [])
         XCTAssertNotNil(result)
     }
+
+    // MARK: - delete(collectionID:)（删除集合文件）
+
+    func testDeleteCollectionRemovesOnlyThatFileAndKeepsOthers() throws {
+        let root = makeTemporaryDirectory()
+        let store = try ProjectStore.createProject(at: root, name: "P", initGit: false)
+        let a = CollectionGroup(name: "A", items: [.request(APIRequest(name: "a", method: .get, url: "https://example.test/a"))])
+        let b = CollectionGroup(name: "B", items: [.request(APIRequest(name: "b", method: .get, url: "https://example.test/b"))])
+        try store.save(collection: a)
+        try store.save(collection: b)
+        let fileA = store.collectionFileURL(id: a.id)
+        let fileB = store.collectionFileURL(id: b.id)
+        let bBytesBefore = try Data(contentsOf: fileB)
+
+        try store.delete(collectionID: a.id)
+        XCTAssertFalse(exists(fileA), "被删集合文件没了")
+        XCTAssertTrue(exists(fileB), "其它集合文件不动")
+        XCTAssertEqual(try Data(contentsOf: fileB), bBytesBefore, "其它集合文件字节不变")
+
+        var loading = store
+        XCTAssertEqual(loading.listCollections().map(\.name), ["B"])
+        XCTAssertTrue(loading.warnings.isEmpty)
+        // 目录里只有 B 的 JSON（不残留临时文件 / 备份）
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.collectionsDirectoryURL.path)
+        XCTAssertEqual(files, ["\(b.id.uuidString).json"])
+        // 删过的项目重新打开仍能正常加载
+        let reopened = try ProjectStore.loadProject(at: root)
+        var reloading = reopened
+        XCTAssertEqual(reloading.listCollections().map(\.name), ["B"])
+    }
+
+    func testDeleteCollectionTwiceAndUnknownIDAreTolerant() throws {
+        let root = makeTemporaryDirectory()
+        let store = try ProjectStore.createProject(at: root, name: "P", initGit: false)
+        let c = CollectionGroup(name: "C")
+        try store.save(collection: c)
+        try store.delete(collectionID: c.id)
+        XCTAssertNoThrow(try store.delete(collectionID: c.id), "已删过再删一次不报错")
+        XCTAssertNoThrow(try store.delete(collectionID: UUID()), "不存在的集合 id 不报错、不动目录")
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.collectionsDirectoryURL.path)
+        XCTAssertTrue(files.filter { $0.hasSuffix(".json") }.isEmpty)
+        var loading = store
+        XCTAssertTrue(loading.listCollections().isEmpty)
+    }
+
+    func testDeleteCollectionAlsoRemovesItsSecretScopeOnly() throws {
+        let root = makeTemporaryDirectory()
+        let store = try ProjectStore.createProject(at: root, name: "P", initGit: false)
+        let secretA = KeyValueItem(key: "apiKey", value: "secret-a", isSecret: true)
+        let secretB = KeyValueItem(key: "apiKey", value: "secret-b", isSecret: true)
+        let a = CollectionGroup(name: "A", items: [], variables: [secretA])
+        let b = CollectionGroup(name: "B", items: [], variables: [secretB])
+        try store.save(collection: a)
+        try store.save(collection: b)
+
+        try store.delete(collectionID: a.id)
+        let secrets = store.secretStore.load()
+        XCTAssertNil(secrets.secret(scope: a.id, itemID: secretA.id), "被删集合的 secret 作用域清掉")
+        XCTAssertEqual(secrets.secret(scope: b.id, itemID: secretB.id), "secret-b", "其它集合的 secret 保留")
+    }
+
+    func testDeleteCollectionThenSaveAnotherCollectionLeavesNoTempFiles() throws {
+        let root = makeTemporaryDirectory()
+        let store = try ProjectStore.createProject(at: root, name: "P", initGit: false)
+        let a = CollectionGroup(name: "A")
+        let b = CollectionGroup(name: "B")
+        try store.save(collection: a)
+        try store.save(collection: b)
+        try store.delete(collectionID: a.id)
+        var edited = b
+        edited.name = "B2"
+        try store.save(collection: edited)
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.collectionsDirectoryURL.path)
+        XCTAssertFalse(files.contains { $0.hasSuffix(".tmp") || $0.hasPrefix(".") }, "原子写不残留临时文件：\(files)")
+        XCTAssertEqual(files, ["\(b.id.uuidString).json"])
+    }
 }
 
 /// 测试用的简单线程安全盒子（后台队列放结果，主线程在 expectation 之后读）。

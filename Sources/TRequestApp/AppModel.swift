@@ -186,6 +186,11 @@ final class AppModel: ObservableObject {
     /// 侧栏里正在行内改名的条目 id（请求 / 分组 / 集合共用；nil 表示没在改名）。
     @Published var editingSidebarID: UUID?
 
+    /// 侧栏「删除集合… / 删除分组…」的确认弹窗内容（SidebarView 绑 `.alert` 展示；nil = 不显示）。
+    /// 由 `performSidebarAction(.deleteCollection / .deleteGroup)` → `requestSidebarDeletion` 填上，
+    /// 确认后 `confirmPendingSidebarDeletion()` 执行删除，取消 / 关闭清掉。
+    @Published var pendingSidebarDeletion: SidebarDeleteConfirmation?
+
     // MARK: - 撤销 / 重做菜单状态
 
     @Published private(set) var canUndo = false
@@ -293,6 +298,10 @@ final class AppModel: ObservableObject {
     private var ownedDisplayFilePath: URL?
     /// 响应体 JSON 树的加载状态（「树状」显示模式专用；切到树状才懒解析，换响应 / 切回文本清空）。
     @Published private(set) var responseTreeState: ResponseTreeState = .idle
+    /// GraphQL 响应的树以什么为根：`.data`（默认，data 内容作为树根，路径 `$...`）/ `.full`（整包响应，路径 `$.data...`）。
+    /// 每次新响应（`clearResponseDerivedState`）回到 `.data`；`.data` 请求下响应没有非 null 的 data 时由
+    /// `GraphQLResultTreeSource` 自动回退整包。只在树状模式的结果条上显示切换（`hasGraphQLResultData`）。
+    @Published private(set) var graphQLTreeMode: GraphQLResultTreeMode = .data
     /// 单测可注入的树构建器（默认 `AppModel.buildResponseTree`；用来模拟慢解析 / 竞态）。
     var responseTreeBuilder: ((ResponseBody) -> ResponseTreeState)?
     /// 下载进度（`isSending` 时由进度回调驱动；完成 / 失败 / 取消清空）。
@@ -1705,6 +1714,7 @@ final class AppModel: ObservableObject {
         replaceResponseTextView(nil)
         graphQLResponsePresentation = nil
         graphQLResponseForFile = nil
+        graphQLTreeMode = .data
         clearResponseTreeState()
     }
 
@@ -1882,6 +1892,22 @@ final class AppModel: ObservableObject {
 
     // MARK: - 响应体 JSON 树（「树状」显示模式，按需构建）
 
+    /// 切换 GraphQL 树的根（Data / 完整）：树已加载 / 正在加载时清掉旧树并用新口径重新构建；
+    /// 树没激活（idle / 换响应后）只记下偏好，等下次 `loadResponseTree()` 用。
+    func setGraphQLTreeMode(_ mode: GraphQLResultTreeMode) {
+        guard graphQLTreeMode != mode else { return }
+        graphQLTreeMode = mode
+        guard responseTreeForFile != nil, responseTreeState != .idle else { return }
+        clearResponseTreeState()
+        loadResponseTree()
+    }
+
+    /// GraphQL 结果条上有没有可单独展示的 data（树状模式 Data / 完整分段的显示条件；
+    /// 解析缓存 `graphQLResponsePresentation` 由 `ensureGraphQLResponseParsed()` 准备）。
+    var hasGraphQLResultData: Bool {
+        responseIsGraphQL && graphQLResponsePresentation?.dataText != nil
+    }
+
     /// 按需构建当前响应的 JSON 树（只有用户切到「树状」才调用；默认不解析）。
     /// - 非 JSON / 二进制 / 图片直接忽略；
     /// - 原始字节 > `JSONTreeLimits.maxSourceBytes` 同步给 `.tooLarge`（不读文件）；
@@ -1905,7 +1931,13 @@ final class AppModel: ObservableObject {
             return
         }
         responseTreeState = .loading
-        let builder = responseTreeBuilder ?? AppModel.buildResponseTree
+        // GraphQL 命中（responseIsGraphQL 且有非 null 的 data）才按 Data / 完整 口径解析；
+        // 没有 data（null / 缺失 / 解析失败）走普通整包树（结果条也不显示 Data | 完整 分段）。
+        if responseIsGraphQL { ensureGraphQLResponseParsed() }
+        let graphQLMode: GraphQLResultTreeMode? = hasGraphQLResultData ? graphQLTreeMode : nil
+        let builder = responseTreeBuilder ?? { body in
+            AppModel.buildResponseTree(body: body, graphQLMode: graphQLMode)
+        }
         Task.detached(priority: .userInitiated) { [weak self] in
             let state = builder(body)
             await MainActor.run { [weak self] in
@@ -1919,13 +1951,18 @@ final class AppModel: ObservableObject {
 
     /// 后台构建（不碰 UI 状态，单测可直接断言）：先按字节上限拒绝，再读文本前缀（不超过字符上限），
     /// 最后严格解析（失败时宽松预处理回退）。
-    nonisolated static func buildResponseTree(body: ResponseBody) -> ResponseTreeState {
+    /// `graphQLMode` 非 nil = GraphQL 响应：走 `GraphQLResultTreeSource.resolve`（Data 模式以 data 为树根；
+    /// data 缺失 / null 自动回退整包；`.full` 与普通 JSON 树同一路径）。nil = 普通响应，整包解析。
+    nonisolated static func buildResponseTree(body: ResponseBody, graphQLMode: GraphQLResultTreeMode? = nil) -> ResponseTreeState {
         guard body.byteCount <= JSONTreeLimits.maxSourceBytes else {
             return .tooLarge(byteCount: body.byteCount)
         }
         let slice = ResponseTextSlice.read(from: body, characterLimit: JSONTreeLimits.maxSourceCharacters)
         if slice.isTruncated {
             return .tooLarge(byteCount: body.byteCount)
+        }
+        if let graphQLMode {
+            return GraphQLResultTreeSource.resolve(responseText: slice.text, requestedMode: graphQLMode).state
         }
         return parseResponseTree(slice.text)
     }
@@ -2790,6 +2827,9 @@ final class AppModel: ObservableObject {
             return true
         case .copyProjectPath:
             return copyProjectPath()
+        case .deleteCollection, .deleteGroup:
+            // 破坏性操作：不直接删，先弹确认（SidebarView 的 alert），确认后才真正删。
+            return requestSidebarDeletion(target)
         case .copyAsCode, .moveToGroup:
             return false
         }
@@ -2962,6 +3002,153 @@ final class AppModel: ObservableObject {
     /// 删除一条请求（`deleteRequests(ids:)` 的单条入口）。
     func deleteRequest(id: UUID) {
         deleteRequests(ids: [id])
+    }
+
+    // MARK: - 删除集合 / 分组（确认弹窗 → 撤销栈 + 版本快照）
+
+    /// 删除集合 / 分组前的确认弹窗内容（按当前集合树统计请求 / 子分组数）；目标不存在返回 nil。
+    func deleteConfirmation(for target: SidebarActionTarget) -> SidebarDeleteConfirmation? {
+        switch target {
+        case .collection(let id):
+            guard let collection = collections.first(where: { $0.id == id }) else { return nil }
+            return SidebarActions.deleteCollectionConfirmation(
+                collectionID: id,
+                name: collection.name,
+                requestCount: collection.flattenedRequests().count,
+                groupCount: collection.groupPaths().count
+            )
+        case .group(let id, let collectionID):
+            guard let collection = collections.first(where: { $0.id == collectionID }),
+                  let group = collection.group(withID: id) else { return nil }
+            return SidebarActions.deleteGroupConfirmation(
+                groupID: id,
+                collectionID: collectionID,
+                name: group.name,
+                requestCount: group.flattenedRequests().count,
+                groupCount: group.groupPaths().count
+            )
+        case .project, .request:
+            return nil
+        }
+    }
+
+    /// 侧栏「删除集合… / 删除分组…」：不直接删，先把确认弹窗内容挂到 `pendingSidebarDeletion`
+    /// （SidebarView 绑 `.alert` 展示）；确认后由 `confirmPendingSidebarDeletion()` 执行。
+    @discardableResult
+    func requestSidebarDeletion(_ target: SidebarActionTarget) -> Bool {
+        guard let confirmation = deleteConfirmation(for: target) else { return false }
+        pendingSidebarDeletion = confirmation
+        return true
+    }
+
+    /// 关掉确认弹窗（取消 / 弹窗关闭时清空）。
+    func cancelPendingSidebarDeletion() {
+        pendingSidebarDeletion = nil
+    }
+
+    /// 确认弹窗点「删除」：执行对应删除（可撤销 + 版本快照；返回是否删成功）。
+    @discardableResult
+    func confirmPendingSidebarDeletion() -> Bool {
+        guard let pending = pendingSidebarDeletion else { return false }
+        pendingSidebarDeletion = nil
+        switch pending.target {
+        case .collection(let id):
+            return deleteCollection(id: id)
+        case .group(let id, let collectionID):
+            return deleteGroup(id: id, inCollection: collectionID)
+        case .project, .request:
+            return false
+        }
+    }
+
+    /// 删除一个集合，并把集合文件从磁盘移除（可 ⌘Z 撤销：撤销时按撤销快照写回集合文件）。
+    /// - 删除前抓一条「删除集合前」版本快照；删除动作（动作名「删除集合」）经 `applyCollectionChange`
+    ///   写盘 + 进撤销栈 + 抓版本快照；
+    /// - 集合不存在 / 没打开项目返回 false（不弹确认由调用方负责）；
+    /// - 被删集合里的二进制 blob（`.trequest/files/`）不立即删，留给 `cleanupOrphanBinaryFiles`；
+    ///   `.trequest/versions/` 不碰。
+    @discardableResult
+    func deleteCollection(id: UUID) -> Bool {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return false
+        }
+        guard let index = collections.firstIndex(where: { $0.id == id }) else { return false }
+        flushDraftQuietly()
+        let collection = collections[index]
+        let name = collection.name
+        let removedRequests = Set(collection.flattenedRequests().map { $0.request.id })
+        let removedItems = Set([collection.id] + collection.groupPaths().map { $0.id })
+        // 版本历史：删除前先把当前状态抓一条（内容与最近快照一致时不重复建），确保可恢复。
+        _ = captureVersionSnapshot(action: L10n.t("删除集合前", "Before Deleting Collection"))
+        let firstRemovedIndex = firstRemovedIndex(of: removedRequests)
+        let ok = applyCollectionChange(named: L10n.t("删除集合", "Delete Collection")) { collections in
+            guard let idx = collections.firstIndex(where: { $0.id == id }) else { return false }
+            collections.remove(at: idx)
+            return true
+        }
+        guard ok else { return false }
+        reconcileAfterRemoval(removedRequests: removedRequests, removedItems: removedItems, firstRemovedIndex: firstRemovedIndex)
+        message = L10n.t("已删除集合「\(name)」", "Deleted collection “\(name)”")
+        return true
+    }
+
+    /// 删除一个分组（连同嵌套子分组与其中的请求；可 ⌘Z 撤销）。删除前抓「删除分组前」版本快照；
+    /// 删除经 `applyCollectionChange`（动作名「删除分组」）落盘集合文件 + 进撤销栈 + 抓版本快照。
+    /// 分组不存在 / 没打开项目返回 false。
+    @discardableResult
+    func deleteGroup(id groupID: UUID, inCollection collectionID: UUID) -> Bool {
+        guard store != nil else {
+            message = L10n.t("请先新建或打开一个项目", "Create or open a project first")
+            return false
+        }
+        guard let collection = collections.first(where: { $0.id == collectionID }),
+              let group = collection.group(withID: groupID) else { return false }
+        flushDraftQuietly()
+        let name = group.name
+        let removedRequests = Set(group.flattenedRequests().map { $0.request.id })
+        let removedItems = Set([groupID] + group.groupPaths().map { $0.id })
+        _ = captureVersionSnapshot(action: L10n.t("删除分组前", "Before Deleting Group"))
+        let firstRemovedIndex = firstRemovedIndex(of: removedRequests)
+        let ok = applyCollectionChange(named: L10n.t("删除分组", "Delete Group")) { collections in
+            guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return false }
+            return collections[index].removeGroup(id: groupID) != nil
+        }
+        guard ok else { return false }
+        reconcileAfterRemoval(removedRequests: removedRequests, removedItems: removedItems, firstRemovedIndex: firstRemovedIndex)
+        message = L10n.t("已删除分组「\(name)」", "Deleted group “\(name)”")
+        return true
+    }
+
+    /// 被删请求在原侧栏顺序里的第一个位置（给「删到主项就选相邻请求」用；没有删请求时为 0）。
+    private func firstRemovedIndex(of removedRequests: Set<UUID>) -> Int {
+        let ordered = sidebarSections.flatMap { $0.requests.map(\.id) }
+        return ordered.firstIndex(where: { removedRequests.contains($0) }) ?? 0
+    }
+
+    /// 删除集合 / 分组后的善后：清掉被删条目的折叠 / 行内改名状态，把选区 / 主项挪到还活着的请求上
+    /// （主项被删 → 原位置最近的幸存请求；没有 → nil 并 resetDraft）。
+    private func reconcileAfterRemoval(removedRequests: Set<UUID>, removedItems: Set<UUID>, firstRemovedIndex: Int) {
+        collapsedCollectionIDs.subtract(removedItems)
+        if let editing = editingSidebarID, removedItems.contains(editing) || sidebarItemName(for: editing) == nil {
+            editingSidebarID = nil
+        }
+        let orderedAfter = sidebarSections.flatMap { $0.requests.map(\.id) }
+        let surviving = Set(orderedAfter)
+        let oldPrimary = primaryRequestID
+        let primaryRemoved = oldPrimary.map { removedRequests.contains($0) || !surviving.contains($0) } ?? true
+        let neighbor: UUID? = orderedAfter.isEmpty
+            ? nil
+            : orderedAfter[min(firstRemovedIndex, orderedAfter.count - 1)]
+        let remaining = selectedRequestIDs.subtracting(removedRequests).intersection(surviving)
+        let newPrimary: UUID?
+        if let oldPrimary, !primaryRemoved {
+            newPrimary = oldPrimary
+        } else {
+            newPrimary = neighbor ?? remaining.first
+        }
+        let newSelection: Set<UUID> = remaining.isEmpty ? (neighbor.map { [$0] } ?? []) : remaining
+        applySelection(newSelection, primary: newPrimary)
     }
 
     /// 用所选请求新建分组并包住它们（可撤销）。
@@ -3283,6 +3470,12 @@ final class AppModel: ObservableObject {
             for collection in updated {
                 if let old = collections.first(where: { $0.id == collection.id }), old == collection { continue }
                 try store.save(collection: collection)
+            }
+            // 被整个移除的集合（删除集合）：把集合文件从磁盘删掉，否则重开项目又会被读回来；
+            // 撤销时 restore() 按撤销快照写回集合文件（省了这里的逆操作）。写盘失败时不动磁盘。
+            let updatedIDs = Set(updated.map(\.id))
+            for collection in collections where !updatedIDs.contains(collection.id) {
+                try store.delete(collectionID: collection.id)
             }
         } catch {
             message = L10n.t("保存失败：\(describe(error))", "Failed to save: \(describe(error))")

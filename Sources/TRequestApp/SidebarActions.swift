@@ -49,6 +49,20 @@ enum SidebarAction: String, CaseIterable, Equatable, Sendable {
     case toggleCollapse
     case revealProject
     case copyProjectPath
+    /// 删除整个集合（带确认弹窗；走 applyCollectionChange 可撤销 + 版本快照保险 + 删集合文件）。
+    case deleteCollection
+    /// 删除一个分组及其子分组（带确认弹窗；走 applyCollectionChange 可撤销 + 版本快照保险）。
+    case deleteGroup
+}
+
+/// 删除集合 / 分组前的确认弹窗内容（纯逻辑、双语；AppModel 生成、SidebarView 展示）。
+struct SidebarDeleteConfirmation: Equatable {
+    /// 被删对象（只可能是 `.collection` 或 `.group`）。
+    let target: SidebarActionTarget
+    let title: String
+    let message: String
+    let confirmTitle: String
+    let cancelTitle: String
 }
 
 /// 侧栏按钮 / 菜单的纯逻辑：哪种行显示哪些按钮、菜单里按什么顺序列哪些动作、动作标题与快捷键提示。
@@ -92,9 +106,9 @@ enum SidebarActions {
         case .project:
             return [.newRequest, .newGroup, .newCollection, .revealProject, .copyProjectPath]
         case .collection:
-            return [.newRequest, .newGroup, .rename, .settings, .runCollection, .revealInFinder, .exportOpenAPI, .toggleCollapse]
+            return [.newRequest, .newGroup, .rename, .settings, .runCollection, .revealInFinder, .exportOpenAPI, .toggleCollapse, .deleteCollection]
         case .group:
-            return [.newRequest, .newGroup, .rename, .settings]
+            return [.newRequest, .newGroup, .rename, .settings, .deleteGroup]
         case .request:
             return [.newGroup, .moveToGroup, .duplicate, .rename, .copyAsCurl, .copyAsCode, .revealInFinder, .delete]
         }
@@ -106,9 +120,9 @@ enum SidebarActions {
         case .project:
             return action == .revealProject
         case .collection:
-            return action == .rename || action == .toggleCollapse
+            return action == .rename || action == .toggleCollapse || action == .deleteCollection
         case .group:
-            return action == .rename
+            return action == .rename || action == .deleteGroup
         case .request:
             return action == .delete
         }
@@ -153,7 +167,52 @@ enum SidebarActions {
             return L10n.t("在 Finder 中显示项目", "Reveal Project in Finder")
         case .copyProjectPath:
             return L10n.t("复制路径", "Copy Path")
+        case .deleteCollection:
+            return L10n.t("删除集合…", "Delete Collection…")
+        case .deleteGroup:
+            return L10n.t("删除分组…", "Delete Group…")
         }
+    }
+
+    // MARK: - 删除集合 / 分组的确认文案
+
+    /// 删除集合确认：写清集合名、会删掉多少请求 / 子分组，以及可撤销 + 删除前会存版本快照。
+    static func deleteCollectionConfirmation(
+        collectionID: UUID,
+        name: String,
+        requestCount: Int,
+        groupCount: Int
+    ) -> SidebarDeleteConfirmation {
+        SidebarDeleteConfirmation(
+            target: .collection(collectionID),
+            title: L10n.t("删除集合「\(name)」？", "Delete Collection “\(name)”?"),
+            message: L10n.t(
+                "将删除集合「\(name)」及其中的 \(requestCount) 个请求、\(groupCount) 个子分组（集合文件从项目里移除）。可以立即用「撤销」恢复，删除前的状态也会自动保存为版本快照。",
+                "This will delete collection “\(name)” with \(requestCount) request(s) and \(groupCount) subgroup(s), removing its file from the project. You can undo right away, and the state before deletion is also saved as a version snapshot."
+            ),
+            confirmTitle: L10n.t("删除", "Delete"),
+            cancelTitle: L10n.t("取消", "Cancel")
+        )
+    }
+
+    /// 删除分组确认：写清分组名、会删掉多少请求 / 子分组，以及可撤销 + 删除前会存版本快照。
+    static func deleteGroupConfirmation(
+        groupID: UUID,
+        collectionID: UUID,
+        name: String,
+        requestCount: Int,
+        groupCount: Int
+    ) -> SidebarDeleteConfirmation {
+        SidebarDeleteConfirmation(
+            target: .group(groupID, collectionID: collectionID),
+            title: L10n.t("删除分组「\(name)」？", "Delete Group “\(name)”?"),
+            message: L10n.t(
+                "将删除分组「\(name)」及其中的 \(requestCount) 个请求、\(groupCount) 个子分组。可以立即用「撤销」恢复，删除前的状态也会自动保存为版本快照。",
+                "This will delete group “\(name)” with \(requestCount) request(s) and \(groupCount) subgroup(s). You can undo right away, and the state before deletion is also saved as a version snapshot."
+            ),
+            confirmTitle: L10n.t("删除", "Delete"),
+            cancelTitle: L10n.t("取消", "Cancel")
+        )
     }
 
     /// 菜单项标题后面的快捷键提示（只是文字提示；真正的快捷键注册在「文件」等主菜单里）。
