@@ -36,7 +36,7 @@ Sources/
     Runner/              批量并发执行器 + 统计（avg/p70/p95）+ 状态码分布
     OpenAPI/             OpenAPI 3.0/3.1 导入（容错 + 警告）、导出子集
     Postman/             Postman Collection v2.1 导入（文件夹→分组、请求、集合变量→环境、prerequest / test 脚本落到前置 / 后置脚本，pm.* 走兼容垫片）
-    Insomnia/            Insomnia 导出（v3 / v4 / v5）导入（workspace→集合、request_group→分组、{{ _.var }}→{{var}}、environment.data→环境变量；脚本照搬 / insomnia.* 跳过；明文认证与疑似凭证变量值留空）
+    Insomnia/            Insomnia 导出（v3 / v4 / v5）导入（workspace→集合、request_group→分组、{{ _.var }}→{{var}}、environment.data→环境变量；纯 JS 与只 `require` 沙箱内置模块（白名单 6 个，`node:` 前缀剥掉再匹配）的脚本照搬 / `insomnia.*`、`module.exports`、`__dirname` / `__filename`、非白名单模块或动态 `require` 跳过（`InsomniaScriptAnalyzer` 最小 JS 词法静态扫描，注释 / 字符串 / 模板字符串 / 正则里的不算）；明文认证与疑似凭证变量值留空）
     CodeGen/             代码生成（cURL / Swift / Python / JavaScript 片段，纯逻辑）
     Git/                 GitClient：调用 /usr/bin/git，冲突只报告（Core 保留；App 面板 UI 已移除，见 §6）
     CLI/                 CLIArgumentParser / CLIRunner / CLIOutput（`trequest run` 参数解析、批量运行、汇总输出、退出码）
