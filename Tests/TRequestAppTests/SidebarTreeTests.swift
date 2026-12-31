@@ -170,8 +170,11 @@ final class SidebarTreeTests: XCTestCase {
     }
 
     func testRowsAreStableAcrossSections() throws {
-        let first = CollectionGroup(name: "甲", items: [.request(request("A1"))])
-        let second = CollectionGroup(name: "乙", items: [.group(group("G", [.request(request("B1"))]))])
+        // 集合名用 ASCII：`ProjectStore.listCollections` 用 `localizedStandardCompare` 排序，顺序随当前 locale 走
+        // （本机 zh_CN 里「甲」<「乙」，CI runner 的 en_US 里「乙」<「甲」）。
+        // 这里测的是「行顺序 / 第二个集合的 depth 从 0 重新开始」，不是中文排序，所以用哪种 locale 顺序都一样的名字。
+        let first = CollectionGroup(name: "Alpha", items: [.request(request("A1"))])
+        let second = CollectionGroup(name: "Beta", items: [.group(group("G", [.request(request("B1"))]))])
         let model = try openProject(makeTemporaryDirectory(), collections: [first, second])
         let rows = SidebarListRowBuilder.rows(sections: model.sidebarSections, collapsed: [], isSearching: false)
         let names: [String] = rows.map { row in
@@ -181,8 +184,8 @@ final class SidebarTreeTests: XCTestCase {
             case .request(let request, _): return request.name
             }
         }
-        // 集合按名称排序（ProjectStore.listCollections 本地化比较：甲 < 乙）
-        XCTAssertEqual(names, ["甲", "A1", "乙", "G", "B1"])
+        // 集合按名称排序（Alpha < Beta，任何 locale 都一致）
+        XCTAssertEqual(names, ["Alpha", "A1", "Beta", "G", "B1"])
         XCTAssertEqual(rows.map(\.depth), [0, 1, 0, 1, 2], "第二个集合的集合标题重新从 depth 0 开始")
     }
 
