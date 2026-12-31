@@ -1,6 +1,7 @@
 # GitHub Actions CI —— tRequest
 #
-# 只做「验证」：跑单测 + 静态检查 + 覆盖率报告 + 开发打包（ad-hoc，不启动 GUI）。
+# 只做「验证」：跑单测 + 静态检查 + 覆盖率报告 + 开发打包（ad-hoc）+ 无界面基准（bench --headless）。
+# 全部 job 都不启动 GUI（bench-headless 也不开窗口，见 docs/CI.md）。
 # 不做发布：发版要 Apple Development 证书 + appcast 签名私钥（只在本机 ~/.config/trequest），
 # 见 docs/CI.md 与 docs/RELEASE.md。
 #
@@ -127,3 +128,100 @@ jobs:
           name: tRequest-app
           path: build/tRequest.app
           retention-days: 7
+
+  # 无界面基准（bench v2 的 headless 部分）：--self-test ×3（footprint / RT）、Core JSON 微基准（pretty/tokenize…）、
+  # scripts/test.sh 耗时与测试数。不开窗口、不需要屏幕解锁 / 辅助功能授权、不碰 recentProjects。
+  # 与 test / app-build 并行（互不依赖，省墙钟）；缓存 key 前缀用 swift-test-，可直接复用 test job 的 .build。
+  # 失败要红（--strict：有场景 failed 或 headless 三个场景没跑成全 ok 就退出 1），但不设数值硬门槛（先只报告趋势）。
+  bench-headless:
+    name: 无界面基准（self-test / Core 微基准 / test.sh 耗时）
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 打印工具链版本
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: 缓存 SwiftPM（与 test job 同 key 前缀，复用 .build）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            .build
+          key: swift-test-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            swift-test-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
+
+      # bench 的 --self-test 跑 build/tRequest.app，Core 微基准链接 .build/release/libTRequestCore.a：
+      # 先做一次 release 开发打包（无窗口、不启动 App），bench 再用 --skip-build 复用，不重复构建。
+      - name: 预构建 build/tRequest.app（release，不改仓库目录以外的东西）
+        run: bash scripts/build-app.sh --variant direct
+
+      - name: 无界面基准（bash scripts/bench.sh --headless --strict）
+        run: |
+          mkdir -p "$RUNNER_TEMP/bench"
+          bash scripts/bench.sh --headless --skip-build --strict --out "$RUNNER_TEMP/bench/bench-headless.json"
+
+      - name: 写入 job summary（关键数字 + docs/MEMORY.md §5.3 基线参照）
+        if: always()
+        run: |
+          python3 - "$RUNNER_TEMP/bench/bench-headless.json" "$GITHUB_STEP_SUMMARY" docs/MEMORY.md <<'PY'
+          import json, os, re, sys
+          js_path, summary_path, mem_path = sys.argv[1:4]
+          out = []
+          out.append("## 无界面基准（bench --headless）\n")
+          if not os.path.exists(js_path):
+              out.append("没有生成 JSON（bench 在写结果前就失败了，看上面的步骤日志）。\n")
+              open(summary_path, "a").write("\n".join(out) + "\n")
+              sys.exit(0)
+          doc = json.load(open(js_path))
+          host = doc.get("host", {})
+          out.append(f"- commit `{doc.get('shortCommit')}` · mode `{doc.get('mode')}` · chip `{host.get('chip', '?')}` · macOS `{host.get('osVersion', '?')}` · 屏幕锁定 {doc.get('screenLockedAtStart')}")
+          sc = doc.get("scenarios", {})
+          rows = [
+              ("scripts/test.sh", sc.get("test_suite"), ["tests", "failures", "duration_s"]),
+              ("--self-test", sc.get("self_test"), ["passed", "total", "footprint_mb", "rt_ms"]),
+              ("Core JSON 200KB", sc.get("core_json_200kb"), ["prettyJSON_ms", "tokenize_ms", "validateJSON_ms", "minifyJSON_ms", "max_rss_mb"]),
+          ]
+          out.append("\n| 场景 | 状态 | 关键数字（各轮中位） |\n|---|---|---|")
+          for label, e, keys in rows:
+              if not e:
+                  out.append(f"| {label} | 缺失 | — |")
+                  continue
+              nums = " · ".join(f"{k}={e.get(k)}" for k in keys)
+              out.append(f"| {label} | {e.get('status')} | {nums} |")
+          skipped = sorted(k for k, v in sc.items() if v.get("status") == "skipped")
+          out.append(f"\nheadless 下跳过的 GUI 场景（{len(skipped)}）：" + ", ".join(f"`{k}`" for k in skipped))
+          # 基线参照：docs/MEMORY.md §5.3 最新一轮（本机 Apple Silicon arm64 实测，机器不同，只看趋势）
+          ref = []
+          if os.path.exists(mem_path):
+              for line in open(mem_path, errors="replace"):
+                  if "第四轮（bench v2" in line:
+                      ref.append(line.strip())
+          if ref:
+              line = ref[-1]
+              m_tests = re.search(r"`test\.sh`\s*\*\*(\d+)\s*tests\*\*[^/]*/\s*([\d.]+)\s*s", line)
+              m_st = re.search(r"`--self-test`\s*(\d+/\d+)\s*·\s*([\d.]+)\s*MB", line)
+              m_pretty = re.search(r"Core pretty\s*([\d.]+)\s*ms", line)
+              parts = []
+              if m_tests: parts.append(f"test.sh {m_tests.group(1)} tests / {m_tests.group(2)} s")
+              if m_st: parts.append(f"self-test {m_st.group(1)} · {m_st.group(2)} MB")
+              if m_pretty: parts.append(f"Core pretty {m_pretty.group(1)} ms")
+              if parts:
+                  out.append("\n**基线参照（docs/MEMORY.md §5.3 第四轮，本机 arm64 / Xcode 27，与 runner x86_64 / Xcode 16.4 不同尺，只看趋势）**：" + " · ".join(parts))
+          open(summary_path, "a").write("\n".join(out) + "\n")
+          PY
+
+      - name: 上传 bench 结果（JSON，保留 14 天）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-headless
+          path: ${{ runner.temp }}/bench
+          retention-days: 14
+          if-no-files-found: warn

@@ -174,6 +174,7 @@ ps -o pid,rss,vsz,comm -p <pid>   # RSS 参考值（不是预算口径）
 ### 5.2 步骤（每个场景一个全新进程）
 
 > 现在直接跑 `bash scripts/bench.sh`（锁屏会自动只跑无窗口部分、GUI 标待解锁）。下面是手工步骤，供排障参考。
+> 无窗口 / CI 路径：`bash scripts/bench.sh --headless [--skip-build] [--strict] [--out PATH]` —— 只跑 `test_suite` / `self_test` / `core_json_200kb`（GUI 8 场景在 JSON 里标 `skipped`、`mode: "headless"`、不碰 `recentProjects`）；`--strict` 下有场景 `failed` 或 headless 三场景没全 `ok` 退出码 1（CI `bench-headless` job 用，本地默认不严格）。见 `docs/CI.md` §1.1。
 
 ```bash
 # 1. 构建（Release 口径；开发包 Debug 也行，但同场景要同一种构建）
