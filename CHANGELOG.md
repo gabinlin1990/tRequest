@@ -11,7 +11,7 @@
 
 - **【bug】项目打开时 `AppModel.warnings` 没有界面显示**（`Sources/TRequestApp/ContentView.swift`）：加载时的归一提示（「发现重复的集合 / 分组 / 请求条目……已只保留第一次出现的那处」）与 `ProjectStore.warnings`（跳过无法解析的集合文件、schemaVersion 兼容、二进制引用缺失）只在欢迎页（无项目时）渲染，打开项目后看不到。新增 `ProjectWarningsBanner`（橙色告警条：每条一行 `exclamationmark.triangle` + 文案、可选中复制、`accessibilityIdentifier("project-warnings-banner")`），`detail` 的项目分支顶部常驻显示（有没有选中请求都显示）。
 - **【打磨】「保存为示例」成功后自动切到「示例」tab**（`Sources/TRequestApp/ResponsePanelView.swift` `saveExampleButton`）：`if model.saveDraftResponseExample() { tab = .examples }`（MANUAL-QA V1；失败留在原地）。
-- 测试：新增 `Tests/TRequestAppTests/ProjectWarningsBannerTests.swift` 2 项（告警条接在 `detail` 里并读 `model.warnings`；保存示例成功后切 `.examples`）→ App 779 → **781**，总 **2374**（Core 1593 + App 781）。`bash scripts/test.sh` 全绿、`bash scripts/lint.sh` 0/0、`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED 0 warning。
+- 测试：新增 `Tests/TRequestAppTests/ProjectWarningsBannerTests.swift` 2 项（告警条接在 `detail` 里并读 `model.warnings`；保存示例成功后切 `.examples`）→ App 779 → **781**，总 **2374**（Core 1593 + App 781）。`bash scripts/test.sh` 全绿、`bash scripts/lint.sh` 0/0、`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED 0 warning。合并后重建 main `build/tRequest.app` 实机复核：重复集合 id 重开 → 顶部出现 `project-warnings-banner` 告警条；`/small` 发送 →「保存为示例」→ `示例` tab 自动选中并列出示例（详见 QA 报告 §5.2）。
 
 ### v0.1.0 首发发布 + 公网验证（`release: v0.1.0` + 文档收尾）
 
