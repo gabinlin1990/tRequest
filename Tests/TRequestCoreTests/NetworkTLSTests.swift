@@ -239,7 +239,29 @@ final class NetworkTLSTests: XCTestCase {
         let process: Process
         let port: Int
 
+        /// python3 起本地 TLS 服务的启动超时（秒）。
+        /// x86 runner 上第一次起 python3 实测就要 3.7 s（本机 <0.3 s），三个 job 并发、机器忙时可超过 10 秒
+        /// —— 2026-12-31 run 52968224793 的 `testMTLSFailsWithoutClientCertificate` 就是 10 s 没等到端口
+        /// 超时红的（同一 run 其余 11 个 TLS 用例都过）。放宽到 30 s，起不来再重试一次。
+        private static let startupTimeout: TimeInterval = 30
+
         init(fixture: Fixture, mode: String) throws {
+            var lastError: Error?
+            for _ in 0..<2 {
+                do {
+                    let started = try Self.start(fixture: fixture, mode: mode)
+                    self.process = started.process
+                    self.port = started.port
+                    return
+                } catch {
+                    lastError = error
+                }
+            }
+            throw lastError ?? NSError(domain: "NetworkTLSTests.python", code: 1,
+                                       userInfo: [NSLocalizedDescriptionKey: "TLS 服务没起来"])
+        }
+
+        private static func start(fixture: Fixture, mode: String) throws -> (process: Process, port: Int) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             process.arguments = [
@@ -262,14 +284,14 @@ final class NetworkTLSTests: XCTestCase {
                 portLine = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 semaphore.signal()
             }
-            guard semaphore.wait(timeout: .now() + 10) == .success,
+            guard semaphore.wait(timeout: .now() + startupTimeout) == .success,
                   let text = portLine,
                   let port = Int(text) else {
                 NetworkTLSTests.terminate(process)
-                throw NSError(domain: "NetworkTLSTests.python", code: 1, userInfo: [NSLocalizedDescriptionKey: "TLS 服务没起来：\(portLine ?? "超时")"])
+                throw NSError(domain: "NetworkTLSTests.python", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "TLS 服务没起来：\(portLine ?? "超过 \(Int(startupTimeout)) 秒")"])
             }
-            self.process = process
-            self.port = port
+            return (process, port)
         }
 
         var baseURL: String { "https://127.0.0.1:\(port)" }
