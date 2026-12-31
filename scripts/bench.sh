@@ -1172,7 +1172,14 @@ open_settings_helper() {
   "$HELPER" ax-menu "$APP_PID" "设置…" > "$TMP/settings-menu.json" || return 1
   [[ "$(jget "$TMP/settings-menu.json" 'd["pressed"]')" == "True" ]] || return 1
   local pressed; pressed="$(jget "$TMP/settings-menu.json" 'd["pressed_ns"]')"
-  local hpid; hpid="$(wait_helper_pid 8000)" || return 1
+  local hpid=""
+  if ! hpid="$(wait_helper_pid 4000)"; then
+    # 菜单 AXPress 偶发没生效（SwiftUI 菜单不在前台时的已知竞态）：再按一次菜单，拿新的 pressed 时间戳
+    "$HELPER" ax-menu "$APP_PID" "设置…" > "$TMP/settings-menu.json" || return 1
+    [[ "$(jget "$TMP/settings-menu.json" 'd["pressed"]')" == "True" ]] || return 1
+    pressed="$(jget "$TMP/settings-menu.json" 'd["pressed_ns"]')"
+    hpid="$(wait_helper_pid 8000)" || return 1
+  fi
   local proc_ns proc_ms
   proc_ns="$("$HELPER" now-ns)"
   proc_ms=$(( (proc_ns - pressed) / 1000000 ))
@@ -1214,15 +1221,15 @@ run_gui_settings_helper() {
     # --- cycle 1：打开设置（拉起 helper）→ 主进程 peak / steady + helper 自身 footprint → 关窗 → helper 退出 → 主进程 released
     start_sampler "$TMP/sh-open-sample.json" 3000
     local info hpid proc_ms win_ms
-    info="$(open_settings_helper)" || { stop_sampler; stop_app; return 1; }
+    info="$(open_settings_helper)" || { echo "  ! settings_helper run $i: cycle1 打开设置失败（helper 进程/窗口未出现）" >&2; stop_sampler; stop_app; return 1; }
     hpid="$(echo "$info" | awk '{print $1}')"
     proc_ms="$(echo "$info" | awk '{print $2}')"
     win_ms="$(echo "$info" | awk '{print $3}')"
     stop_sampler
     local main_peak
-    main_peak="$(python3 "$STATS" max "$TMP/sh-open-sample.json")" || { stop_app; return 1; }
+    main_peak="$(python3 "$STATS" max "$TMP/sh-open-sample.json")" || { echo "  ! settings_helper run $i: cycle1 主进程采样为空（app 提前退出？）" >&2; stop_app; return 1; }
 
-    "$HELPER" sample "$hpid" 2000 200 > "$TMP/sh-helper-sample.json" || { stop_app; return 1; }
+    "$HELPER" sample "$hpid" 2000 200 > "$TMP/sh-helper-sample.json" || { echo "  ! settings_helper run $i: helper(pid=$hpid) 采样失败" >&2; stop_app; return 1; }
     local h_steady h_peak h_rss h_cpu h_cpuk
     h_steady="$(python3 "$STATS" median "$TMP/sh-helper-sample.json")"
     h_peak="$(python3 "$STATS" max "$TMP/sh-helper-sample.json")"
@@ -1232,25 +1239,25 @@ run_gui_settings_helper() {
 
     sleep "$STEADY_WAIT_S"
     local main_steady
-    main_steady="$(measure_window "$TMP/sh-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+    main_steady="$(measure_window "$TMP/sh-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { echo "  ! settings_helper run $i: cycle1 主进程 steady 采样为空" >&2; stop_app; return 1; }
     local main_rss; main_rss="$(python3 "$STATS" rss "$TMP/sh-steady.json")"
 
     local close_ms
-    close_ms="$(close_settings_helper "$hpid")" || { stop_app; return 1; }
+    close_ms="$(close_settings_helper "$hpid")" || { echo "  ! settings_helper run $i: cycle1 关 helper 窗口/等 helper 退出失败（pid=$hpid）" >&2; stop_app; return 1; }
     sleep "$RELEASE_WAIT_S"
     local released1
-    released1="$(measure_window "$TMP/sh-released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
+    released1="$(measure_window "$TMP/sh-released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { echo "  ! settings_helper run $i: cycle1 主进程 released 采样为空" >&2; stop_app; return 1; }
 
     # --- cycle 2、3：再开/关各一轮（每次新 helper 进程），记录关窗后主进程 footprint 看是否累计上涨
     local cyc2="" cyc3="" h2="" h3="" c2="" c3="" cpid="" cclose="" rm="" uniq="$hpid" distinct=1
     for cyc in 2 3; do
-      info="$(open_settings_helper)" || { stop_app; return 1; }
+      info="$(open_settings_helper)" || { echo "  ! settings_helper run $i: cycle$cyc 打开设置失败" >&2; stop_app; return 1; }
       cpid="$(echo "$info" | awk '{print $1}')"
       case " $uniq " in *" $cpid "*) ;; *) uniq="$uniq $cpid"; distinct=$((distinct + 1)) ;; esac
-      "$HELPER" sample "$cpid" 2000 200 > "$TMP/sh-helper-$cyc.json" || { stop_app; return 1; }
-      cclose="$(close_settings_helper "$cpid")" || { stop_app; return 1; }
+      "$HELPER" sample "$cpid" 2000 200 > "$TMP/sh-helper-$cyc.json" || { echo "  ! settings_helper run $i: cycle$cyc helper(pid=$cpid) 采样失败" >&2; stop_app; return 1; }
+      cclose="$(close_settings_helper "$cpid")" || { echo "  ! settings_helper run $i: cycle$cyc 关 helper 窗口/等 helper 退出失败（pid=$cpid）" >&2; stop_app; return 1; }
       sleep "$RELEASE_WAIT_S"
-      rm="$(measure_window "$TMP/sh-released-$cyc.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
+      rm="$(measure_window "$TMP/sh-released-$cyc.json" "$RELEASE_MS" "$RELEASE_STEP")" || { echo "  ! settings_helper run $i: cycle$cyc 主进程 released 采样为空" >&2; stop_app; return 1; }
       if [[ "$cyc" == 2 ]]; then
         cyc2="$rm"; c2="$cclose"; h2="$(python3 "$STATS" median "$TMP/sh-helper-$cyc.json")"
       else
