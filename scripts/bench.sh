@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tRequest 性能基准 v2：内存四段口径（baseline / peak / steady / released）+ CPU / RT。
 #
-# 用法：scripts/bench.sh [--skip-build] [--headless] [--runs N] [--project PATH] [--out PATH]
+# 用法：scripts/bench.sh [--skip-build] [--headless] [--strict] [--runs N] [--project PATH] [--out PATH]
 #
 # 四段口径（每个数值都是 phys_footprint，单位 MB，1 MB = 1024×1024 字节）：
 #   baseline  动作前的稳态 footprint：静置 10s 的末 2s 中位（100ms 步采样）。
@@ -35,6 +35,8 @@
 #     （实测 ~+35 MB 台阶，见 docs/bench/REPORT-20261231-r2.md §4.1）。它会抬高绝对值；跨轮比较用同一场景的 delta。
 #   - 输出 JSON schemaVersion = 2（v1 旧文件保留；v2 每个场景见本脚本末尾汇总段的字段说明）。
 #   - 本机实测：长一点的 usleep 会被系统合并到 ~200ms，所以轮询都在 helper 里 500µs 自旋（见 bench_helper.swift）。
+#   - --strict（CI 用）：结果写完后检查 JSON —— 任一场景 status=failed（或 headless 模式下没跑成 ok 的
+#     test_suite / self_test / core_json_200kb）→ 退出码 1；skipped（例如 GUI 场景）不算失败。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,6 +48,7 @@ DEFAULTS_DOMAIN="io.github.gabinlin1990.trequest"
 RUNS=3
 HEADLESS=0
 SKIP_BUILD=0
+STRICT=0
 OUT=""
 ONLY=""          # 只跑指定场景（逗号分隔的场景名；空 = 全部）
 
@@ -68,6 +71,7 @@ usage() {
 用法：scripts/bench.sh [选项]
   --skip-build     跳过 scripts/build-app.sh（复用已有 build/tRequest.app 与 .build/release）
   --headless       只跑无窗口场景（test.sh / --self-test / Core 微基准），不启动 GUI
+  --strict         结果有 failed 场景（或 headless 三场景未全 ok）时退出码 1（CI 用）
   --runs N         GUI 场景每个跑几次（默认 3，取中位数）
   --project PATH   演示项目目录（默认 ~/Projects/mac/tRequest-demo）
   --out PATH       输出 JSON（默认 docs/bench/<短sha>-<YYYYMMDD>.json）
@@ -80,6 +84,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
     --headless) HEADLESS=1; shift ;;
+    --strict) STRICT=1; shift ;;
     --runs) RUNS="${2:?--runs 需要数字}"; shift 2 ;;
     --project) DEMO_PROJECT="${2:?--project 需要目录}"; shift 2 ;;
     --out) OUT="${2:?--out 需要路径}"; shift 2 ;;
@@ -1302,3 +1307,41 @@ print()
 PY
 
 echo "==> 清理：临时目录 / 测试服务 / 测试启动的 App 实例"
+
+if [[ "$STRICT" -eq 1 ]]; then
+  echo "==> 严格检查（--strict）：场景失败或 headless 三场景未全 ok → 退出码 1"
+  if ! python3 - "$OUT" "$HEADLESS" "$ONLY" <<'PY'
+import json, sys
+out_path, headless, only_arg = sys.argv[1:4]
+try:
+    doc = json.load(open(out_path))
+except Exception as e:
+    print(f"失败：读不到结果 JSON {out_path}: {e}")
+    sys.exit(1)
+sc = doc.get("scenarios", {})
+bad = {}
+for k, v in sc.items():
+    if v.get("status") == "failed":
+        bad[k] = "failed"
+if int(headless):
+    wanted = ["test_suite", "self_test", "core_json_200kb"]
+    only = {x.strip() for x in only_arg.split(",") if x.strip()}
+    if only:
+        wanted = [w for w in wanted if w in only]
+    for w in wanted:
+        e = sc.get(w)
+        if not e:
+            bad[w] = "缺失"
+        elif e.get("status") != "ok" and w not in bad:
+            bad[w] = e.get("status")
+if bad:
+    print("严格检查未通过：" + "；".join(f"{k}（{bad[k]}）" for k in sorted(bad)))
+    sys.exit(1)
+ran = [k for k, v in sc.items() if v.get("status") == "ok"]
+skipped = [k for k, v in sc.items() if v.get("status") == "skipped"]
+print(f"严格检查通过：ok={len(ran)}（{', '.join(ran)}），skipped={len(skipped)}")
+PY
+  then
+    exit 1
+  fi
+fi
