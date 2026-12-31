@@ -5,6 +5,34 @@
 
 ## [Unreleased]
 
+### 集合树单父不变量（同一请求 / 分组只能挂一处）+ 分组树状管理（侧栏扁平行树 + 嵌套「移动到分组」菜单）（`fix/group-tree`）
+
+用户实机反馈：「分组能重复挂多个请求……这是个树状，哥，树状只能单一归属，而且有这个结构的时候，哪怕是分组也要呈现树状管理啊」。
+
+**A. 根因（数据层的重复来源，逐条修掉）**
+- Core `CollectionGroup.appendRequest` / `insertRequest(before:|after:)` 是**盲目 append / insert**：同一 `request.id` 已在树里时直接再插一份（旧测试甚至断言 `appendRequest(a, nil)` 两次得到 `["A","A"]`）。任何「先 append 再算」的调用都能造出多父。`removeRequest` / `removeGroup` 只删**第一个**匹配 → 一旦重复就永远留一份"幽灵"，移动 / 移出分组只会搬走一份。
+- 导入撞 id：`PostmanImporter` / `InsomniaImporter` 用稳定派生 UUID（`PostmanImporter.stableUUID("postman:collection:<名>")`、`"postman:group:<seed>"`、`"postman:request:<seed>"`；Insomnia 同理）→ **同一份导出文件导入第二次**（`confirmImportPreview` 只改名避重名、不改 id）得到**同一个集合 id + 同一批分组 / 请求 id**：`collections` 里两个同 id 集合、侧栏同一批请求出现两次，保存时两份还写同一个 `collections/<id>.json`（后一份覆盖前一份）。
+- 加载 / 恢复路径不设防：`ProjectStore.listCollections()` 每个 `collections/*.json` 都给一个结果（两个文件内部 id 相同 → 两个同 id 集合）；`CollectionGroup` 解码对重复的分组 / 请求 id 完全接受；`apply(store:)` / `restore(snapshot)` / `applyCollectionChange` 都不检查重复 → 文件里一旦重复（手工复制文件、Git 合并、早期 bug、导入撞 id）就一直重复，且 `updateRequest` / `removeRequest` 只命中第一个副本。
+- SwiftUI 嵌套 `Section` **不是**重复来源（离屏渲染探针验证：`List { Section { ForEach { Section(isExpanded:) … } } }` 1 个集合 + 7 个节点正好渲染 8 行、不重复；折叠外层也正确隐藏内层）。仍然换成扁平行列表，因为嵌套 Section 的缩进 / 展开 / 落点不可控（见 C）。
+
+**B. 单父树不变量（Core `Models/CollectionGroupIntegrity.swift` 新文件）**
+- `TreeIntegrityIssue`（`.duplicateCollectionID` / `.duplicateGroupID` / `.duplicateRequestID` / `.groupAndRequestShareID`）+ `CollectionGroup.treeIntegrityIssues()`（单棵树）与 `static treeIntegrityIssues(in:)`（全项目，含跨集合重复）；`treeIDs()` / `static treeIDs(in:)` 列出全部 id。
+- 归一修复：`normalized()`（重复的分组整棵 / 重复的请求只留第一处，幂等）、`static dedupedCollections(_:)`（同 id 集合只留第一个 + 跨集合全局去重，幂等）；`reidentified()`（集合 + 全部分组 + 全部请求重新发号，`TreeIDGenerator` 可注入确定性生成器，导入撞 id 用）；`pathOfGroup(id:)`（分组名字路径）。
+- mutation 全部保证单父：`removeRequest` / `removeGroup` 移除**所有**匹配（返回第一个）；`appendRequest` / `insertRequest(before:|after:)` 变移动语义（id 已在树里先删旧位置；拒绝 `request.id == targetID`、目标不存在时不改树）；`appendGroup` 先 `normalized()` 再拒绝任何 id 碰撞（含分组自身 id / 子树 id / 集合 id / 自环）且目标分组不存在时不改树。
+- App 侧（`AppModel.swift`）：`apply(store:)` 加载 `CollectionGroup.dedupedCollections(working.listCollections())` + 有修复就追加一条 `warnings`（界面告警条能看到）；`applyCollectionChange` 最后一道闸 `dedupedCollections`（有修复进 `warnings` 并 `noteIntegrityRepair()`）+ DEBUG `assertTreeIntegrity`（不是单父树就断言）；`restore(snapshot)` 归一快照再写盘 / 恢复。测试用 `model.treeIntegrityIssues()`。`confirmImportPreview` 导入前算项目全部 id，计划集合 id / 子树 id 撞了就 `reidentified()` + `normalized()`。
+- 改动旧测试：Core `testAppendRequestToGroupAndRoot` 由断言 `["A","A"]` 改为单父期望（`["A"]`，A 被移回顶层、G 空）。
+
+**C. 分组树状管理（App）**
+- 侧栏不再用嵌套 `Section(isExpanded:)`：新 `Sources/TRequestApp/SidebarListRows.swift`（`SidebarListRow` / `SidebarListRowBuilder`）按展开状态把集合树拍平成有序行 —— 集合标题（depth 0）/ 分组（depth n，`requestCount` 子树请求总数、`subgroupCount` 直属子分组数、`isExpanded`）/ 请求（depth n），`indent(forDepth:)`：depth 0 / 1 不缩进、每深一层 +14pt；集合或分组折叠时跳过其后代、搜索时一律展开。`SidebarView` 的 `List { ForEach(listRows) }` 一行一行渲染（选择 / tag / 拖拽 / 右键 / 行内改名 / 旁路指针点击折叠 / 行框命中全部沿用）；分组行前加展开 / 折叠箭头（`chevron.right` 旋转）+ `folder` / `folder.fill` + 计数。
+- 「移动到分组 ▸」子菜单改**嵌套菜单**：新 `Sources/TRequestApp/GroupMoveMenu.swift`（`GroupMoveMenuItem` 树，顺序同侧栏树、不含请求节点）；`SidebarView.moveToGroupItems` 递归渲染：有子分组的分组 → `Menu(name) { 「移入「name」」+ 分隔线 + 子分组子菜单 }`，叶子分组 → `Button(name)`；菜单第一项「集合顶层」（`moveRequests(intoGroup: nil)`），末尾仍「移出分组」（`hasGroupedSelection` 置灰）。不再平铺 `"A / B / C"` 字符串。
+- 分组设置窗口（`ScopeSettingsView`）标题上方加面包屑：`集合 / 分组 / 子分组`（`AppModel.scopeBreadcrumb(collectionID:groupID:)` → Core `pathOfGroup(id:)`）。Runner 的请求勾选清单核实：本就按树顺序展平、名字带分组路径（`RunnerSupport.candidates` / `RunnerRequest.flatten`），不改。
+- i18n：新文案全部 `L10n.t` 双语（「集合顶层」/ Collection Top、「移入「X」」/ Move into “X”、计数 help、折叠 / 展开分组、归一提示）。
+
+**D. 测试 / 文档**
+- 新 `Tests/TRequestCoreTests/CollectionGroupIntegrityTests.swift` **30 项**（重复请求同组 / 跨组多父 / 重复分组 / 嵌套分组撞集合 id / 分组与请求撞 id / 跨集合 / 重复集合；`normalized` 保留第一处 + 幂等 + 撞 id；`dedupedCollections` 幂等；`treeIDs`；append 两次单份 + 移回顶层；目标不存在不改树；move 跨组 / 同目标幂等；`groupRequests` 再包一层不重复；insert 移动语义 + 拒绝自目标 / 缺目标；`removeRequest` / `removeGroup` 删全部；`appendGroup` 拒绝重复 id / 子树撞 id / 集合 id / 目标不存在 + 归一进来的重复；`reidentified` 全套新 id + 结构不变 + 确定性生成器；`pathOfGroup`）。
+- 新 `Tests/TRequestAppTests/SidebarTreeTests.swift` **21 项**（扁平行：depth / 顺序 / 缩进 / 集合与分组计数 / 折叠集合 / 折叠分组保留行与计数 / 搜索全展开 / 多集合重排；`GroupMoveMenu` 嵌套树 / 顺序 / 空 / 深层；AppModel：移到深层分组后侧栏只一行 + 原位置移走 + 移回顶层、重复移到同分组幂等且不记改动、跨集合 `groupRequests` 不重复且原集合清掉、同集合 `groupRequests`、`ungroup` 单份、`duplicateRequests` id 唯一、撤销 / 重做四轮单父、删分组 + 撤销；**同一份 Postman 文件导入两次** → 集合名 "Demo API" / "Demo API 2"、id 全换新、4 条请求 4 个不同 id、重开项目一致；加载两个同内部 id 的集合文件只留第一个 + 告警；加载含重复请求的集合文件归一 + 告警；`scopeBreadcrumb`）。
+- 全量 `bash scripts/test.sh`：2303 → **2354 项全绿**（Core 1563 → 1593 + App 740 → 761）。
+
 ### 依赖迁移：AppUpdater 0.2.0 + AppWatchdog 0.1.0（替内嵌守护）+ AppHelper 0.1.0（替设置 helper 自写 IPC）（`feat/app-packages-migration`）
 
 把三块原本「app 内自写 / 旧版依赖」的能力换成同一作者的公共 SwiftPM 包（`Package.swift`：`.package(url: "https://github.com/gabinlin1990/AppUpdater.git", exact: "0.2.0")`、`.package(url: "https://github.com/gabinlin1990/AppWatchdog.git", from: "0.1.0")`、`.package(url: "https://github.com/gabinlin1990/AppHelper.git", from: "0.1.0")`；`Package.resolved` 入库锁定 AppUpdater `0.2.0`=`8e89002`、AppWatchdog `0.1.0`=`7cd2c62`、AppHelper `0.1.0`=`11ab680`，`TRequestApp` / `TRequestAppTests` 都加产品依赖）。

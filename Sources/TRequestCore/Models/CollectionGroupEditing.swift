@@ -107,47 +107,85 @@ extension CollectionGroup {
 
     // MARK: 增删
 
-    /// 从树里移除匹配的请求，返回被移除的请求；没找到返回 nil。
+    /// 从树里移除匹配的请求，返回被移除的请求（深度优先第一个）；没找到返回 nil。
+    ///
+    /// 单父树不变量：同一 id 的**所有**出现都会被移除（历史遗留 / 损坏的重复副本顺手清掉，
+    /// 不会因为只删第一个而留下一份"幽灵"）。
     @discardableResult
     public mutating func removeRequest(id: UUID) -> APIRequest? {
-        for index in items.indices {
+        var first: APIRequest?
+        removeAllRequests(id: id, first: &first)
+        return first
+    }
+
+    /// 递归移除全部匹配（保留深度优先第一个到 `first`）。
+    private mutating func removeAllRequests(id: UUID, first: inout APIRequest?) {
+        var index = 0
+        while index < items.count {
             switch items[index] {
             case .request(let request):
                 if request.id == id {
+                    if first == nil { first = request }
                     items.remove(at: index)
-                    return request
+                } else {
+                    index += 1
                 }
             case .group(var group):
-                if let removed = group.removeRequest(id: id) {
-                    items[index] = .group(group)
-                    return removed
-                }
+                group.removeAllRequests(id: id, first: &first)
+                items[index] = .group(group)
+                index += 1
             }
         }
-        return nil
     }
 
     /// 从树里移除匹配的子分组（连同它下面的请求与嵌套子分组一起整棵摘掉）；返回被移除的分组，没找到返回 nil。
     /// 只匹配子分组（不含集合自身）——删集合由 App 层走集合数组 + `ProjectStore.delete(collectionID:)`。
     @discardableResult
     public mutating func removeGroup(id: UUID) -> CollectionGroup? {
-        for index in items.indices {
-            guard case .group(var group) = items[index] else { continue }
+        var first: CollectionGroup?
+        removeAllGroups(id: id, first: &first)
+        return first
+    }
+
+    /// 递归移除全部同 id 的分组（单父树：重复副本一起清掉，返回深度优先第一个）。
+    private mutating func removeAllGroups(id: UUID, first: inout CollectionGroup?) {
+        var index = 0
+        while index < items.count {
+            guard case .group(var group) = items[index] else {
+                index += 1
+                continue
+            }
             if group.id == id {
+                if first == nil { first = group }
                 items.remove(at: index)
-                return group
+                continue
             }
-            if let removed = group.removeGroup(id: id) {
-                items[index] = .group(group)
-                return removed
-            }
+            group.removeAllGroups(id: id, first: &first)
+            items[index] = .group(group)
+            index += 1
         }
-        return nil
     }
 
     /// 把请求插到目标请求前面（支持嵌套分组里）。
+    ///
+    /// 单父树不变量：`request.id` 已在树里时先移除旧位置（移动语义），不会插出第二份；
+    /// 目标请求不存在、或目标是它自己 → 不改树返回 false。
     @discardableResult
     public mutating func insertRequest(_ request: APIRequest, before targetID: UUID) -> Bool {
+        guard request.id != targetID, self.request(withID: targetID) != nil else { return false }
+        removeRequest(id: request.id)
+        return insertRequestRaw(request, before: targetID)
+    }
+
+    /// 把请求插到目标请求后面（支持嵌套分组里）。单父规则同 `insertRequest(_:before:)`。
+    @discardableResult
+    public mutating func insertRequest(_ request: APIRequest, after targetID: UUID) -> Bool {
+        guard request.id != targetID, self.request(withID: targetID) != nil else { return false }
+        removeRequest(id: request.id)
+        return insertRequestRaw(request, after: targetID)
+    }
+
+    private mutating func insertRequestRaw(_ request: APIRequest, before targetID: UUID) -> Bool {
         for index in items.indices {
             switch items[index] {
             case .request(let existing):
@@ -156,7 +194,7 @@ extension CollectionGroup {
                     return true
                 }
             case .group(var group):
-                if group.insertRequest(request, before: targetID) {
+                if group.insertRequestRaw(request, before: targetID) {
                     items[index] = .group(group)
                     return true
                 }
@@ -165,9 +203,7 @@ extension CollectionGroup {
         return false
     }
 
-    /// 把请求插到目标请求后面（支持嵌套分组里）。
-    @discardableResult
-    public mutating func insertRequest(_ request: APIRequest, after targetID: UUID) -> Bool {
+    private mutating func insertRequestRaw(_ request: APIRequest, after targetID: UUID) -> Bool {
         for index in items.indices {
             switch items[index] {
             case .request(let existing):
@@ -176,7 +212,7 @@ extension CollectionGroup {
                     return true
                 }
             case .group(var group):
-                if group.insertRequest(request, after: targetID) {
+                if group.insertRequestRaw(request, after: targetID) {
                     items[index] = .group(group)
                     return true
                 }
@@ -186,12 +222,20 @@ extension CollectionGroup {
     }
 
     /// 把请求追加到指定分组末尾；`groupID == nil` 表示集合顶层末尾。分组不存在返回 false。
+    ///
+    /// 单父树不变量：`request.id` 已在树里时先移除旧位置（移动语义），同一请求永远只留一份。
     @discardableResult
     public mutating func appendRequest(_ request: APIRequest, toGroup groupID: UUID?) -> Bool {
+        if let groupID, group(withID: groupID) == nil { return false }
+        removeRequest(id: request.id)
         guard let groupID else {
             items.append(.request(request))
             return true
         }
+        return appendRequestRaw(request, toGroup: groupID)
+    }
+
+    private mutating func appendRequestRaw(_ request: APIRequest, toGroup groupID: UUID) -> Bool {
         for index in items.indices {
             guard case .group(var group) = items[index] else { continue }
             if group.id == groupID {
@@ -199,7 +243,7 @@ extension CollectionGroup {
                 items[index] = .group(group)
                 return true
             }
-            if group.appendRequest(request, toGroup: groupID) {
+            if group.appendRequestRaw(request, toGroup: groupID) {
                 items[index] = .group(group)
                 return true
             }
@@ -211,10 +255,19 @@ extension CollectionGroup {
     /// 侧栏「新建分组 / 新建子分组」按钮用（空分组也能单独存在，和 Context 菜单里的「用所选请求建分组」不同）。
     @discardableResult
     public mutating func appendGroup(_ group: CollectionGroup, toGroup groupID: UUID?) -> Bool {
+        // 单父树不变量：进来的分组先自己归一（去掉内部重复），且它的任何 id 都不能和现有树冲突
+        //（撞 id 的分组一律拒绝，绝不把同一分组挂在两处；自环 / 嵌进自己子孙同理由 id 冲突挡住）。
+        let incoming = group.normalized()
+        guard incoming.id != id, treeIDs().isDisjoint(with: incoming.treeIDs()) else { return false }
+        if let groupID, self.group(withID: groupID) == nil { return false }
         guard let groupID else {
-            items.append(.group(group))
+            items.append(.group(incoming))
             return true
         }
+        return appendGroupRaw(incoming, toGroup: groupID)
+    }
+
+    private mutating func appendGroupRaw(_ group: CollectionGroup, toGroup groupID: UUID) -> Bool {
         for index in items.indices {
             guard case .group(var existing) = items[index] else { continue }
             if existing.id == groupID {
@@ -222,7 +275,7 @@ extension CollectionGroup {
                 items[index] = .group(existing)
                 return true
             }
-            if existing.appendGroup(group, toGroup: groupID) {
+            if existing.appendGroupRaw(group, toGroup: groupID) {
                 items[index] = .group(existing)
                 return true
             }

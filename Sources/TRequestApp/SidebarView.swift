@@ -142,13 +142,11 @@ struct SidebarView: View {
     @State private var hoveredItemID: UUID?
 
     var body: some View {
+        // 扁平行列表：集合标题 / 分组 / 请求都是同一层里的行，层级只靠 `depth` 缩进表达
+        //（不再用嵌套 Section——分组任意嵌套时嵌套 Section 的缩进 / 展开 / 落点不可控）。
         List(selection: $model.selectedRequestIDs) {
-            ForEach(filteredSections) { section in
-                Section(isExpanded: expansion(for: section.id)) {
-                    nodeRows(section.nodes, collectionID: section.id)
-                } header: {
-                    sectionHeader(section)
-                }
+            ForEach(listRows) { row in
+                rowView(row)
             }
         }
         .listStyle(.sidebar)
@@ -279,43 +277,41 @@ struct SidebarView: View {
         return result
     }
 
-    /// 集合 / 分组的展开绑定；搜索时强制展开，避免命中项被折叠藏起来。
-    private func expansion(for id: UUID) -> Binding<Bool> {
-        Binding(
-            get: { isSearching || !model.collapsedCollectionIDs.contains(id) },
-            set: { expanded in
-                if expanded {
-                    model.collapsedCollectionIDs.remove(id)
-                } else {
-                    model.collapsedCollectionIDs.insert(id)
-                }
-            }
+    /// 当前展开状态下的扁平行列表（集合标题 + 可见的分组 / 请求，按树顺序）。
+    private var listRows: [SidebarListRow] {
+        SidebarListRowBuilder.rows(
+            sections: filteredSections,
+            collapsed: model.collapsedCollectionIDs,
+            isSearching: isSearching
         )
     }
 
     // MARK: - 列表内容
 
-    /// 递归渲染树节点。递归函数没法用不透明的 `some View` 返回类型（类型会自引用），所以返回 AnyView；
-    /// 侧栏节点数量很小，这点类型擦除开销可以忽略。
-    private func nodeRows(_ nodes: [SidebarNode], collectionID: UUID) -> AnyView {
-        AnyView(
-            ForEach(nodes) { node in
-                switch node {
-                case .request(let request):
-                    requestRow(request)
-                case .group(let group):
-                    Section(isExpanded: expansion(for: group.id)) {
-                        nodeRows(group.children, collectionID: collectionID)
-                    } header: {
-                        groupHeader(group, collectionID: collectionID)
-                    }
-                }
+    @ViewBuilder
+    private func rowView(_ row: SidebarListRow) -> some View {
+        switch row.kind {
+        case .collection(let id, _, _):
+            if let section = filteredSections.first(where: { $0.id == id }) {
+                sectionHeader(section)
             }
-        )
+        case .group(let id, let name, let collectionID, let requestCount, let subgroupCount, let isExpanded):
+            groupHeader(
+                id: id,
+                name: name,
+                collectionID: collectionID,
+                depth: row.depth,
+                requestCount: requestCount,
+                subgroupCount: subgroupCount,
+                isExpanded: isExpanded
+            )
+        case .request(let request, _):
+            requestRow(request, depth: row.depth)
+        }
     }
 
     @ViewBuilder
-    private func requestRow(_ request: SidebarRequest) -> some View {
+    private func requestRow(_ request: SidebarRequest, depth: Int = 1) -> some View {
         let isEditing = model.editingSidebarID == request.id
         let showsAccessory = SidebarActions.showsAccessories(
             kind: .request,
@@ -350,6 +346,7 @@ struct SidebarView: View {
                 .accessibilityLabel(L10n.t("请求操作", "Request Actions"))
             }
         }
+        .padding(.leading, SidebarListRowBuilder.indent(forDepth: depth))
         .onHover { hovering in updateHover(id: request.id, hovering: hovering) }
         .tag(request.id)
         .contentShape(Rectangle())
@@ -398,7 +395,23 @@ struct SidebarView: View {
         HStack(spacing: 2) {
             // 标题正文单独包一层再记行框：右侧「+ / ⋯」按钮不算进标题行框，
             // 否则旁路指针会把点按钮当成「单击标题 → 折叠」。
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                // 展开 / 折叠箭头（集合也可折叠；和分组行同一个 collapsedCollectionIDs 状态）
+                let collectionExpanded = isSearching || !model.collapsedCollectionIDs.contains(section.id)
+                Button {
+                    model.toggleSidebarCollapsed(id: section.id)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(collectionExpanded ? 90 : 0))
+                        .frame(width: 14, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(collectionExpanded ? L10n.t("折叠集合", "Collapse Collection") : L10n.t("展开集合", "Expand Collection"))
+                .accessibilityLabel(collectionExpanded ? L10n.t("折叠集合", "Collapse Collection") : L10n.t("展开集合", "Expand Collection"))
+
                 if model.editingSidebarID == section.id {
                     InlineTextField(
                         text: $renameDraft,
@@ -417,6 +430,7 @@ struct SidebarView: View {
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.tertiary)
+                        .help(L10n.t("集合内 \(section.requests.count) 个请求", "\(section.requests.count) request(s) in this collection"))
                 }
             }
             .background(frameReader(section.id))
@@ -435,42 +449,75 @@ struct SidebarView: View {
         .background(dropHighlight(section.id))
     }
 
-    private func groupHeader(_ group: SidebarGroup, collectionID: UUID) -> some View {
+    /// 分组行：缩进 + 展开 / 折叠箭头 + 分组图标 + 名字（可改名）+ 请求计数 + 行尾按钮。
+    private func groupHeader(
+        id: UUID,
+        name: String,
+        collectionID: UUID,
+        depth: Int,
+        requestCount: Int,
+        subgroupCount: Int,
+        isExpanded: Bool
+    ) -> some View {
         HStack(spacing: 2) {
-            HStack(spacing: 6) {
-                Image(systemName: "folder")
+            HStack(spacing: 4) {
+                // 展开 / 折叠箭头（和单击标题的旁路折叠走同一个 collapsedCollectionIDs 状态；
+                // 点中后状态已变，旁路监听 250ms 后的检查会跳过，不会二次切换）
+                Button {
+                    model.toggleSidebarCollapsed(id: id)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 14, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isExpanded ? L10n.t("折叠分组", "Collapse Group") : L10n.t("展开分组", "Expand Group"))
+                .accessibilityLabel(isExpanded ? L10n.t("折叠分组", "Collapse Group") : L10n.t("展开分组", "Expand Group"))
+
+                Image(systemName: isExpanded ? "folder" : "folder.fill")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if model.editingSidebarID == group.id {
+                if model.editingSidebarID == id {
                     InlineTextField(
                         text: $renameDraft,
                         fontSize: 12,
                         fontWeight: .medium,
-                        onCommit: { commitRename(id: group.id, to: $0) },
+                        onCommit: { commitRename(id: id, to: $0) },
                         onCancel: { cancelRename() }
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Text(group.name)
+                    Text(name)
                         .font(.subheadline)
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    Text("\(requestCount)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .help(subgroupCount > 0
+                              ? L10n.t("分组内 \(requestCount) 个请求、\(subgroupCount) 个子分组", "\(requestCount) request(s) and \(subgroupCount) subgroup(s) in this group")
+                              : L10n.t("分组内 \(requestCount) 个请求", "\(requestCount) request(s) in this group"))
                 }
             }
-            .background(frameReader(group.id))
+            .background(frameReader(id))
             .contentShape(Rectangle())
 
-            if model.editingSidebarID != group.id {
-                groupHeaderButtons(group, collectionID: collectionID)
+            if model.editingSidebarID != id {
+                groupHeaderButtons(id: id, name: name, collectionID: collectionID)
             }
         }
-        .contextMenu { groupHeaderMenu(group, collectionID: collectionID) }
+        .padding(.leading, SidebarListRowBuilder.indent(forDepth: depth))
+        .contextMenu { groupHeaderMenu(id: id, collectionID: collectionID) }
         .dropDestination(for: RequestDragPayload.self) { payloads, _ in
-            dropIntoGroup(payloads, groupID: group.id, collectionID: collectionID)
+            dropIntoGroup(payloads, groupID: id, collectionID: collectionID)
         } isTargeted: { targeted in
-            updateDropTarget(group.id, targeted: targeted)
+            updateDropTarget(id, targeted: targeted)
         }
-        .background(dropHighlight(group.id))
+        .background(dropHighlight(id))
     }
 
     // MARK: - 标题右侧小按钮（+ / ⋯，常显）
@@ -509,14 +556,14 @@ struct SidebarView: View {
     }
 
     /// 分组标题右侧：「+」菜单（在此分组里新建请求 / 新建子分组）；「⋯」菜单（同上 + 重命名 / 分组设置…）。
-    private func groupHeaderButtons(_ group: SidebarGroup, collectionID: UUID) -> some View {
+    private func groupHeaderButtons(id: UUID, name: String, collectionID: UUID) -> some View {
         HStack(spacing: 0) {
             Menu {
                 Button(SidebarActions.menuTitle(for: .newRequest, kind: .group)) {
-                    model.performSidebarAction(.newRequest, target: .group(group.id, collectionID: collectionID))
+                    model.performSidebarAction(.newRequest, target: .group(id, collectionID: collectionID))
                 }
                 Button(SidebarActions.menuTitle(for: .newGroup, kind: .group)) {
-                    model.performSidebarAction(.newGroup, target: .group(group.id, collectionID: collectionID))
+                    model.performSidebarAction(.newGroup, target: .group(id, collectionID: collectionID))
                 }
             } label: {
                 Image(systemName: "plus")
@@ -528,11 +575,11 @@ struct SidebarView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .foregroundStyle(.secondary)
-            .help(L10n.t("在「\(group.name)」中新建请求或子分组", "New Request or Subgroup in “\(group.name)”"))
-            .accessibilityLabel(L10n.t("在「\(group.name)」中新建请求或子分组", "New Request or Subgroup in “\(group.name)”"))
+            .help(L10n.t("在「\(name)」中新建请求或子分组", "New Request or Subgroup in “\(name)”"))
+            .accessibilityLabel(L10n.t("在「\(name)」中新建请求或子分组", "New Request or Subgroup in “\(name)”"))
 
             Menu {
-                groupHeaderMenu(group, collectionID: collectionID)
+                groupHeaderMenu(id: id, collectionID: collectionID)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 11, weight: .medium))
@@ -576,8 +623,8 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func groupHeaderMenu(_ group: SidebarGroup, collectionID: UUID) -> some View {
-        let target = SidebarActionTarget.group(group.id, collectionID: collectionID)
+    private func groupHeaderMenu(id: UUID, collectionID: UUID) -> some View {
+        let target = SidebarActionTarget.group(id, collectionID: collectionID)
         ForEach(SidebarActions.moreMenuActions(for: .group), id: \.self) { action in
             if SidebarActions.showsDivider(before: action, in: .group) {
                 Divider()
@@ -712,13 +759,17 @@ struct SidebarView: View {
         case .moveToGroup:
             Menu(SidebarActions.title(for: .moveToGroup, kind: .request)) {
                 if let collectionID = targetCollectionID(for: targets) {
-                    let paths = model.groupPaths(inCollection: collectionID)
-                    ForEach(paths) { path in
-                        Button(path.title) {
-                            model.moveRequests(ids: targets, intoGroup: path.id, inCollection: collectionID)
-                        }
+                    // 「集合顶层」：放到集合根层末尾（不属于任何分组）
+                    Button(L10n.t("集合顶层", "Collection Top")) {
+                        model.moveRequests(ids: targets, intoGroup: nil, inCollection: collectionID)
                     }
-                    if !paths.isEmpty { Divider() }
+                    let items = GroupMoveMenu.items(in: model.collections.first(where: { $0.id == collectionID }))
+                    if !items.isEmpty {
+                        Divider()
+                        // 嵌套菜单：每个分组一项；有子分组的渲染成子 Menu（第一项是移入本分组，后面跟子分组）
+                        moveToGroupItems(items, targets: targets, collectionID: collectionID)
+                    }
+                    Divider()
                 }
                 Button(L10n.t("移出分组", "Remove from Group")) {
                     model.ungroupRequests(ids: targets)
@@ -766,6 +817,32 @@ struct SidebarView: View {
         default:
             EmptyView()
         }
+    }
+
+    /// 「移动到分组」嵌套菜单：有子分组的分组套一层子 `Menu`（先给「移入本分组」，再跟子分组），
+    /// 叶子分组直接是 `Button`。顺序与侧栏树一致。
+    /// 递归函数没法用不透明的 `some View` 返回类型（类型会自引用），所以返回 AnyView；
+    /// 分组数量很小，这点类型擦除开销可以忽略。
+    private func moveToGroupItems(
+        _ items: [GroupMoveMenuItem],
+        targets: Set<UUID>,
+        collectionID: UUID
+    ) -> AnyView {
+        AnyView(ForEach(items) { item in
+            if item.hasChildren {
+                Menu(item.name) {
+                    Button(L10n.t("移入「\(item.name)」", "Move into “\(item.name)”")) {
+                        model.moveRequests(ids: targets, intoGroup: item.id, inCollection: collectionID)
+                    }
+                    Divider()
+                    moveToGroupItems(item.children, targets: targets, collectionID: collectionID)
+                }
+            } else {
+                Button(item.name) {
+                    model.moveRequests(ids: targets, intoGroup: item.id, inCollection: collectionID)
+                }
+            }
+        })
     }
 
     private func createGroup(targets: Set<UUID>) {

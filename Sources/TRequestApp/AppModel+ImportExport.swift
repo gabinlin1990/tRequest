@@ -205,9 +205,17 @@ extension AppModel {
                     plan.collections.map(\.name),
                     existing: Set(collections.map(\.name))
                 )
+                // 单父树：导入的集合 / 分组 / 请求 id 如果和现有项目撞了（Postman / Insomnia 用稳定派生 id，
+                // 同一份文件导入第二次会一模一样）就整棵重新发号，避免同一请求挂进两个集合 / 两处。
+                var takenIDs = CollectionGroup.treeIDs(in: collections)
                 for (collection, name) in zip(plan.collections, names) {
                     var copy = collection
                     copy.name = name
+                    if !takenIDs.isDisjoint(with: copy.treeIDs()) {
+                        copy = copy.reidentified()
+                    }
+                    copy = copy.normalized()
+                    takenIDs.formUnion(copy.treeIDs())
                     collections.append(copy)
                     importedCollections.append(copy)
                 }

@@ -106,6 +106,8 @@ struct ScopeSettingsView: View {
     @State private var section: SettingsSection = .variables
     @State private var loaded = false
     @State private var scopeName: String = ""
+    /// 完整路径（「集合 / 分组 / 子分组」）：分组设置时显示在标题上方，说明这个分组在树里的位置。
+    @State private var scopePath: String = ""
     @State private var variables: [KeyValueItem] = []
     @State private var headers: [KeyValueItem] = []
     @State private var auth: APIAuthRef = .none
@@ -142,6 +144,19 @@ struct ScopeSettingsView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
+            if !scopePath.isEmpty, scopePath != scopeName {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Text(scopePath)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(scopePath)
+                }
+            }
             Text(scopeName.isEmpty
                  ? (isCollectionTarget ? L10n.t("集合设置", "Collection Settings") : L10n.t("分组设置", "Group Settings"))
                  : scopeName)
@@ -311,6 +326,7 @@ struct ScopeSettingsView: View {
                 return
             }
             scopeName = collection.name
+            scopePath = collection.name
             variables = collection.variables ?? []
             headers = collection.headers ?? []
             auth = collection.auth ?? .none
@@ -321,6 +337,8 @@ struct ScopeSettingsView: View {
                 return
             }
             scopeName = group.name
+            // 面包屑：集合 / 外层分组 / … / 本分组（找不到路径时退回分组名）
+            scopePath = model.scopeBreadcrumb(collectionID: collectionID, groupID: groupID) ?? group.name
             variables = group.variables ?? []
             headers = group.headers ?? []
             auth = group.auth ?? .none
