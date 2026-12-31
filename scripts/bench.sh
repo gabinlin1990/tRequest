@@ -333,6 +333,13 @@ PY
   blocks="$(echo "$parsed" | awk '{print $3}')"
   local status=ok
   if [[ "$rc" -ne 0 || "$failures" -ne 0 ]]; then status=failed; fi
+  # 失败时把失败用例 / 断言打到 job 日志里：test-suite.log 在 $TMP（跑完即删），CI 上只看到计数看不到是哪个测试。
+  if [[ "$status" == failed ]]; then
+    echo "--- scripts/test.sh 失败明细（最多 20 行）---"
+    grep -E ": error: -\[|Test Case '.*' failed" "$TMP/test-suite.log" | head -20 || true
+    echo "--- scripts/test.sh 日志末尾（最多 5 行）---"
+    tail -5 "$TMP/test-suite.log" || true
+  fi
   mkrun "$RESULTS/$name.runs/run01.json" \
     duration_s="$(python3 -c "print(round($dur_ms / 1000.0, 1))")" \
     exit_code="$rc" tests="$total" failures="$failures" suites="$blocks"

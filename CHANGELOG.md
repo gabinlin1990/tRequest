@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### CI：`bench.sh --headless` 的 `test_suite` 失败时打印失败用例明细（`fix/bench-headless-failure-details`）
+
+`scripts/bench.sh` 的 `run_test_suite` 把 `scripts/test.sh` 输出写进 `$TMP/test-suite.log`（跑完即删），`--strict` 报 failed 时 CI 日志只有计数（例如 run `52935366629`：`tests=2304, failures=1`）看不到是哪个测试。现在 `status=failed` 时把 `: error: -[` / `Test Case '…' failed` 行（最多 20 行）和日志末尾 5 行打到 job 日志；JSON / `--strict` / 退出码行为不变。
+
+- 验证：`bash -n scripts/bench.sh`；用 XCTest 失败行样例验证 grep 模式（`error: -[...]` 行、`Test Case '...' failed` 行命中，`passed` 行不命中）。
+
 ### 进程守护 × 更新替换兼容：install.sh 先 bootout agent + running 标记兜底 + 同卷暂存原子替换（`fix/watchdog-update-install`）
 
 > 架构修正（2026-12-31 用户指正）：应用内自更新替换前的停守护**不散在各 app 的更新代码里**——由 tShot 抽独立包 `AppWatchdog`（`prepareForReplacement` / `stopAgent` / `clearRunningMarker`），`AppUpdater` 依赖它并在 `installAndRelaunch` / `UpdateInstaller` 替换前调用；tRequest 等 AppUpdater 新版本发布后升级依赖即可。**本轮不在 tRequest App 源码里写任何 AppUpdater 安装前卸载逻辑**（不监听 `onStateChange`、不改 `WatchdogController` / `UpdateSupport` / `Package.swift` 依赖），当前 AppUpdater 0.1.0 的自更新路径按现状（#91 的「新版先起 → 指纹变化重新登记 → 旧版退出交接不注销」）记录在 `docs/WATCHDOG.md` §6 / §6.1。
