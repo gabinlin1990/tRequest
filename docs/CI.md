@@ -30,7 +30,7 @@
 
 - **不跑 `make-release.sh` / `release.sh`**：发布要 Apple Development 证书与 appcast Ed25519 签名私钥（`~/.config/trequest/appcast-signing-key`），只在维护者本机存在；`release.sh` 还要 push + 建 GitHub Release（需要写权限 + 凭据）。最小权限 CI 拿不到也不该拿这些，见 §5。
 - **不启动任何 GUI**：`test.sh` / `lint.sh` / `coverage.sh` / `build-app.sh` 全部无窗口；`app-build` 只验证打包与签名，不运行 App。本地想额外验证无界面自检可以跑 `build/tRequest.app/Contents/MacOS/tRequest --self-test`（见 `docs/RELEASE.md`），CI 暂不跑。
-- **不跑 bench**：`scripts/bench.sh` 的 GUI 部分依赖真实窗口，无窗口部分耗时也长，暂不进 CI（ROADMAP 0.3 仍留作后续）。
+- **不跑 bench**：`scripts/bench.sh`（v2：每场景四段口径 baseline / peak / steady / released + 回收率，schemaVersion 2，见 `docs/bench/REPORT-20261231-benchv2.md`）的 GUI 部分依赖真实窗口与辅助功能授权，无窗口部分耗时也长（`scripts/test.sh` 80+ s），暂不进 CI（ROADMAP 0.3 仍留作后续）。
 - 除 SwiftPM 拉取 AppUpdater（`Package.swift` 里唯一的 GitHub 依赖）外不联网；测试只连 `127.0.0.1`。
 
 ### GitHub 上首次真跑（2026-12-31，`chore/ci-verify`）

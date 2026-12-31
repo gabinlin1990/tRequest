@@ -1,0 +1,1089 @@
+{
+  "schemaVersion": 2,
+  "schema": "bench-v2: baseline / peak / steady / released",
+  "commit": "038431d88fb55fa68637117d2facea7d8a978da9",
+  "shortCommit": "038431d",
+  "branch": "chore/bench-v2",
+  "dirty": false,
+  "date": "2026-12-31",
+  "generatedAt": "2026-12-31T12:13:32+08:00",
+  "mode": "full",
+  "screenLockedAtStart": false,
+  "screenLockedAtGui": false,
+  "runsPerScenario": 3,
+  "axTrusted": true,
+  "buildSeconds": null,
+  "recentProjectsRestored": true,
+  "measurement": {
+    "unit": "MB = 1024×1024 字节",
+    "metric": "phys_footprint（proc_pid_rusage RUSAGE_INFO_V4 ri_phys_footprint，和「活动监视器内存」同口径）；RSS 只作参考",
+    "baseline": "动作前稳态：静置 10000 ms（每 100 ms 采样）末 2000 ms 的中位 footprint",
+    "peak": "动作窗口内的峰值：触发动作前起一个每 50 ms 的轮询采样，取窗口内最大 footprint",
+    "steady": "动作完成后稳态：完成后再等 2 s，采 2000 ms（每 200 ms）取中位",
+    "released": "释放动作后：释放动作完成后再等 2 s，采 2000 ms 取中位",
+    "derived": {
+      "peak_delta_mb": "peak − baseline",
+      "steady_delta_mb": "steady − baseline",
+      "residual_delta_mb": "released − baseline",
+      "recovered_percent": "(peak − released) / (peak − baseline) × 100；peak − baseline ≤ 0.05 MB 时记 null"
+    },
+    "residual_scope": "released 里包含 allocator 保留不还给 OS 的内存（Malloc Large (empty)）与 SwiftUI/AppKit 一次性视图缓存；leaks 0 只说明没有泄漏，不等于已归还系统",
+    "hitoolbox_suspected": "静置/启动轨迹里相邻采样单步上涨 ≥ 20 MB 记为疑似 HIToolbox 输入法菜单事件（实测 ~+35 MB 台阶，见 docs/bench/REPORT-20261231-r2.md §4.1）；它抬高绝对值，跨轮比较用同一场景的 delta",
+    "release_actions": {
+      "response_scenarios": "send_local_request / json_200kb_pretty / mode_switch_cycle / image_preview_1200x800：侧栏选中另一条请求「JSON 占位数据」（AXRow AXSelected=true）→ 响应区回到「还没有响应」（response = nil）",
+      "history_window": "AXPress 关窗按钮（AXCloseButton）→ 窗口数回到 1",
+      "none": "cold_idle / open_demo_project / idle_cpu_10s 没有释放动作（released = null）"
+    },
+    "stages": "json_200kb_pretty / mode_switch_cycle 是多步子场景：stages.<name>.{peak_mb, steady_mb, peak_delta_mb, steady_delta_mb} 相对同一场景的 baseline；顶层 peak = 各阶段最高、steady = 最后一个稳态",
+    "recent_projects": "bench 用临时项目副本，结束把 tRequest 的 recentProjects 偏好恢复到开跑前的值（recentProjectsRestored）"
+  },
+  "app": {
+    "path": "build/tRequest.app/Contents/MacOS/tRequest",
+    "binarySha256": "d37e3a304475a8dbfa224541c40c237b9399ade52a1825978c1c08f103318a17",
+    "binaryBytes": 16388736
+  },
+  "demoProject": "/Users/linjiabin/Projects/mac/tRequest-demo",
+  "host": {
+    "arch": "arm64",
+    "axTrusted": true,
+    "chip": "Apple M1 Max",
+    "memoryBytes": 34359738368,
+    "model": "Mac13,1",
+    "osVersion": "27.3.1",
+    "screenLocked": false,
+    "screens": 2,
+    "screenSizes": [
+      "1920x1080",
+      "2048x1152"
+    ]
+  },
+  "scenarios": {
+    "cold_idle": {
+      "status": "ok",
+      "note": "冷启空载（不设 TREQUEST_PROJECT_PATH）：trace 从窗口出现起 11s（100ms 步）。steady=窗口出现后 9–11s 中位（MEMORY §1 的 10s 稳态）；peak=整段最高点（含启动瞬态）；footprint_1s/3s/10s=轨迹点（看台阶跳变）；baseline / released 不适用（n/a）；hitoolbox_suspected=轨迹里单步上涨 ≥20 MB",
+      "runs": 3,
+      "cpu_peak_pct": 0.64,
+      "cpu_s": 0.0,
+      "footprint_10s_mb": 80.44,
+      "footprint_1s_mb": 80.59,
+      "footprint_3s_mb": 80.59,
+      "idle_jump_at_ms": 303,
+      "idle_jump_mb": 35.14,
+      "peak_mb": 80.7,
+      "rss_mb": 136.33,
+      "rt_ms": 574,
+      "steady_mb": 80.44,
+      "hitoolbox_suspected_runs": 3,
+      "baseline_mb": null,
+      "released_mb": null,
+      "peak_delta_mb": null,
+      "steady_delta_mb": null,
+      "residual_delta_mb": null,
+      "recovered_percent": null,
+      "samples": [
+        {
+          "rt_ms": 642,
+          "baseline_mb": null,
+          "peak_mb": 80.7,
+          "steady_mb": 80.44,
+          "released_mb": null,
+          "footprint_1s_mb": 80.59,
+          "footprint_3s_mb": 80.59,
+          "footprint_10s_mb": 80.44,
+          "idle_jump_mb": 35.14,
+          "idle_jump_at_ms": 302,
+          "hitoolbox_suspected": 1,
+          "rss_mb": 136.33,
+          "cpu_s": 0.002,
+          "cpu_peak_pct": 0.71
+        },
+        {
+          "rt_ms": 574,
+          "baseline_mb": null,
+          "peak_mb": 80.53,
+          "steady_mb": 80.25,
+          "released_mb": null,
+          "footprint_1s_mb": 80.42,
+          "footprint_3s_mb": 80.42,
+          "footprint_10s_mb": 80.25,
+          "idle_jump_mb": 35.14,
+          "idle_jump_at_ms": 305,
+          "hitoolbox_suspected": 1,
+          "rss_mb": 136.13,
+          "cpu_s": 0.002,
+          "cpu_peak_pct": 0.63
+        },
+        {
+          "rt_ms": 548,
+          "baseline_mb": null,
+          "peak_mb": 81.3,
+          "steady_mb": 81.02,
+          "released_mb": null,
+          "footprint_1s_mb": 81.19,
+          "footprint_3s_mb": 81.19,
+          "footprint_10s_mb": 81.02,
+          "idle_jump_mb": 31.55,
+          "idle_jump_at_ms": 303,
+          "hitoolbox_suspected": 1,
+          "rss_mb": 136.98,
+          "cpu_s": 0.002,
+          "cpu_peak_pct": 0.64
+        }
+      ]
+    },
+    "open_demo_project": {
+      "status": "ok",
+      "note": "启动即打开演示项目（TREQUEST_PROJECT_PATH=副本）：trace 从 posix_spawn 起 13s（50ms 步）。peak=启动+加载项目过程最高点（baseline n/a：进程从零开始）；steady=spawn 后 11–13s 中位（= 稳态基线 B）；footprint_2s=2s 轨迹点；hitoolbox_suspected 只看窗口出现（rt_ms）之后的轨迹",
+      "runs": 3,
+      "cpu_peak_pct": 2.96,
+      "cpu_s": 0.02,
+      "footprint_2s_mb": 99.8,
+      "idle_jump_at_ms": 1179,
+      "idle_jump_mb": 35.12,
+      "peak_mb": 100.17,
+      "rss_mb": 158.14,
+      "rt_ms": 867,
+      "steady_mb": 99.56,
+      "hitoolbox_suspected_runs": 3,
+      "baseline_mb": null,
+      "released_mb": null,
+      "peak_delta_mb": null,
+      "steady_delta_mb": null,
+      "residual_delta_mb": null,
+      "recovered_percent": null,
+      "samples": [
+        {
+          "rt_ms": 799,
+          "baseline_mb": null,
+          "peak_mb": 99.92,
+          "steady_mb": 99.34,
+          "released_mb": null,
+          "footprint_2s_mb": 99.55,
+          "idle_jump_mb": 35.12,
+          "idle_jump_at_ms": 1130,
+          "hitoolbox_suspected": 1,
+          "rss_mb": 157.91,
+          "cpu_s": 0.019,
+          "cpu_peak_pct": 2.99
+        },
+        {
+          "rt_ms": 948,
+          "baseline_mb": null,
+          "peak_mb": 100.17,
+          "steady_mb": 99.56,
+          "released_mb": null,
+          "footprint_2s_mb": 99.8,
+          "idle_jump_mb": 35.14,
+          "idle_jump_at_ms": 1285,
+          "hitoolbox_suspected": 1,
+          "rss_mb": 158.14,
+          "cpu_s": 0.02,
+          "cpu_peak_pct": 2.92
+        },
+        {
+          "rt_ms": 867,
+          "baseline_mb": null,
+          "peak_mb": 100.22,
+          "steady_mb": 99.7,
+          "released_mb": null,
+          "footprint_2s_mb": 99.84,
+          "idle_jump_mb": 32.05,
+          "idle_jump_at_ms": 1179,
+          "hitoolbox_suspected": 1,
+          "rss_mb": 158.7,
+          "cpu_s": 0.019,
+          "cpu_peak_pct": 2.96
+        }
+      ]
+    },
+    "send_local_request": {
+      "status": "ok",
+      "note": "本地 127.0.0.1 /small（~0.5 KB JSON）：baseline=静置 10s 末 2s 中位；peak=AXPress 菜单「发送请求」起 4s 窗口每 50ms 轮询取 max（轮询 AXStaticText=200 为完成信号，rt=按下→200 出现）；steady=完成后等 2s 再采 2s 中位；released=侧栏选中「JSON 占位数据」（response = nil、响应区回到「还没有响应」）后等 2s 再采 2s 中位",
+      "runs": 3,
+      "baseline_mb": 99.25,
+      "cpu_peak_pct": 2.56,
+      "cpu_s": 0.01,
+      "idle_jump_at_ms": 202,
+      "idle_jump_mb": 70.25,
+      "peak_delta_mb": 23.61,
+      "peak_mb": 123.14,
+      "recovered_percent": 41.5,
+      "released_mb": 113.28,
+      "residual_delta_mb": 13.81,
+      "rss_mb": 182.09,
+      "rt_ms": 574,
+      "steady_delta_mb": 17.84,
+      "steady_mb": 117.33,
+      "hitoolbox_suspected_runs": 3,
+      "samples": [
+        {
+          "baseline_mb": 99.25,
+          "peak_mb": 123.14,
+          "steady_mb": 117.33,
+          "released_mb": 113.28,
+          "rt_ms": 574,
+          "rss_mb": 182.09,
+          "cpu_s": 0.015,
+          "cpu_peak_pct": 2.56,
+          "idle_jump_mb": 70.44,
+          "idle_jump_at_ms": 202,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 23.89,
+          "steady_delta_mb": 18.08,
+          "residual_delta_mb": 14.03,
+          "recovered_percent": 41.3
+        },
+        {
+          "baseline_mb": 100.33,
+          "peak_mb": 123.42,
+          "steady_mb": 117.78,
+          "released_mb": 113.42,
+          "rt_ms": 573,
+          "rss_mb": 182.48,
+          "cpu_s": 0.014,
+          "cpu_peak_pct": 2.69,
+          "idle_jump_mb": 70.25,
+          "idle_jump_at_ms": 303,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 23.09,
+          "steady_delta_mb": 17.45,
+          "residual_delta_mb": 13.09,
+          "recovered_percent": 43.3
+        },
+        {
+          "baseline_mb": 99.11,
+          "peak_mb": 122.72,
+          "steady_mb": 116.95,
+          "released_mb": 112.92,
+          "rt_ms": 621,
+          "rss_mb": 181.69,
+          "cpu_s": 0.016,
+          "cpu_peak_pct": 2.55,
+          "idle_jump_mb": 35.38,
+          "idle_jump_at_ms": 200,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 23.61,
+          "steady_delta_mb": 17.84,
+          "residual_delta_mb": 13.81,
+          "recovered_percent": 41.5
+        }
+      ]
+    },
+    "json_200kb_pretty": {
+      "status": "ok",
+      "note": "本地 /big（200,070 字节紧凑 JSON）。三段各自 50ms 峰值采样 + 等 2s 后 2s 中位稳态：raw=发送→200→文本区 ≥20,000 字符（默认渲染上限 32,000）；pretty=AXPress「Pretty」→ 文本内容哈希变化；show_all=AXPress「显示全部」→ 文本区 ≥100,000 字符（完整 Pretty 290,914）。released=侧栏选中「JSON 占位数据」清空响应后等 2s 再采 2s。顶层 peak=三段最高、steady=show_all 后稳态（收尾状态）；分阶段看 stages。全局 cpu_s/cpu_peak_pct 取 raw 过程；rt_ms=发送→200",
+      "runs": 3,
+      "baseline_mb": 99.38,
+      "cpu_peak_pct": 2.58,
+      "cpu_s": 0.02,
+      "idle_jump_at_ms": 202,
+      "idle_jump_mb": 32.38,
+      "peak_delta_mb": 78.47,
+      "peak_mb": 177.78,
+      "pretty_rt_ms": 687,
+      "raw_rss_mb": 193.2,
+      "recovered_percent": 64,
+      "released_mb": 127.59,
+      "residual_delta_mb": 28.28,
+      "rt_ms": 665,
+      "showall_rt_ms": 75,
+      "steady_delta_mb": 48.64,
+      "steady_mb": 147.95,
+      "hitoolbox_suspected_runs": 3,
+      "stages": {
+        "raw": {
+          "peak_delta_mb": 30.08,
+          "peak_mb": 129.39,
+          "steady_delta_mb": 24.36,
+          "steady_mb": 123.67,
+          "text_len": 32000
+        },
+        "pretty": {
+          "peak_delta_mb": 78.47,
+          "peak_mb": 177.78,
+          "steady_delta_mb": 45.57,
+          "steady_mb": 144.88,
+          "text_len": 32000
+        },
+        "show_all": {
+          "peak_delta_mb": 76.64,
+          "peak_mb": 175.95,
+          "steady_delta_mb": 48.64,
+          "steady_mb": 147.95,
+          "text_len": 290914
+        }
+      },
+      "rss_mb": null,
+      "samples": [
+        {
+          "baseline_mb": 99.31,
+          "peak_mb": 177.78,
+          "steady_mb": 147.95,
+          "released_mb": 127.59,
+          "rt_ms": 665,
+          "pretty_rt_ms": 777,
+          "showall_rt_ms": 75,
+          "raw_rss_mb": 193.02,
+          "cpu_s": 0.019,
+          "cpu_peak_pct": 2.62,
+          "idle_jump_mb": 32.38,
+          "idle_jump_at_ms": 201,
+          "hitoolbox_suspected": 1,
+          "stages": {
+            "raw": {
+              "peak_mb": 129.39,
+              "steady_mb": 123.67,
+              "text_len": 32000,
+              "peak_delta_mb": 30.08,
+              "steady_delta_mb": 24.36
+            },
+            "pretty": {
+              "peak_mb": 177.78,
+              "steady_mb": 144.88,
+              "text_len": 32000,
+              "peak_delta_mb": 78.47,
+              "steady_delta_mb": 45.57
+            },
+            "show_all": {
+              "peak_mb": 175.95,
+              "steady_mb": 147.95,
+              "text_len": 290914,
+              "peak_delta_mb": 76.64,
+              "steady_delta_mb": 48.64
+            }
+          },
+          "peak_delta_mb": 78.47,
+          "steady_delta_mb": 48.64,
+          "residual_delta_mb": 28.28,
+          "recovered_percent": 64.0
+        },
+        {
+          "baseline_mb": 99.38,
+          "peak_mb": 176.99,
+          "steady_mb": 147.58,
+          "released_mb": 91.75,
+          "rt_ms": 651,
+          "pretty_rt_ms": 621,
+          "showall_rt_ms": 76,
+          "raw_rss_mb": 193.2,
+          "cpu_s": 0.018,
+          "cpu_peak_pct": 2.56,
+          "idle_jump_mb": 35.14,
+          "idle_jump_at_ms": 503,
+          "hitoolbox_suspected": 1,
+          "stages": {
+            "raw": {
+              "peak_mb": 129.02,
+              "steady_mb": 123.31,
+              "text_len": 32000,
+              "peak_delta_mb": 29.64,
+              "steady_delta_mb": 23.93
+            },
+            "pretty": {
+              "peak_mb": 176.99,
+              "steady_mb": 144.08,
+              "text_len": 32000,
+              "peak_delta_mb": 77.61,
+              "steady_delta_mb": 44.7
+            },
+            "show_all": {
+              "peak_mb": 175.22,
+              "steady_mb": 147.58,
+              "text_len": 290914,
+              "peak_delta_mb": 75.84,
+              "steady_delta_mb": 48.2
+            }
+          },
+          "peak_delta_mb": 77.61,
+          "steady_delta_mb": 48.2,
+          "residual_delta_mb": -7.63,
+          "recovered_percent": 109.8
+        },
+        {
+          "baseline_mb": 99.44,
+          "peak_mb": 184.8,
+          "steady_mb": 151.83,
+          "released_mb": 131.02,
+          "rt_ms": 704,
+          "pretty_rt_ms": 687,
+          "showall_rt_ms": 74,
+          "raw_rss_mb": 193.44,
+          "cpu_s": 0.019,
+          "cpu_peak_pct": 2.58,
+          "idle_jump_mb": 25.31,
+          "idle_jump_at_ms": 202,
+          "hitoolbox_suspected": 1,
+          "stages": {
+            "raw": {
+              "peak_mb": 129.7,
+              "steady_mb": 123.97,
+              "text_len": 32000,
+              "peak_delta_mb": 30.26,
+              "steady_delta_mb": 24.53
+            },
+            "pretty": {
+              "peak_mb": 181.45,
+              "steady_mb": 148.27,
+              "text_len": 32000,
+              "peak_delta_mb": 82.01,
+              "steady_delta_mb": 48.83
+            },
+            "show_all": {
+              "peak_mb": 184.8,
+              "steady_mb": 151.83,
+              "text_len": 290914,
+              "peak_delta_mb": 85.36,
+              "steady_delta_mb": 52.39
+            }
+          },
+          "peak_delta_mb": 85.36,
+          "steady_delta_mb": 52.39,
+          "residual_delta_mb": 31.58,
+          "recovered_percent": 63.0
+        }
+      ]
+    },
+    "mode_switch_cycle": {
+      "status": "ok",
+      "note": "模式循环（/big）：发送得初始 Raw 稳态 → Pretty → 树状（AXTextArea 归 0）→ 切回 Raw（AXTextArea 回 1）→ 清空响应。每步独立 50ms 峰值采样、等 2s 后 2s 中位稳态；回答「切换峰值是否叠加」：比较 stages 的 peak / steady 与切换前基线（raw_initial_steady=初始 Raw 稳态）。顶层 steady=切回 Raw 后的稳态",
+      "runs": 3,
+      "baseline_mb": 100.11,
+      "idle_jump_at_ms": 303,
+      "idle_jump_mb": 35.2,
+      "peak_delta_mb": 82.02,
+      "peak_mb": 181.91,
+      "raw_initial_steady_mb": 124.74,
+      "raw_initial_text_len": 32000,
+      "recovered_percent": 56.9,
+      "released_mb": 135.27,
+      "residual_delta_mb": 35.38,
+      "rt_ms": 826,
+      "steady_delta_mb": 40.58,
+      "steady_mb": 140.47,
+      "hitoolbox_suspected_runs": 3,
+      "stages": {
+        "pretty": {
+          "peak_delta_mb": 82.02,
+          "peak_mb": 181.91,
+          "rt_ms": 826,
+          "steady_delta_mb": 48.88,
+          "steady_mb": 148.77
+        },
+        "tree": {
+          "peak_delta_mb": 56.24,
+          "peak_mb": 156.13,
+          "rt_ms": 536,
+          "steady_delta_mb": 37.39,
+          "steady_mb": 137.28
+        },
+        "raw": {
+          "peak_delta_mb": 46.22,
+          "peak_mb": 146.11,
+          "rt_ms": 311,
+          "steady_delta_mb": 40.58,
+          "steady_mb": 140.47
+        }
+      },
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rss_mb": null,
+      "samples": [
+        {
+          "baseline_mb": 103.28,
+          "peak_mb": 143.74,
+          "steady_mb": 137.0,
+          "released_mb": 131.66,
+          "rt_ms": 687,
+          "raw_initial_steady_mb": 125.0,
+          "raw_initial_text_len": 32000,
+          "idle_jump_mb": 35.2,
+          "idle_jump_at_ms": 303,
+          "hitoolbox_suspected": 1,
+          "stages": {
+            "pretty": {
+              "peak_mb": 143.74,
+              "steady_mb": 110.8,
+              "rt_ms": 687,
+              "peak_delta_mb": 40.46,
+              "steady_delta_mb": 7.52
+            },
+            "tree": {
+              "peak_mb": 134.22,
+              "steady_mb": 134.13,
+              "rt_ms": 518,
+              "peak_delta_mb": 30.94,
+              "steady_delta_mb": 30.85
+            },
+            "raw": {
+              "peak_mb": 142.69,
+              "steady_mb": 137.0,
+              "rt_ms": 342,
+              "peak_delta_mb": 39.41,
+              "steady_delta_mb": 33.72
+            }
+          },
+          "peak_delta_mb": 40.46,
+          "steady_delta_mb": 33.72,
+          "residual_delta_mb": 28.38,
+          "recovered_percent": 29.9
+        },
+        {
+          "baseline_mb": 99.89,
+          "peak_mb": 181.91,
+          "steady_mb": 140.47,
+          "released_mb": 135.27,
+          "rt_ms": 882,
+          "raw_initial_steady_mb": 124.5,
+          "raw_initial_text_len": 32000,
+          "idle_jump_mb": 28.42,
+          "idle_jump_at_ms": 303,
+          "hitoolbox_suspected": 1,
+          "stages": {
+            "pretty": {
+              "peak_mb": 181.91,
+              "steady_mb": 148.77,
+              "rt_ms": 882,
+              "peak_delta_mb": 82.02,
+              "steady_delta_mb": 48.88
+            },
+            "tree": {
+              "peak_mb": 156.13,
+              "steady_mb": 137.28,
+              "rt_ms": 557,
+              "peak_delta_mb": 56.24,
+              "steady_delta_mb": 37.39
+            },
+            "raw": {
+              "peak_mb": 146.11,
+              "steady_mb": 140.47,
+              "rt_ms": 299,
+              "peak_delta_mb": 46.22,
+              "steady_delta_mb": 40.58
+            }
+          },
+          "peak_delta_mb": 82.02,
+          "steady_delta_mb": 40.58,
+          "residual_delta_mb": 35.38,
+          "recovered_percent": 56.9
+        },
+        {
+          "baseline_mb": 100.11,
+          "peak_mb": 182.83,
+          "steady_mb": 141.19,
+          "released_mb": 135.72,
+          "rt_ms": 826,
+          "raw_initial_steady_mb": 124.74,
+          "raw_initial_text_len": 32000,
+          "idle_jump_mb": 35.53,
+          "idle_jump_at_ms": 304,
+          "hitoolbox_suspected": 1,
+          "stages": {
+            "pretty": {
+              "peak_mb": 182.83,
+              "steady_mb": 149.67,
+              "rt_ms": 826,
+              "peak_delta_mb": 82.72,
+              "steady_delta_mb": 49.56
+            },
+            "tree": {
+              "peak_mb": 156.92,
+              "steady_mb": 138.24,
+              "rt_ms": 536,
+              "peak_delta_mb": 56.81,
+              "steady_delta_mb": 38.13
+            },
+            "raw": {
+              "peak_mb": 146.88,
+              "steady_mb": 141.19,
+              "rt_ms": 311,
+              "peak_delta_mb": 46.77,
+              "steady_delta_mb": 41.08
+            }
+          },
+          "peak_delta_mb": 82.72,
+          "steady_delta_mb": 41.08,
+          "residual_delta_mb": 35.61,
+          "recovered_percent": 57.0
+        }
+      ]
+    },
+    "history_window": {
+      "status": "ok",
+      "note": "200 条合成历史（responsePreview ~1.1 KB/条）：baseline=静置稳态；peak=AXPress 菜单「显示历史…」起 5s 窗口 50ms 轮询取 max（rt=spawn→窗口数=2）；steady=开窗后等 2s 再采 2s 中位；released=AXPress 关窗按钮（AXCloseButton）→ 窗口数回 1 → 等 2s 再采 2s 中位（「关窗残留」占 peak 增量的百分比 = recovered_percent）",
+      "runs": 3,
+      "baseline_mb": 102.27,
+      "history_entries": 200,
+      "idle_jump_at_ms": 304,
+      "idle_jump_mb": 35.14,
+      "peak_delta_mb": 17.6,
+      "peak_mb": 120.02,
+      "recovered_percent": 17.9,
+      "released_mb": 116.88,
+      "residual_delta_mb": 14.45,
+      "rt_ms": 508,
+      "steady_delta_mb": 17.48,
+      "steady_mb": 119.81,
+      "hitoolbox_suspected_runs": 3,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rss_mb": null,
+      "samples": [
+        {
+          "baseline_mb": 107.02,
+          "peak_mb": 122.2,
+          "steady_mb": 122.02,
+          "released_mb": 119.11,
+          "rt_ms": 707,
+          "window_closed": "True",
+          "history_entries": 200,
+          "idle_jump_mb": 58.0,
+          "idle_jump_at_ms": 304,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 15.18,
+          "steady_delta_mb": 15.0,
+          "residual_delta_mb": 12.09,
+          "recovered_percent": 20.4
+        },
+        {
+          "baseline_mb": 102.27,
+          "peak_mb": 120.02,
+          "steady_mb": 119.81,
+          "released_mb": 116.88,
+          "rt_ms": 508,
+          "window_closed": "True",
+          "history_entries": 200,
+          "idle_jump_mb": 34.16,
+          "idle_jump_at_ms": 3235,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 17.75,
+          "steady_delta_mb": 17.54,
+          "residual_delta_mb": 14.61,
+          "recovered_percent": 17.7
+        },
+        {
+          "baseline_mb": 102.24,
+          "peak_mb": 119.84,
+          "steady_mb": 119.72,
+          "released_mb": 116.69,
+          "rt_ms": 465,
+          "window_closed": "True",
+          "history_entries": 200,
+          "idle_jump_mb": 35.14,
+          "idle_jump_at_ms": 304,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 17.6,
+          "steady_delta_mb": 17.48,
+          "residual_delta_mb": 14.45,
+          "recovered_percent": 17.9
+        }
+      ]
+    },
+    "idle_cpu_10s": {
+      "status": "ok",
+      "note": "打开演示项目静置 12s（baseline=末 2s 中位）后连续 10s 的进程 CPU 时间增量（proc_pid_rusage user+system），应 ≈0；steady=这 10s 末 2s 的 footprint 中位（看静置是否漂移）、peak=这 10s 内最高 footprint；无释放动作（released n/a）",
+      "runs": 3,
+      "baseline_mb": 100.27,
+      "cpu_peak_pct": 0,
+      "cpu_s": 0,
+      "idle_jump_at_ms": 504,
+      "idle_jump_mb": 18.11,
+      "peak_delta_mb": 0,
+      "peak_mb": 100.27,
+      "rss_mb": 161.17,
+      "steady_delta_mb": -0.07,
+      "steady_mb": 100.2,
+      "hitoolbox_suspected_runs": 1,
+      "released_mb": null,
+      "residual_delta_mb": null,
+      "recovered_percent": null,
+      "rt_ms": null,
+      "samples": [
+        {
+          "baseline_mb": 100.13,
+          "peak_mb": 100.13,
+          "steady_mb": 100.06,
+          "released_mb": null,
+          "cpu_s": 0,
+          "cpu_peak_pct": 0,
+          "rss_mb": 160.8,
+          "idle_jump_mb": 17.23,
+          "idle_jump_at_ms": 504,
+          "hitoolbox_suspected": 0,
+          "peak_delta_mb": 0.0,
+          "steady_delta_mb": -0.07
+        },
+        {
+          "baseline_mb": 104.77,
+          "peak_mb": 104.77,
+          "steady_mb": 103.49,
+          "released_mb": null,
+          "cpu_s": 0,
+          "cpu_peak_pct": 0.02,
+          "rss_mb": 169.09,
+          "idle_jump_mb": 18.11,
+          "idle_jump_at_ms": 202,
+          "hitoolbox_suspected": 0,
+          "peak_delta_mb": 0.0,
+          "steady_delta_mb": -1.28
+        },
+        {
+          "baseline_mb": 100.27,
+          "peak_mb": 100.27,
+          "steady_mb": 100.2,
+          "released_mb": null,
+          "cpu_s": 0,
+          "cpu_peak_pct": 0,
+          "rss_mb": 161.17,
+          "idle_jump_mb": 24.17,
+          "idle_jump_at_ms": 809,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 0.0,
+          "steady_delta_mb": -0.07
+        }
+      ]
+    },
+    "image_preview_1200x800": {
+      "status": "ok",
+      "note": "本地 /image（1200×800 PNG，132 KB）：baseline=静置稳态；peak=AXPress「发送请求」起 6s 窗口 50ms 轮询取 max（轮询 200 为完成信号）；steady=200 后等 2s（让缩略图解码）再采 2s 中位；released=侧栏选中「JSON 占位数据」清空响应后等 2s 再采 2s 中位",
+      "runs": 3,
+      "baseline_mb": 100.5,
+      "idle_jump_at_ms": 305,
+      "idle_jump_mb": 27.83,
+      "peak_delta_mb": 38.89,
+      "peak_mb": 139.03,
+      "recovered_percent": 41.7,
+      "released_mb": 122.95,
+      "residual_delta_mb": 22.66,
+      "rt_ms": 648,
+      "steady_delta_mb": 32.03,
+      "steady_mb": 132.27,
+      "hitoolbox_suspected_runs": 3,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rss_mb": null,
+      "samples": [
+        {
+          "baseline_mb": 102.67,
+          "peak_mb": 141.56,
+          "steady_mb": 134.7,
+          "released_mb": 125.33,
+          "rt_ms": 648,
+          "idle_jump_mb": 27.83,
+          "idle_jump_at_ms": 405,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 38.89,
+          "steady_delta_mb": 32.03,
+          "residual_delta_mb": 22.66,
+          "recovered_percent": 41.7
+        },
+        {
+          "baseline_mb": 99.86,
+          "peak_mb": 139.03,
+          "steady_mb": 132.27,
+          "released_mb": 122.95,
+          "rt_ms": 639,
+          "idle_jump_mb": 26.69,
+          "idle_jump_at_ms": 305,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 39.17,
+          "steady_delta_mb": 32.41,
+          "residual_delta_mb": 23.09,
+          "recovered_percent": 41.1
+        },
+        {
+          "baseline_mb": 100.5,
+          "peak_mb": 112.08,
+          "steady_mb": 94.63,
+          "released_mb": 85.36,
+          "rt_ms": 649,
+          "idle_jump_mb": 58.94,
+          "idle_jump_at_ms": 303,
+          "hitoolbox_suspected": 1,
+          "peak_delta_mb": 11.58,
+          "steady_delta_mb": -5.87,
+          "residual_delta_mb": -15.14,
+          "recovered_percent": 230.7
+        }
+      ]
+    },
+    "test_suite": {
+      "status": "ok",
+      "note": "scripts/test.sh：swift build（debug）+ swift test 墙钟；tests=各 .xctest 汇总（Core+App）；无窗口单进程，不适用四段口径",
+      "runs": 1,
+      "duration_s": 103.8,
+      "exit_code": 0,
+      "failures": 0,
+      "suites": 2,
+      "tests": 2037,
+      "baseline_mb": null,
+      "peak_mb": null,
+      "steady_mb": null,
+      "released_mb": null,
+      "peak_delta_mb": null,
+      "steady_delta_mb": null,
+      "residual_delta_mb": null,
+      "recovered_percent": null,
+      "rt_ms": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rss_mb": null,
+      "samples": [
+        {
+          "duration_s": 103.8,
+          "exit_code": 0,
+          "tests": 2037,
+          "failures": 0,
+          "suites": 2
+        }
+      ]
+    },
+    "self_test": {
+      "status": "ok",
+      "note": "无窗口 --self-test（全新工作目录，短命进程）：rt=进程墙钟；peak_footprint=5ms 轮询 proc_pid_rusage 峰值（baseline/steady/released 不适用）；passed/total 来自末行 self-test: N/N passed",
+      "runs": 3,
+      "cpu_s": 0.0,
+      "exit_code": 0,
+      "footprint_mb": 4.64,
+      "passed": 12,
+      "peak_footprint_mb": 4.64,
+      "peak_rss_mb": 18.31,
+      "rss_mb": 18.31,
+      "rt_ms": 43,
+      "total": 12,
+      "baseline_mb": null,
+      "peak_mb": null,
+      "steady_mb": null,
+      "released_mb": null,
+      "peak_delta_mb": null,
+      "steady_delta_mb": null,
+      "residual_delta_mb": null,
+      "recovered_percent": null,
+      "cpu_peak_pct": null,
+      "samples": [
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 58,
+          "peak_footprint_mb": 4.7,
+          "peak_rss_mb": 18.31,
+          "footprint_mb": 4.7,
+          "rss_mb": 18.31,
+          "cpu_s": 0.001,
+          "status": "ok"
+        },
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 43,
+          "peak_footprint_mb": 4.63,
+          "peak_rss_mb": 18.73,
+          "footprint_mb": 4.63,
+          "rss_mb": 18.73,
+          "cpu_s": 0.001,
+          "status": "ok"
+        },
+        {
+          "exit_code": 0,
+          "passed": 12,
+          "total": 12,
+          "rt_ms": 37,
+          "peak_footprint_mb": 4.64,
+          "peak_rss_mb": 18.23,
+          "footprint_mb": 4.64,
+          "rss_mb": 18.23,
+          "cpu_s": 0.001,
+          "status": "ok"
+        }
+      ]
+    },
+    "core_json_200kb": {
+      "status": "ok",
+      "note": "bench_micro.swift 链接 .build/release/libTRequestCore.a；每个 run 内 15 次取中位，线性扫描确定性输入；json_bytes≈200 KB；无窗口，不适用四段口径",
+      "runs": 3,
+      "iterations": 15,
+      "json_bytes": 200070,
+      "max_rss_mb": 24.31,
+      "minifyJSON_ms": 31.21,
+      "prettyJSON_ms": 31.81,
+      "prettyJSON_ms_min": 31.4,
+      "pretty_bytes": 295090,
+      "token_count": 35509,
+      "tokenizeRanges_ms": 10.16,
+      "tokenize_ms": 20.91,
+      "tokenize_ms_min": 20.5,
+      "validateJSON_ms": 25.33,
+      "baseline_mb": null,
+      "peak_mb": null,
+      "steady_mb": null,
+      "released_mb": null,
+      "peak_delta_mb": null,
+      "steady_delta_mb": null,
+      "residual_delta_mb": null,
+      "recovered_percent": null,
+      "rt_ms": null,
+      "cpu_s": null,
+      "cpu_peak_pct": null,
+      "rss_mb": null,
+      "samples": [
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 31.809,
+          "prettyJSON_ms_min": 31.403,
+          "tokenize_ms": 21.068,
+          "tokenize_ms_min": 20.536,
+          "tokenizeRanges_ms": 10.362,
+          "validateJSON_ms": 25.341,
+          "minifyJSON_ms": 31.207,
+          "max_rss_mb": 24.31,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 24.31,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 31.771,
+              "mean": 31.234,
+              "median": 31.207,
+              "min": 30.676
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 33.062,
+              "mean": 31.947,
+              "median": 31.809,
+              "min": 31.403
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 22.426,
+              "mean": 21.115,
+              "median": 21.068,
+              "min": 20.536
+            },
+            "tokenizeRanges_ms": {
+              "max": 10.812,
+              "mean": 10.348,
+              "median": 10.362,
+              "min": 10.087
+            },
+            "validateJSON_ms": {
+              "max": 27.05,
+              "mean": 25.461,
+              "median": 25.341,
+              "min": 24.919
+            }
+          }
+        },
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 32.068,
+          "prettyJSON_ms_min": 31.531,
+          "tokenize_ms": 20.791,
+          "tokenize_ms_min": 20.393,
+          "tokenizeRanges_ms": 10.095,
+          "validateJSON_ms": 25.334,
+          "minifyJSON_ms": 31.421,
+          "max_rss_mb": 24.59,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 24.59,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 31.822,
+              "mean": 31.22,
+              "median": 31.421,
+              "min": 30.445
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 33.058,
+              "mean": 32.172,
+              "median": 32.068,
+              "min": 31.531
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 21.309,
+              "mean": 20.863,
+              "median": 20.791,
+              "min": 20.393
+            },
+            "tokenizeRanges_ms": {
+              "max": 10.365,
+              "mean": 10.131,
+              "median": 10.095,
+              "min": 10.026
+            },
+            "validateJSON_ms": {
+              "max": 26.192,
+              "mean": 25.475,
+              "median": 25.334,
+              "min": 24.962
+            }
+          }
+        },
+        {
+          "json_bytes": 200070,
+          "iterations": 15,
+          "pretty_bytes": 295090,
+          "token_count": 35509,
+          "prettyJSON_ms": 31.573,
+          "prettyJSON_ms_min": 31.31,
+          "tokenize_ms": 20.913,
+          "tokenize_ms_min": 20.499,
+          "tokenizeRanges_ms": 10.163,
+          "validateJSON_ms": 24.975,
+          "minifyJSON_ms": 31.158,
+          "max_rss_mb": 23.8,
+          "detail": {
+            "iterations": 15,
+            "json_bytes": 200070,
+            "max_rss_mb": 23.8,
+            "minify_bytes": 200070,
+            "minifyJSON_ms": {
+              "max": 31.943,
+              "mean": 31.18,
+              "median": 31.158,
+              "min": 30.595
+            },
+            "pretty_bytes": 295090,
+            "prettyJSON_ms": {
+              "max": 32.863,
+              "mean": 31.724,
+              "median": 31.573,
+              "min": 31.31
+            },
+            "token_count": 35509,
+            "tokenize_ms": {
+              "max": 21.101,
+              "mean": 20.84,
+              "median": 20.913,
+              "min": 20.499
+            },
+            "tokenizeRanges_ms": {
+              "max": 10.297,
+              "mean": 10.152,
+              "median": 10.163,
+              "min": 10
+            },
+            "validateJSON_ms": {
+              "max": 25.359,
+              "mean": 25.05,
+              "median": 24.975,
+              "min": 24.884
+            }
+          }
+        }
+      ]
+    }
+  }
+}

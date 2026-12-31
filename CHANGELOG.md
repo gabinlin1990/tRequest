@@ -34,6 +34,37 @@
 
 **未验证 / 遗留**：真实自更新替换（需要先发 GitHub Release 才有 appcast 可拉）与 quarantine 未测；store 变体上架（App Store Connect 物料 / Apple Distribution 签名 / Organizer 上传）未做；AppUpdater 依赖未从 store 构建物理移除；GUI 启动校验见本轮汇报（若锁屏则未跑）。
 
+### 基准 v2：每场景四段口径 峰值 / 稳态 / 释放（`chore/bench-v2`）
+
+用户反馈（2026-12-31 11:45）：「怎么感觉没分好峰值和稳态（释放内存）的基准」——v1 每个场景只记一个固定采样点的 footprint 增量（「发请求峰值」其实只是某时刻采样），没有系统的 基线 → 动作期间峰值 → 稳定后稳态 → 释放后残留 四段口径。`scripts/bench.sh` 升级为 schemaVersion 2，`bench_helper.swift` 补两个 AX 原语。
+
+**1. 四段口径（`scripts/bench.sh`；JSON `schemaVersion: 2` + `measurement` 段）**
+- 每场景记四段（MB = 1024×1024 B，指标 `phys_footprint` / `proc_pid_rusage`）：`baseline`（动作前静置 10 s 的末 2 s 中位，100 ms 步）→ `peak`（触发动作前起每 50 ms 轮询取窗口内 max）→ `steady`（动作完成后再等 2 s、采 2 s 中位）→ `released`（释放动作后再等 2 s、采 2 s 中位）。
+- 派生（每轮先算再取 3 轮中位）：`peak_delta_mb = peak − baseline`、`steady_delta_mb = steady − baseline`、`residual_delta_mb = released − baseline`、`recovered_percent = (peak − released) / (peak − baseline) × 100`。
+- **释放动作**：响应类场景（`send_local_request` / `json_200kb_pretty` / `mode_switch_cycle` / `image_preview_1200x800`）= 在侧栏选中另一条请求（新 helper `ax-select`：AXRow `AXSelected=true`；`response = nil`、响应区回到「还没有响应」）；`history_window` = AXPress 关窗（`AXCloseButton`）；`cold_idle` / `open_demo_project` / `idle_cpu_10s` 无释放动作（`released = null`）。
+- 口径写明在 JSON `measurement` 段与 `docs/MEMORY.md` §5.3：`released` 里的残留包含 allocator 保留（`Malloc Large (empty)`）与 SwiftUI/AppKit 一次性视图缓存；`leaks 0` 只说明没有泄漏、不等于已归还系统。
+- `scripts/bench_helper.swift` 新增 `ax-select`（按静态文本选中侧栏 AXRow）、`ax-wait-textarea-count`（树状视图 AXTextArea 归 0 / 切回文本回 1）。
+- `--only a,b` 只跑指定场景（调试用）；跑完把 `io.github.gabinlin1990.trequest` 的 `recentProjects` 偏好恢复到开跑前快照（`recentProjectsRestored`）。
+- `hitoolbox_suspected`：静置 / 启动轨迹里相邻采样单步上涨 ≥ 20 MB 记为疑似 HIToolbox 输入法菜单事件（`idle_jump_mb` / `idle_jump_at_ms` / `hitoolbox_suspected_runs`），替代 r2 里手工对照 `vmmap`。
+
+**2. 场景（原有 10 个保留并改写 + 新增 1 个）**
+- `cold_idle`：无 baseline / released；`steady` = 窗口出现后 9–11 s 中位；另记 1 s / 3 s / 10 s 轨迹点与整段 peak（看台阶跳变）。
+- `open_demo_project`：从 `posix_spawn` 起 13 s（50 ms 步）轨迹；peak = 启动 + 加载项目过程最高点；steady = 11–13 s 中位（= 基线 B）。
+- `send_local_request` / `image_preview_1200x800`：四段齐全。
+- `json_200kb_pretty`：分 stages `raw`（发送 → 文本区 ≥ 20,000 字符）/ `pretty`（哈希变化）/ `show_all`（显示全部 ≥ 100,000 字符）各自 peak + steady；清空响应给 released。
+- 新增 `mode_switch_cycle`（`/big`：Raw → Pretty → 树状 → Raw → 清空）：每步独立 peak / steady，回答「切换峰值是否叠加」。
+- `history_window` / `idle_cpu_10s`：开窗 / 关窗与静置也改成四段（关窗残留 = `residual_delta_mb`、回收率 = `recovered_percent`）。
+- 输出 JSON 每场景 `{baseline_mb, peak_mb, steady_mb, released_mb, peak_delta_mb, steady_delta_mb, residual_delta_mb, recovered_percent, rt_ms, cpu_s, cpu_peak_pct, rss_mb, hitoolbox_suspected_runs, stages, samples}`（headless 三场景沿用旧字段，四段记 null）。
+
+**3. 实测（2026-12-31 12:00–12:13，`--runs 3`，屏幕未锁；App 源码 `be6855b`，二进制 sha `d37e3a30…`，bench 脚本 commit `038431d`）**
+- 11 场景全部 `ok`；`docs/bench/038431d-20261231.json` + `docs/bench/REPORT-20261231-benchv2.md`（四段表 + 分阶段 + 预算对照 + 轮次波动 + HIToolbox 说明）。
+- 中位：冷启 steady 80.44（3/3 HIToolbox +35.14 → 扣事件 ≈ 45.3）；B 99.56（3/3 事件 +35.12 → ≈ 64.4）；发请求 baseline 99.25 → peak 123.14（Δ+23.61）/ steady 117.33（+17.84）/ released 113.28（+13.81，回收 41.5%）；200KB Raw steadyΔ +24.36（peakΔ +30.08）、Pretty steadyΔ +45.57 / peakΔ +78.47、显示全部 steadyΔ +48.64、清空后 residual +28.28（回收 64.0%）；模式循环 peakΔ Pretty +82.02 / 树状 +56.24 / Raw +46.22（不叠加）、稳态回不到初始 Raw；历史窗 steadyΔ +17.48 / residual +14.45（回收 17.9%）；闲时 CPU 0.000 s / 0.00%、footprint Δ−0.07；图片 steadyΔ +32.03（peakΔ +38.89，回收 41.7%）。
+- 判定（按 MEMORY §2 判定口径）：#4 Pretty **超硬线 40**（+45.57，按 B 起算；相对 Raw 再增 +21.21 与 r2 +21.86 持平）；#5 Raw 擦线（+24.36 ≤ 25）；#3 peak 硬线内（+23.61 ≤ 30）；#6 硬线内（+32.03 ≤ 35）；#7 超目标 15、硬线内（+17.48）。
+- 无窗口：`scripts/test.sh` 2037 tests / 0 fail（103.8 s）；`--self-test` 12/12，峰值 4.64 MB；Core 微基准 prettyJSON 31.81 ms。
+- 波动（写进报告 §7）：`json` released 3 轮 `[+28.28, −7.63, +31.58]`、`mode_switch_cycle` Pretty 第 1 轮 peakΔ +40.46（另两轮 +82）、`image` 第 3 轮三个 delta 全负（事件台阶被回收）——3 轮中位 + samples[] 原值都保留。
+
+**文档**：本 CHANGELOG、`docs/bench/REPORT-20261231-benchv2.md` + `docs/bench/038431d-20261231.json`、`docs/MEMORY.md`（§2 新增「判定口径」表：按 peak 判 #3、按 steady 判 #1/#2/#4/#5/#6/#7/#8、released/回收率口径；§5.3 新增四段口径说明与 bench v2 实测行）、`docs/CI.md`（不跑 bench 那条补 v2 说明）。测试数不变（2037）。未改 Swift 源码（`bench_helper.swift` 是脚本）；`bash scripts/lint.sh` 0 失败 0 告警。
+
 ### 内存修复：冷启默认不自动检查更新 + 响应文本渲染上限 32k + 历史窗轻量文本（`perf/memory-fix`）
 
 按 2026-12-31 基准（`93a9800`，`docs/bench/REPORT-20261231.md`）的超预算项逐项修；复测见 `docs/bench/REPORT-20261231-r2.md` 与 `docs/bench/3f9a397-20261231.json`。

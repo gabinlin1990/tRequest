@@ -19,6 +19,9 @@
 //   ax-textarea-len <pid>       返回 AXTextArea 的最大文本长度
 //   ax-wait-textarea-change <pid> <初始长度> <timeout_ms> [--since-ns N]
 //                               轮询等某 AXTextArea 文本长度变化（Pretty 渲染完成）
+//   ax-wait-textarea-count <pid> <count> <timeout_ms> [--since-ns N]
+//                               轮询等 AXTextArea 数量等于 count（切到树状视图时 = 0，切回文本时 = 1）
+//   ax-select <pid> <文本>      在侧栏（AXRow）里按静态文本选中一行（AXSelected=true；等价点选该请求）
 //   ax-close-window <pid> <标题子串>
 //                               关闭标题匹配的窗口（AXCloseButton → AXPress）
 //   frontmost                   当前前台 App {"pid","bundleID","name"}
@@ -657,6 +660,53 @@ case "ax-wait-textarea-minlen":
         sleepMS(50)
     }
     emit(["matched": matched, "rt_ms": Int((Double(nowNS() - sinceNS) / 1_000_000.0).rounded()), "max_len": newLen])
+
+case "ax-wait-textarea-count":
+    // 等窗口里 AXTextArea 的数量等于 count（树状视图没有 AXTextArea → 0；切回 Raw / Pretty → 1）。
+    guard rest.count >= 3, let pid = Int32(rest[0]), let expected = Int(rest[1]), let timeoutMs = Int(rest[2]) else {
+        fail("usage: ax-wait-textarea-count <pid> <count> <timeout_ms> [--since-ns N]")
+    }
+    let sinceNS = UInt64(parseOption(rest, "--since-ns") ?? "") ?? nowNS()
+    let deadline = nowNS() + UInt64(timeoutMs) * 1_000_000
+    var matched = false
+    var current = 0
+    while nowNS() < deadline {
+        current = textAreaMaxLength(pid).count
+        if current == expected { matched = true; break }
+        sleepMS(30)
+    }
+    emit(["matched": matched, "rt_ms": Int((Double(nowNS() - sinceNS) / 1_000_000.0).rounded()), "count": current])
+
+case "ax-select":
+    // 侧栏 List 的行是 AXRow；把某一行的 AXSelected 设为 true 等价于点击选中该行（AppModel 走同一套选区回调：
+    // 载入草稿、清掉当前响应）。只用于 bench 自己启动的实例。
+    guard rest.count >= 2, let pid = Int32(rest[0]) else { fail("usage: ax-select <pid> <text>") }
+    let target = rest[1]
+    var found: (row: AXUIElement, texts: [String])?
+    walkAX(appRoot(pid), maxDepth: 16, maxNodes: 12000) { el, _ in
+        guard axRole(el) == "AXRow" else { return false }
+        var texts: [String] = []
+        walkAX(el, maxDepth: 6, maxNodes: 200) { child, _ in
+            if axRole(child) == "AXStaticText", let v = axString(child, kAXValueAttribute as String) {
+                texts.append(v)
+            }
+            return false
+        }
+        if texts.contains(target) {
+            found = (el, texts)
+            return true
+        }
+        return false
+    }
+    guard let hit = found else { fail("row not found: \(target)") }
+    let err = AXUIElementSetAttributeValue(hit.row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+    let nowSelected = (axAttr(hit.row, kAXSelectedAttribute as String) as? Bool) ?? false
+    emit([
+        "selected": err == .success,
+        "error": Int(err.rawValue),
+        "now_selected": nowSelected,
+        "texts": hit.texts,
+    ])
 
 case "ax-wait-window-count":
     guard rest.count >= 3, let pid = Int32(rest[0]), let expected = Int(rest[1]), let timeoutMs = Int(rest[2]) else {

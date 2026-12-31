@@ -1,23 +1,39 @@
 #!/usr/bin/env bash
-# tRequest 性能基准：内存（phys_footprint）/ CPU / RT。
+# tRequest 性能基准 v2：内存四段口径（baseline / peak / steady / released）+ CPU / RT。
 #
 # 用法：scripts/bench.sh [--skip-build] [--headless] [--runs N] [--project PATH] [--out PATH]
 #
-# 做的事：
-#   1. 构建 build/tRequest.app（scripts/build-app.sh，可用 --skip-build 跳过）
-#   2. 无窗口部分（锁屏也能跑，--headless 也跑）：
-#      - scripts/test.sh：总耗时 + 测试数 / 失败数
-#      - --self-test：墙钟 RT、进程 footprint/RSS 峰值、12/12 结果、退出码
-#      - Core JSON 微基准：200 KB JSON 的 prettyJSON / tokenize / tokenizeRanges / validateJSON 耗时
-#   3. GUI 部分（不带 --headless 且屏幕未锁定时；锁屏时全部标 skipped「待解锁」）：
-#      冷启空载 / 打开演示项目 / 发送本地请求 RT / 200 KB JSON Pretty / 历史窗开关回落 /
-#      闲时 CPU 10s / 图片预览（1200×800 PNG）
-#   4. 写 docs/bench/<短sha>-<YYYYMMDD>.json 并打印表格
+# 四段口径（每个数值都是 phys_footprint，单位 MB，1 MB = 1024×1024 字节）：
+#   baseline  动作前的稳态 footprint：静置 10s 的末 2s 中位（100ms 步采样）。
+#   peak      动作窗口内的峰值 footprint：触发动作前起一个 50ms 轮询采样，取窗口内 max。
+#   steady    动作完成后的稳态：完成后再等 2s，采 2s（200ms 步）取中位。
+#   released  释放动作后的 footprint：释放动作完成后再等 2s，采 2s 取中位。
+#   derived   peakDelta     = peak − baseline
+#             steadyDelta   = steady − baseline
+#             residualDelta = released − baseline
+#             recoveredPercent = (peak − released) / (peak − baseline) × 100（peak≈baseline 时记 null）
+#   口径说明：allocator 保留（Malloc Large (empty)）与 SwiftUI/AppKit 一次性缓存不还给 OS 的部分都算在
+#   residual 里 —— residual ≈ 0 才是真回落；`leaks` 报 0 只说明没有泄漏，不等于内存已还给系统。
+#
+# 场景（保留 v1 的 10 个、全部改写成四段口径；新增 mode_switch_cycle）：
+#   cold_idle / open_demo_project / send_local_request / json_200kb_pretty / mode_switch_cycle /
+#   history_window / idle_cpu_10s / image_preview_1200x800 + 无窗口 test_suite / self_test / core_json_200kb
+#
+# 释放动作（released 那一步做什么）：
+#   - 响应类（send_local_request / json_200kb_pretty / mode_switch_cycle / image_preview_1200x800）：
+#     在侧栏选中另一条请求（AXRow AXSelected=true）→ 响应区回到「还没有响应」（等同用户点别的请求：response = nil）。
+#   - history_window：AXPress 关窗按钮（AXCloseButton）→ 窗口数回到 1。
+#   - cold_idle / open_demo_project / idle_cpu_10s：没有释放动作，released = null。
 #
 # 说明：
 #   - footprint = phys_footprint（proc_pid_rusage，和「活动监视器内存」同口径），RSS 只作参考。
 #   - 每个 GUI 场景每轮换一个全新进程 + 演示项目临时副本（不改 ~/Projects/mac/tRequest-demo）。
-#   - GUI 触发用辅助功能（AXPress 菜单/按钮，不移动鼠标、不抢前台操作；启动 App 后立刻把前台还给原 App）。
+#   - GUI 触发用辅助功能（AXPress / AXSelected，不移动鼠标、不抢前台操作；启动 App 后立刻把前台还给原 App）。
+#   - 跑完会把 tRequest 的 recentProjects 偏好（io.github.gabinlin1990.trequest）恢复到开跑前的值，
+#     结果记在 JSON 的 recentProjectsRestored；bench 用临时副本项目，不碰用户自己的项目。
+#   - hitoolbox_suspected：静置 / 启动轨迹里相邻采样单步上涨 ≥ 20 MB 记为疑似 HIToolbox 输入法菜单事件
+#     （实测 ~+35 MB 台阶，见 docs/bench/REPORT-20261231-r2.md §4.1）。它会抬高绝对值；跨轮比较用同一场景的 delta。
+#   - 输出 JSON schemaVersion = 2（v1 旧文件保留；v2 每个场景见本脚本末尾汇总段的字段说明）。
 #   - 本机实测：长一点的 usleep 会被系统合并到 ~200ms，所以轮询都在 helper 里 500µs 自旋（见 bench_helper.swift）。
 set -euo pipefail
 
@@ -26,10 +42,26 @@ cd "$ROOT"
 
 APP_BIN="build/tRequest.app/Contents/MacOS/tRequest"
 DEMO_PROJECT="${TREQUEST_DEMO_PROJECT:-$HOME/Projects/mac/tRequest-demo}"
+DEFAULTS_DOMAIN="io.github.gabinlin1990.trequest"
 RUNS=3
 HEADLESS=0
 SKIP_BUILD=0
 OUT=""
+ONLY=""          # 只跑指定场景（逗号分隔的场景名；空 = 全部）
+
+# 采样窗口（四段口径，见文件头）
+SETTLE_MS=10000           # 静置：窗口出现后 10s
+SETTLE_STEP=100           # 静置 / 轨迹采样步长（ms）
+BASELINE_WINDOW_MS=2000   # baseline = 静置末 2s 中位
+PEAK_STEP=50              # 动作窗口峰值轮询步长（ms）
+STEADY_WAIT_S=2           # 动作完成 → 等 2s
+STEADY_MS=2000            # 稳态窗口
+STEADY_STEP=200
+RELEASE_WAIT_S=2          # 释放动作完成 → 等 2s
+RELEASE_MS=2000
+RELEASE_STEP=200
+HITOOLBOX_JUMP_MB=20      # 单步上涨 ≥ 20 MB 记为疑似 HIToolbox 输入法菜单事件
+OTHER_REQUEST_NAME="JSON 占位数据"   # 演示项目里第二条请求（释放动作：选中它 → 响应区清空）
 
 usage() {
   cat <<'EOF'
@@ -39,6 +71,7 @@ usage() {
   --runs N         GUI 场景每个跑几次（默认 3，取中位数）
   --project PATH   演示项目目录（默认 ~/Projects/mac/tRequest-demo）
   --out PATH       输出 JSON（默认 docs/bench/<短sha>-<YYYYMMDD>.json）
+  --only a,b       只跑列出的场景（逗号分隔场景名，如 send_local_request,history_window）
   -h, --help       显示帮助
 EOF
 }
@@ -50,6 +83,7 @@ while [[ $# -gt 0 ]]; do
     --runs) RUNS="${2:?--runs 需要数字}"; shift 2 ;;
     --project) DEMO_PROJECT="${2:?--project 需要目录}"; shift 2 ;;
     --out) OUT="${2:?--out 需要路径}"; shift 2 ;;
+    --only) ONLY="${2:?--only 需要场景名}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数：$1" >&2; usage >&2; exit 2 ;;
   esac
@@ -81,14 +115,23 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/tRequest-bench.XXXXXX")"
 RESULTS="$TMP/results"
 mkdir -p "$RESULTS"
 HELPER="$TMP/bench-helper"
+STATS="$TMP/stats.py"
 APP_PIDS=()
 APP_PID=""
 SERVER_PID=""
 PREV_FRONTMOST_PID=""
+SAMPLER_PID=""
 GUI_RAN=0
+RECENT_SNAPSHOT_STATE=""
+RECENT_RESTORED=0
+BASE_FP=""
+SETTLE_JUMP_MB="0.00"
+SETTLE_JUMP_AT_MS="0"
+SETTLE_HIT=0
 
 cleanup() {
   local pid
+  if [[ -n "${SAMPLER_PID:-}" ]]; then kill -TERM "$SAMPLER_PID" 2>/dev/null || true; fi
   for pid in "${APP_PIDS[@]:-}"; do
     if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
   done
@@ -106,10 +149,6 @@ with open(sys.argv[1]) as f:
     d = json.load(f)
 print(eval(sys.argv[2], {"__builtins__": {}}, {"d": d}))
 PY
-}
-
-mb() { # 字节 → MB（2 位小数）
-  python3 -c "print(round(float('$1') / 1048576.0, 2))"
 }
 
 sub() { # a - b → 2 位小数
@@ -158,6 +197,73 @@ screen_locked() {
   else
     echo 0
   fi
+}
+
+# 采样 JSON 统计（读 $HELPER sample 的输出）：
+#   median <file> [lo_ms] [hi_ms]   窗口内 footprint 中位（MB）
+#   max <file>                      全程 footprint 最大值（MB）
+#   at <file> <ms>                  离 <ms> 最近一个采样的 footprint（MB）
+#   jump <file> [since_ms]          自 since 起相邻采样最大单步上涨："<MB> <at_ms>"
+#   rss <file>                      最后一个采样的 RSS（MB，参考）
+cat > "$STATS" <<'PY'
+import json, sys
+
+op = sys.argv[1]
+path = sys.argv[2]
+with open(path) as f:
+    doc = json.load(f)
+samples = doc.get("samples", [])
+
+def fmt(x):
+    return f"{x:.2f}"
+
+if op == "median":
+    lo = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else None
+    hi = float(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] else None
+    vals = sorted(s["footprint_mb"] for s in samples
+                  if (lo is None or s["t_ms"] >= lo) and (hi is None or s["t_ms"] <= hi))
+    if not vals:
+        sys.exit(1)
+    n = len(vals)
+    med = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2.0
+    print(fmt(med))
+elif op == "max":
+    if not samples:
+        sys.exit(1)
+    print(fmt(max(s["footprint_mb"] for s in samples)))
+elif op == "at":
+    target = float(sys.argv[3])
+    if not samples:
+        sys.exit(1)
+    best = min(samples, key=lambda s: abs(s["t_ms"] - target))
+    print(fmt(best["footprint_mb"]))
+elif op == "jump":
+    since = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else 0.0
+    mx, at, prev = 0.0, 0, None
+    for s in samples:
+        if s["t_ms"] < since:
+            continue
+        if prev is not None:
+            dv = s["footprint_mb"] - prev
+            if dv > mx:
+                mx, at = dv, s["t_ms"]
+        prev = s["footprint_mb"]
+    print(f"{fmt(mx)} {int(at)}")
+elif op == "rss":
+    print(fmt(samples[-1]["rss_mb"]) if samples else "")
+else:
+    sys.exit(2)
+PY
+
+# 场景是否要跑（--only 为空 = 全跑）
+wanted() { # <scenario name>
+  [[ -z "$ONLY" ]] && return 0
+  [[ ",$ONLY," == *",$1,"* ]]
+}
+
+# 单步上涨 ≥ 20 MB → 1（疑似 HIToolbox 输入法菜单事件）
+hitoolbox_flag() { # <maxJumpMB>
+  python3 -c 'import sys; print(1 if float(sys.argv[1]) >= float(sys.argv[2]) else 0)' "$1" "$HITOOLBOX_JUMP_MB"
 }
 
 # --- 环境 / 构建 ---
@@ -225,7 +331,7 @@ PY
   mkrun "$RESULTS/$name.runs/run01.json" \
     duration_s="$(python3 -c "print(round($dur_ms / 1000.0, 1))")" \
     exit_code="$rc" tests="$total" failures="$failures" suites="$blocks"
-  write_scenario "$name" "$status" "scripts/test.sh：swift build（debug）+ swift test 墙钟；tests=各 .xctest 汇总（Core+App）"
+  write_scenario "$name" "$status" "scripts/test.sh：swift build（debug）+ swift test 墙钟；tests=各 .xctest 汇总（Core+App）；无窗口单进程，不适用四段口径"
 }
 
 run_self_test() {
@@ -258,7 +364,7 @@ run_self_test() {
       cpu_s="$(jget "$js" 'd["cpu_delta_s"]')" \
       status="$status"
   done
-  write_scenario "$name" ok "无窗口 --self-test（全新工作目录）：rt=进程墙钟；peak_footprint=5ms 轮询 proc_pid_rusage 峰值；passed/total 来自末行 self-test: N/N passed"
+  write_scenario "$name" ok "无窗口 --self-test（全新工作目录，短命进程）：rt=进程墙钟；peak_footprint=5ms 轮询 proc_pid_rusage 峰值（baseline/steady/released 不适用）；passed/total 来自末行 self-test: N/N passed"
 }
 
 run_core_micro() {
@@ -300,16 +406,16 @@ run = {
 json.dump(run, open(sys.argv[2], "w"), ensure_ascii=False)
 PY
   done
-  write_scenario "$name" ok "bench_micro.swift 链接 .build/release/libTRequestCore.a；每个 run 内 15 次取中位，线性扫描确定性输入；json_bytes≈200 KB"
+  write_scenario "$name" ok "bench_micro.swift 链接 .build/release/libTRequestCore.a；每个 run 内 15 次取中位，线性扫描确定性输入；json_bytes≈200 KB；无窗口，不适用四段口径"
 }
 
-run_test_suite
-run_self_test
-run_core_micro
+if wanted test_suite; then run_test_suite; fi
+if wanted self_test; then run_self_test; fi
+if wanted core_json_200kb; then run_core_micro; fi
 
 # --- GUI 场景 ---
 
-GUI_NAMES=(cold_idle open_demo_project send_local_request json_200kb_pretty history_window idle_cpu_10s image_preview_1200x800)
+GUI_NAMES=(cold_idle open_demo_project send_local_request json_200kb_pretty mode_switch_cycle history_window idle_cpu_10s image_preview_1200x800)
 
 skip_gui() { # <note>
   local n
@@ -353,6 +459,49 @@ wait_window() { # <min-count> [timeout_ms] → 输出 rt_ms
   "$HELPER" wait-window "$APP_PID" "$timeout" --since-ns "$SPAWN_NS" --min-count "$min_count" > "$TMP/waitwin.json" || return 1
   [[ "$(jget "$TMP/waitwin.json" 'd["matched"]')" == "True" ]] || return 1
   jget "$TMP/waitwin.json" 'd["rt_ms"]'
+}
+
+# 后台峰值采样（动作窗口内 50ms 轮询）；结束用 stop_sampler。
+start_sampler() { # <out> <duration_ms>
+  "$HELPER" sample "$APP_PID" "$2" "$PEAK_STEP" > "$1" &
+  SAMPLER_PID=$!
+}
+
+stop_sampler() {
+  if [[ -n "${SAMPLER_PID:-}" ]]; then
+    wait "$SAMPLER_PID" 2>/dev/null || true
+    SAMPLER_PID=""
+  fi
+}
+
+# 静置 10s 并取四段里的 baseline：导出 BASE_FP（窗口内末 2s 中位）+ SETTLE_* (jump / hitoolbox 启发)。
+settle_baseline() { # [settle_ms]
+  local ms="${1:-$SETTLE_MS}"
+  local lo=$(( ms - BASELINE_WINDOW_MS ))
+  "$HELPER" sample "$APP_PID" "$ms" "$SETTLE_STEP" > "$TMP/settle.json" || return 1
+  BASE_FP="$(python3 "$STATS" median "$TMP/settle.json" "$lo" "$ms")" || return 1
+  local jump
+  jump="$(python3 "$STATS" jump "$TMP/settle.json" 0)"
+  SETTLE_JUMP_MB="${jump%% *}"
+  SETTLE_JUMP_AT_MS="${jump##* }"
+  SETTLE_HIT="$(hitoolbox_flag "$SETTLE_JUMP_MB")"
+  [[ -n "$BASE_FP" ]]
+}
+
+# 显式采一段窗口并取中位（steady / released），stdout 给中位 MB。
+measure_window() { # <out> <ms> <step>
+  "$HELPER" sample "$APP_PID" "$2" "$3" > "$1" || return 1
+  python3 "$STATS" median "$1"
+}
+
+# 释放动作（响应类场景共用）：在侧栏选中另一条请求 → 响应区回到「还没有响应」（response = nil）。
+release_by_switching_request() {
+  local ns
+  ns="$("$HELPER" now-ns)"
+  "$HELPER" ax-select "$APP_PID" "$OTHER_REQUEST_NAME" > "$TMP/select.json" || return 1
+  [[ "$(jget "$TMP/select.json" 'd["selected"]')" == "True" ]] || return 1
+  "$HELPER" ax-wait-text "$APP_PID" "还没有响应" 5000 --exact --since-ns "$ns" > "$TMP/none.json" || return 1
+  [[ "$(jget "$TMP/none.json" 'd["matched"]')" == "True" ]]
 }
 
 copy_demo_project() { # <dest>
@@ -453,7 +602,44 @@ start_server() {
   fi
 }
 
-# ---- GUI 场景实现 ----
+# 记录 / 恢复 tRequest 的 recentProjects 偏好（bench 打开的是临时项目副本，会写进最近项目）
+snapshot_recent_projects() {
+  if defaults export "$DEFAULTS_DOMAIN" - > "$TMP/defaults.before.plist" 2>/dev/null; then
+    RECENT_SNAPSHOT_STATE="$(python3 - "$TMP/defaults.before.plist" <<'PY'
+import plistlib, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        d = plistlib.load(f)
+except Exception:
+    print("absent"); raise SystemExit
+if "recentProjects" in d and isinstance(d["recentProjects"], (bytes, bytearray)):
+    print("present " + bytes(d["recentProjects"]).hex())
+else:
+    print("absent")
+PY
+)"
+  else
+    RECENT_SNAPSHOT_STATE="absent"
+  fi
+}
+
+restore_recent_projects() {
+  case "$RECENT_SNAPSHOT_STATE" in
+    present\ *)
+      local hex="${RECENT_SNAPSHOT_STATE#present }"
+      if defaults write "$DEFAULTS_DOMAIN" recentProjects -data "$hex" 2>/dev/null; then RECENT_RESTORED=1; fi
+      ;;
+    absent)
+      defaults delete "$DEFAULTS_DOMAIN" recentProjects 2>/dev/null || true
+      RECENT_RESTORED=1
+      ;;
+    *)
+      RECENT_RESTORED=0
+      ;;
+  esac
+}
+
+# ---- GUI 场景实现（四段口径）----
 
 run_gui_cold_idle() {
   local name=cold_idle
@@ -464,29 +650,28 @@ run_gui_cold_idle() {
     local rt
     rt="$(wait_window 1 20000)" || { stop_app; return 1; }
     restore_frontmost
-    "$HELPER" sample "$APP_PID" 2000 100 > "$TMP/s2.json" || { stop_app; return 1; }
-    local fp2 peak2
-    fp2="$(jget "$TMP/s2.json" 'd["samples"][-1]["footprint_mb"]')"
-    peak2="$(jget "$TMP/s2.json" 'd["peak_footprint_mb"]')"
-    "$HELPER" sample "$APP_PID" 8000 250 > "$TMP/s10.json" || { stop_app; return 1; }
-    local fp10 rss10 cpu10 cpupk
-    fp10="$(jget "$TMP/s10.json" 'd["samples"][-1]["footprint_mb"]')"
-    rss10="$(jget "$TMP/s10.json" 'd["samples"][-1]["rss_mb"]')"
-    cpu10="$(jget "$TMP/s10.json" 'd["samples"][-1]["cpu_s"]')"
-    cpupk="$(python3 -c 'import json,sys
-a=json.load(open(sys.argv[1]))["cpu_peak_pct"]; b=json.load(open(sys.argv[2]))["cpu_peak_pct"]
-print(max(a,b))' "$TMP/s2.json" "$TMP/s10.json")"
+    # 从窗口出现起连续 11s（100ms 步）的轨迹：steady = 9–11s 中位；peak = 整段最高点；另记 1s / 3s / 10s 轨迹点
+    "$HELPER" sample "$APP_PID" 11000 "$SETTLE_STEP" > "$TMP/trace.json" || { stop_app; return 1; }
+    local steady peak f1 f3 f10 jump jmb jat hit rss cpu_d cpu_pk
+    steady="$(python3 "$STATS" median "$TMP/trace.json" 9000 11000)" || { stop_app; return 1; }
+    peak="$(python3 "$STATS" max "$TMP/trace.json")"
+    f1="$(python3 "$STATS" at "$TMP/trace.json" 1000)"
+    f3="$(python3 "$STATS" at "$TMP/trace.json" 3000)"
+    f10="$(python3 "$STATS" at "$TMP/trace.json" 10000)"
+    jump="$(python3 "$STATS" jump "$TMP/trace.json" 0)"
+    jmb="${jump%% *}"; jat="${jump##* }"
+    hit="$(hitoolbox_flag "$jmb")"
+    rss="$(python3 "$STATS" rss "$TMP/trace.json")"
+    cpu_d="$(jget "$TMP/trace.json" 'd["cpu_delta_s"]')"
+    cpu_pk="$(jget "$TMP/trace.json" 'd["cpu_peak_pct"]')"
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
-      rt_ms="$rt" \
-      footprint_mb="$fp10" \
-      footprint_2s_mb="$fp2" \
-      rss_mb="$rss10" \
-      cpu_s="$cpu10" \
-      cpu_peak_pct="$cpupk" \
-      peak_footprint_mb="$peak2"
+      rt_ms="$rt" baseline_mb=null peak_mb="$peak" steady_mb="$steady" released_mb=null \
+      footprint_1s_mb="$f1" footprint_3s_mb="$f3" footprint_10s_mb="$f10" \
+      idle_jump_mb="$jmb" idle_jump_at_ms="$jat" hitoolbox_suspected="$hit" \
+      rss_mb="$rss" cpu_s="$cpu_d" cpu_peak_pct="$cpu_pk"
   done
-  write_scenario "$name" ok "冷启空载（不设 TREQUEST_PROJECT_PATH）：rt=spawn→窗口出现；footprint_2s=窗口出现后 2s；footprint_mb=窗口出现后 ~10s 稳态（MEMORY §1 定义）"
+  write_scenario "$name" ok "冷启空载（不设 TREQUEST_PROJECT_PATH）：trace 从窗口出现起 11s（100ms 步）。steady=窗口出现后 9–11s 中位（MEMORY §1 的 10s 稳态）；peak=整段最高点（含启动瞬态）；footprint_1s/3s/10s=轨迹点（看台阶跳变）；baseline / released 不适用（n/a）；hitoolbox_suspected=轨迹里单步上涨 ≥20 MB"
 }
 
 run_gui_open_demo() {
@@ -497,32 +682,29 @@ run_gui_open_demo() {
     local proj="$TMP/proj-demo-$i"
     copy_demo_project "$proj"
     spawn_app "$proj" || return 1
+    # 从 posix_spawn 起连续 13s（50ms 步）：peak=启动+加载项目全过程最高点；steady=11–13s 中位（= 基线 B）
+    start_sampler "$TMP/startup.json" 13000
     local rt
-    rt="$(wait_window 1 20000)" || { stop_app; return 1; }
+    if ! rt="$(wait_window 1 20000)"; then stop_sampler; stop_app; return 1; fi
     restore_frontmost
-    "$HELPER" sample "$APP_PID" 2000 100 > "$TMP/s2.json" || { stop_app; return 1; }
-    local fp2 rss2
-    fp2="$(jget "$TMP/s2.json" 'd["samples"][-1]["footprint_mb"]')"
-    rss2="$(jget "$TMP/s2.json" 'd["samples"][-1]["rss_mb"]')"
-    "$HELPER" sample "$APP_PID" 8000 250 > "$TMP/s10.json" || { stop_app; return 1; }
-    local fp10 rss10 cpu10 cpupk
-    fp10="$(jget "$TMP/s10.json" 'd["samples"][-1]["footprint_mb"]')"
-    rss10="$(jget "$TMP/s10.json" 'd["samples"][-1]["rss_mb"]')"
-    cpu10="$(jget "$TMP/s10.json" 'd["samples"][-1]["cpu_s"]')"
-    cpupk="$(python3 -c 'import json,sys
-a=json.load(open(sys.argv[1]))["cpu_peak_pct"]; b=json.load(open(sys.argv[2]))["cpu_peak_pct"]
-print(max(a,b))' "$TMP/s2.json" "$TMP/s10.json")"
+    stop_sampler
+    local steady peak f2 jump jmb jat hit rss cpu_d cpu_pk
+    steady="$(python3 "$STATS" median "$TMP/startup.json" 11000 13000)" || { stop_app; return 1; }
+    peak="$(python3 "$STATS" max "$TMP/startup.json")"
+    f2="$(python3 "$STATS" at "$TMP/startup.json" 2000)"
+    jump="$(python3 "$STATS" jump "$TMP/startup.json" "$rt")"
+    jmb="${jump%% *}"; jat="${jump##* }"
+    hit="$(hitoolbox_flag "$jmb")"
+    rss="$(python3 "$STATS" rss "$TMP/startup.json")"
+    cpu_d="$(jget "$TMP/startup.json" 'd["cpu_delta_s"]')"
+    cpu_pk="$(jget "$TMP/startup.json" 'd["cpu_peak_pct"]')"
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
-      rt_ms="$rt" \
-      footprint_mb="$fp10" \
-      footprint_2s_mb="$fp2" \
-      rss_mb="$rss10" \
-      rss_2s_mb="$rss2" \
-      cpu_s="$cpu10" \
-      cpu_peak_pct="$cpupk"
+      rt_ms="$rt" baseline_mb=null peak_mb="$peak" steady_mb="$steady" released_mb=null \
+      footprint_2s_mb="$f2" idle_jump_mb="$jmb" idle_jump_at_ms="$jat" hitoolbox_suspected="$hit" \
+      rss_mb="$rss" cpu_s="$cpu_d" cpu_peak_pct="$cpu_pk"
   done
-  write_scenario "$name" ok "打开演示项目（TREQUEST_PROJECT_PATH=演示项目副本，自动选中第一个请求）：footprint_mb=静置 ~10s → 基线 B；footprint_2s=2s 值；rt=启动→窗口"
+  write_scenario "$name" ok "启动即打开演示项目（TREQUEST_PROJECT_PATH=副本）：trace 从 posix_spawn 起 13s（50ms 步）。peak=启动+加载项目过程最高点（baseline n/a：进程从零开始）；steady=spawn 后 11–13s 中位（= 稳态基线 B）；footprint_2s=2s 轨迹点；hitoolbox_suspected 只看窗口出现（rt_ms）之后的轨迹"
 }
 
 run_gui_send_request() {
@@ -536,44 +718,38 @@ run_gui_send_request() {
     spawn_app "$proj" || return 1
     wait_window 1 20000 > /dev/null || { stop_app; return 1; }
     restore_frontmost
-    "$HELPER" sample "$APP_PID" 10000 500 > "$TMP/settle.json" || { stop_app; return 1; }
-    local base_fp
-    base_fp="$(jget "$TMP/settle.json" 'd["samples"][-1]["footprint_mb"]')"
-    "$HELPER" sample "$APP_PID" 6000 100 > "$TMP/send-sample.json" &
-    local sample_job=$!
+    settle_baseline || { stop_app; return 1; }
+    local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
+    start_sampler "$TMP/send-sample.json" 4000
+    if ! "$HELPER" ax-menu "$APP_PID" "发送请求" > "$TMP/menu.json"; then stop_sampler; stop_app; return 1; fi
     local pressed
-    if ! "$HELPER" ax-menu "$APP_PID" "发送请求" > "$TMP/menu.json"; then
-      wait "$sample_job" || true; stop_app; return 1
-    fi
     pressed="$(jget "$TMP/menu.json" 'd["pressed_ns"]')"
-    if [[ "$(jget "$TMP/menu.json" 'd["pressed"]')" != "True" ]]; then
-      wait "$sample_job" || true; stop_app; return 1
-    fi
-    if ! "$HELPER" ax-wait-text "$APP_PID" "200" 8000 --exact --since-ns "$pressed" > "$TMP/status.json"; then
-      wait "$sample_job" || true; stop_app; return 1
-    fi
-    local matched; matched="$(jget "$TMP/status.json" 'd["matched"]')"
-    wait "$sample_job" || true
-    [[ "$matched" == "True" ]] || { stop_app; return 1; }
-    local rt peak last_fp last_rss cpu_d cpu_pk
+    if [[ "$(jget "$TMP/menu.json" 'd["pressed"]')" != "True" ]]; then stop_sampler; stop_app; return 1; fi
+    if ! "$HELPER" ax-wait-text "$APP_PID" "200" 8000 --exact --since-ns "$pressed" > "$TMP/status.json"; then stop_sampler; stop_app; return 1; fi
+    local matched rt
+    matched="$(jget "$TMP/status.json" 'd["matched"]')"
     rt="$(jget "$TMP/status.json" 'd["rt_ms"]')"
-    peak="$(jget "$TMP/send-sample.json" 'd["peak_footprint_mb"]')"
-    last_fp="$(jget "$TMP/send-sample.json" 'd["samples"][-1]["footprint_mb"]')"
-    last_rss="$(jget "$TMP/send-sample.json" 'd["samples"][-1]["rss_mb"]')"
+    stop_sampler
+    [[ "$matched" == "True" ]] || { stop_app; return 1; }
+    local peak cpu_d cpu_pk
+    peak="$(python3 "$STATS" max "$TMP/send-sample.json")" || { stop_app; return 1; }
     cpu_d="$(jget "$TMP/send-sample.json" 'd["cpu_delta_s"]')"
     cpu_pk="$(jget "$TMP/send-sample.json" 'd["cpu_peak_pct"]')"
+    sleep "$STEADY_WAIT_S"
+    local steady
+    steady="$(measure_window "$TMP/steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+    local rss; rss="$(python3 "$STATS" rss "$TMP/steady.json")"
+    if ! release_by_switching_request; then stop_app; return 1; fi
+    sleep "$RELEASE_WAIT_S"
+    local released
+    released="$(measure_window "$TMP/released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
-      rt_ms="$rt" \
-      baseline_footprint_mb="$base_fp" \
-      footprint_mb="$last_fp" \
-      rss_mb="$last_rss" \
-      peak_footprint_mb="$peak" \
-      peak_delta_mb="$(sub "$peak" "$base_fp")" \
-      cpu_s="$cpu_d" \
-      cpu_peak_pct="$cpu_pk"
+      baseline_mb="$base_fp" peak_mb="$peak" steady_mb="$steady" released_mb="$released" \
+      rt_ms="$rt" rss_mb="$rss" cpu_s="$cpu_d" cpu_peak_pct="$cpu_pk" \
+      idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
   done
-  write_scenario "$name" ok "本地 127.0.0.1 服务 /small（~0.5 KB JSON）：AXPress 菜单「发送请求」→ 轮询 AXStaticText=200；rt=按下菜单→状态行出现（AX 20ms 轮询粒度）；100ms 采样 6s 取峰值"
+  write_scenario "$name" ok "本地 127.0.0.1 /small（~0.5 KB JSON）：baseline=静置 10s 末 2s 中位；peak=AXPress 菜单「发送请求」起 4s 窗口每 50ms 轮询取 max（轮询 AXStaticText=200 为完成信号，rt=按下→200 出现）；steady=完成后等 2s 再采 2s 中位；released=侧栏选中「${OTHER_REQUEST_NAME}」（response = nil、响应区回到「还没有响应」）后等 2s 再采 2s 中位"
 }
 
 run_gui_pretty() {
@@ -587,84 +763,183 @@ run_gui_pretty() {
     spawn_app "$proj" || return 1
     wait_window 1 20000 > /dev/null || { stop_app; return 1; }
     restore_frontmost
-    "$HELPER" sample "$APP_PID" 10000 500 > "$TMP/settle.json" || { stop_app; return 1; }
-    local base_fp
-    base_fp="$(jget "$TMP/settle.json" 'd["samples"][-1]["footprint_mb"]')"
-    "$HELPER" ax-menu "$APP_PID" "发送请求" > "$TMP/menu.json" || { stop_app; return 1; }
+    settle_baseline || { stop_app; return 1; }
+    local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
+
+    # --- stage raw：发送 → 200 → 文本区填到默认渲染上限（≥20,000 字符）---
+    start_sampler "$TMP/raw-sample.json" 6000
+    "$HELPER" ax-menu "$APP_PID" "发送请求" > "$TMP/menu.json" || { stop_sampler; stop_app; return 1; }
     local pressed; pressed="$(jget "$TMP/menu.json" 'd["pressed_ns"]')"
-    "$HELPER" ax-wait-text "$APP_PID" "200" 12000 --exact --since-ns "$pressed" > "$TMP/status.json" || { stop_app; return 1; }
-    [[ "$(jget "$TMP/status.json" 'd["matched"]')" == "True" ]] || { stop_app; return 1; }
+    [[ "$(jget "$TMP/menu.json" 'd["pressed"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    "$HELPER" ax-wait-text "$APP_PID" "200" 12000 --exact --since-ns "$pressed" > "$TMP/status.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/status.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    local send_rt; send_rt="$(jget "$TMP/status.json" 'd["rt_ms"]')"
     local raw_ns; raw_ns="$("$HELPER" now-ns)"
     # 默认渲染上限 32,000 字符（ResponseTextRenderPolicy）：等文本区出现并填满（>= 20,000 字符）就算 Raw 渲染完成。
-    "$HELPER" ax-wait-textarea-minlen "$APP_PID" 20000 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_app; return 1; }
-    [[ "$(jget "$TMP/rawload.json" 'd["matched"]')" == "True" ]] || { stop_app; return 1; }
-    sleep 1
-    "$HELPER" rusage "$APP_PID" > "$TMP/rawusage.json" || { stop_app; return 1; }
-    local raw_fp raw_rss
-    raw_fp="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(round(d["footprint_bytes"]/1048576.0,2))' "$TMP/rawusage.json")"
-    raw_rss="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(round(d["rss_bytes"]/1048576.0,2))' "$TMP/rawusage.json")"
+    "$HELPER" ax-wait-textarea-minlen "$APP_PID" 20000 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/rawload.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    stop_sampler
+    local raw_peak raw_cpu raw_cpuk
+    raw_peak="$(python3 "$STATS" max "$TMP/raw-sample.json")"
+    raw_cpu="$(jget "$TMP/raw-sample.json" 'd["cpu_delta_s"]')"
+    raw_cpuk="$(jget "$TMP/raw-sample.json" 'd["cpu_peak_pct"]')"
     "$HELPER" ax-textarea-hash "$APP_PID" > "$TMP/talen.json" || { stop_app; return 1; }
-    local raw_len raw_hash
-    raw_len="$(jget "$TMP/talen.json" 'd["max_len"]')"
-    raw_hash="$(jget "$TMP/talen.json" 'd["hash"]')"
-    "$HELPER" sample "$APP_PID" 4000 100 > "$TMP/pretty-sample.json" &
-    local sample_job=$!
-    if ! "$HELPER" ax-press "$APP_PID" "Pretty" > "$TMP/press.json"; then
-      wait "$sample_job" || true; stop_app; return 1
-    fi
+    local raw_len raw_hash; raw_len="$(jget "$TMP/talen.json" 'd["max_len"]')"; raw_hash="$(jget "$TMP/talen.json" 'd["hash"]')"
+    sleep "$STEADY_WAIT_S"
+    local raw_steady raw_rss
+    raw_steady="$(measure_window "$TMP/raw-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+    raw_rss="$(python3 "$STATS" rss "$TMP/raw-steady.json")"
+
+    # --- stage pretty：AXPress「Pretty」→ 文本内容哈希变化（Raw 与 Pretty 都按 32k 渲染，长度可能相同）---
+    start_sampler "$TMP/pretty-sample.json" 6000
+    "$HELPER" ax-press "$APP_PID" "Pretty" > "$TMP/press.json" || { stop_sampler; stop_app; return 1; }
     local ppressed; ppressed="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
-    # Raw / Pretty 都按 32,000 字符渲染 → 长度可能相同，所以按「文本内容哈希变了」判断渲染完成。
-    if ! "$HELPER" ax-wait-textarea-hash-change "$APP_PID" "$raw_hash" 0 6000 --since-ns "$ppressed" > "$TMP/prettywait.json"; then
-      wait "$sample_job" || true; stop_app; return 1
-    fi
-    local pmatched; pmatched="$(jget "$TMP/prettywait.json" 'd["matched"]')"
-    wait "$sample_job" || true
-    [[ "$pmatched" == "True" ]] || { stop_app; return 1; }
-    local rt pretty_len peak
-    rt="$(jget "$TMP/prettywait.json" 'd["rt_ms"]')"
+    "$HELPER" ax-wait-textarea-hash-change "$APP_PID" "$raw_hash" 0 6000 --since-ns "$ppressed" > "$TMP/prettywait.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/prettywait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    stop_sampler
+    local pretty_rt pretty_len pretty_peak pretty_hash
+    pretty_rt="$(jget "$TMP/prettywait.json" 'd["rt_ms"]')"
     pretty_len="$(jget "$TMP/prettywait.json" 'd["new_len"]')"
-    peak="$(jget "$TMP/pretty-sample.json" 'd["peak_footprint_mb"]')"
-    sleep 1
-    "$HELPER" rusage "$APP_PID" > "$TMP/prettyusage.json" || { stop_app; return 1; }
-    local pretty_fp pretty_rss
-    pretty_fp="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(round(d["footprint_bytes"]/1048576.0,2))' "$TMP/prettyusage.json")"
-    pretty_rss="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(round(d["rss_bytes"]/1048576.0,2))' "$TMP/prettyusage.json")"
-    local cpu_d cpu_pk
-    cpu_d="$(jget "$TMP/pretty-sample.json" 'd["cpu_delta_s"]')"
-    cpu_pk="$(jget "$TMP/pretty-sample.json" 'd["cpu_peak_pct"]')"
-    # 可选：点「显示全部」渲染完整 Pretty 文本（默认上限之外的展开路径），量 opt-in 的峰值占用。
-    local expanded_fp="" expanded_len=0
-    "$HELPER" ax-press "$APP_PID" "显示全部" > "$TMP/expand.json" || { stop_app; return 1; }
+    pretty_hash="$(jget "$TMP/prettywait.json" 'd["new_hash"]')"
+    pretty_peak="$(python3 "$STATS" max "$TMP/pretty-sample.json")"
+    sleep "$STEADY_WAIT_S"
+    local pretty_steady
+    pretty_steady="$(measure_window "$TMP/pretty-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+
+    # --- stage show_all：AXPress「显示全部」→ 文本区 ≥ 100,000 字符（完整 Pretty 290,914 字符）---
+    start_sampler "$TMP/showall-sample.json" 8000
+    "$HELPER" ax-press "$APP_PID" "显示全部" > "$TMP/expand.json" || { stop_sampler; stop_app; return 1; }
+    local expand_ns expand_peak showall_steady showall_rt expanded_len
+    expanded_len=0; expand_peak=""; showall_rt=""; showall_steady=""
     if [[ "$(jget "$TMP/expand.json" 'd["pressed"]')" == "True" ]]; then
-      local expand_ns; expand_ns="$("$HELPER" now-ns)"
-      "$HELPER" ax-wait-textarea-minlen "$APP_PID" 100000 8000 --since-ns "$expand_ns" > "$TMP/expandwait.json" || { stop_app; return 1; }
-      if [[ "$(jget "$TMP/expandwait.json" 'd["matched"]')" == "True" ]]; then
-        sleep 1
-        "$HELPER" rusage "$APP_PID" > "$TMP/expandedusage.json" || { stop_app; return 1; }
-        expanded_fp="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(round(d["footprint_bytes"]/1048576.0,2))' "$TMP/expandedusage.json")"
-        expanded_len="$(jget "$TMP/expandwait.json" 'd["max_len"]')"
-      fi
+      expand_ns="$("$HELPER" now-ns)"
+      "$HELPER" ax-wait-textarea-minlen "$APP_PID" 100000 8000 --since-ns "$expand_ns" > "$TMP/expandwait.json" || { stop_sampler; stop_app; return 1; }
+      [[ "$(jget "$TMP/expandwait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+      showall_rt="$(jget "$TMP/expandwait.json" 'd["rt_ms"]')"
+      expanded_len="$(jget "$TMP/expandwait.json" 'd["max_len"]')"
+      stop_sampler
+      expand_peak="$(python3 "$STATS" max "$TMP/showall-sample.json")"
+      sleep "$STEADY_WAIT_S"
+      showall_steady="$(measure_window "$TMP/showall-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+    else
+      stop_sampler
+      stop_app; return 1
     fi
+
+    # --- released：侧栏选中另一条请求 → 响应区回到「还没有响应」---
+    if ! release_by_switching_request; then stop_app; return 1; fi
+    sleep "$RELEASE_WAIT_S"
+    local released
+    released="$(measure_window "$TMP/released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
+
+    # 顶层 peak = 三个阶段里最高；顶层 steady = 「显示全部」后的稳态（最后一个稳态）
+    local overall_peak="$raw_peak"
+    if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)" "$pretty_peak" "$overall_peak"; then overall_peak="$pretty_peak"; fi
+    if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)" "$expand_peak" "$overall_peak"; then overall_peak="$expand_peak"; fi
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
-      rt_ms="$rt" \
-      baseline_footprint_mb="$base_fp" \
-      footprint_mb="$pretty_fp" \
-      rss_mb="$pretty_rss" \
-      raw_footprint_mb="$raw_fp" \
-      raw_rss_mb="$raw_rss" \
-      raw_text_len="$raw_len" \
-      pretty_text_len="$pretty_len" \
-      peak_footprint_mb="$peak" \
-      expanded_footprint_mb="${expanded_fp:-0}" \
-      expanded_text_len="$expanded_len" \
-      raw_delta_mb="$(sub "$raw_fp" "$base_fp")" \
-      pretty_delta_mb="$(sub "$pretty_fp" "$raw_fp")" \
-      peak_delta_mb="$(sub "$peak" "$raw_fp")" \
-      cpu_s="$cpu_d" \
-      cpu_peak_pct="$cpu_pk"
+      baseline_mb="$base_fp" peak_mb="$overall_peak" steady_mb="$showall_steady" released_mb="$released" \
+      rt_ms="$send_rt" pretty_rt_ms="$pretty_rt" showall_rt_ms="$showall_rt" \
+      raw_rss_mb="$raw_rss" cpu_s="$raw_cpu" cpu_peak_pct="$raw_cpuk" \
+      stage.raw.peak_mb="$raw_peak" stage.raw.steady_mb="$raw_steady" stage.raw.text_len="$raw_len" \
+      stage.pretty.peak_mb="$pretty_peak" stage.pretty.steady_mb="$pretty_steady" stage.pretty.text_len="$pretty_len" \
+      stage.show_all.peak_mb="$expand_peak" stage.show_all.steady_mb="$showall_steady" stage.show_all.text_len="$expanded_len" \
+      idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
   done
-  write_scenario "$name" ok "本地 /big（200,070 字节紧凑 JSON）：默认 Raw 按渲染上限 32,000 字符显示（ResponseTextRenderPolicy）→ 记 raw_footprint；AXPress「Pretty」→ 文本内容哈希变化为渲染完成；rt=按下→内容变化（30ms 轮询，高亮绘制在其后，峰值采样 100ms 覆盖 4s）；点「显示全部」后 expanded_footprint=渲染完整 Pretty（290,914 字符）的 footprint"
+  write_scenario "$name" ok "本地 /big（200,070 字节紧凑 JSON）。三段各自 50ms 峰值采样 + 等 2s 后 2s 中位稳态：raw=发送→200→文本区 ≥20,000 字符（默认渲染上限 32,000）；pretty=AXPress「Pretty」→ 文本内容哈希变化；show_all=AXPress「显示全部」→ 文本区 ≥100,000 字符（完整 Pretty 290,914）。released=侧栏选中「${OTHER_REQUEST_NAME}」清空响应后等 2s 再采 2s。顶层 peak=三段最高、steady=show_all 后稳态（收尾状态）；分阶段看 stages。全局 cpu_s/cpu_peak_pct 取 raw 过程；rt_ms=发送→200"
+}
+
+run_gui_mode_cycle() {
+  local name=mode_switch_cycle
+  mkdir -p "$RESULTS/$name.runs"
+  local i
+  for i in $(seq 1 "$RUNS"); do
+    local proj="$TMP/proj-cycle-$i"
+    copy_demo_project "$proj"
+    rewrite_urls "$proj" "http://127.0.0.1:$PORT/big"
+    spawn_app "$proj" || return 1
+    wait_window 1 20000 > /dev/null || { stop_app; return 1; }
+    restore_frontmost
+    settle_baseline || { stop_app; return 1; }
+    local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
+
+    # 发送 + 等 Raw 渲染 → 取初始 Raw 稳态
+    start_sampler "$TMP/cycle-send.json" 6000
+    "$HELPER" ax-menu "$APP_PID" "发送请求" > "$TMP/menu.json" || { stop_sampler; stop_app; return 1; }
+    local pressed; pressed="$(jget "$TMP/menu.json" 'd["pressed_ns"]')"
+    "$HELPER" ax-wait-text "$APP_PID" "200" 12000 --exact --since-ns "$pressed" > "$TMP/status.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/status.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    local raw_ns; raw_ns="$("$HELPER" now-ns)"
+    "$HELPER" ax-wait-textarea-minlen "$APP_PID" 20000 8000 --since-ns "$raw_ns" > "$TMP/rawload.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/rawload.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    stop_sampler
+    "$HELPER" ax-textarea-hash "$APP_PID" > "$TMP/talen.json" || { stop_app; return 1; }
+    local cur_hash cur_len
+    cur_hash="$(jget "$TMP/talen.json" 'd["hash"]')"
+    cur_len="$(jget "$TMP/talen.json" 'd["max_len"]')"
+    sleep "$STEADY_WAIT_S"
+    local raw0_steady
+    raw0_steady="$(measure_window "$TMP/cycle-raw0-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+
+    # → Pretty
+    start_sampler "$TMP/cycle-pretty.json" 5000
+    "$HELPER" ax-press "$APP_PID" "Pretty" > "$TMP/press.json" || { stop_sampler; stop_app; return 1; }
+    local pns; pns="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
+    "$HELPER" ax-wait-textarea-hash-change "$APP_PID" "$cur_hash" 0 6000 --since-ns "$pns" > "$TMP/cycle-pretty-wait.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/cycle-pretty-wait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    stop_sampler
+    local pretty_rt pretty_peak pretty_steady
+    pretty_rt="$(jget "$TMP/cycle-pretty-wait.json" 'd["rt_ms"]')"
+    cur_hash="$(jget "$TMP/cycle-pretty-wait.json" 'd["new_hash"]')"
+    pretty_peak="$(python3 "$STATS" max "$TMP/cycle-pretty.json")"
+    sleep "$STEADY_WAIT_S"
+    pretty_steady="$(measure_window "$TMP/cycle-pretty-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+
+    # → 树状（AXTextArea 归 0）
+    start_sampler "$TMP/cycle-tree.json" 5000
+    "$HELPER" ax-press "$APP_PID" "树状" > "$TMP/press.json" || { stop_sampler; stop_app; return 1; }
+    local tns; tns="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
+    "$HELPER" ax-wait-textarea-count "$APP_PID" 0 6000 --since-ns "$tns" > "$TMP/cycle-tree-wait.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/cycle-tree-wait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    stop_sampler
+    local tree_rt tree_peak tree_steady
+    tree_rt="$(jget "$TMP/cycle-tree-wait.json" 'd["rt_ms"]')"
+    tree_peak="$(python3 "$STATS" max "$TMP/cycle-tree.json")"
+    sleep "$STEADY_WAIT_S"
+    tree_steady="$(measure_window "$TMP/cycle-tree-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+
+    # → 切回 Raw（AXTextArea 回到 1）
+    start_sampler "$TMP/cycle-raw.json" 5000
+    "$HELPER" ax-press "$APP_PID" "Raw" > "$TMP/press.json" || { stop_sampler; stop_app; return 1; }
+    local rns; rns="$(jget "$TMP/press.json" 'd["pressed_ns"]')"
+    "$HELPER" ax-wait-textarea-count "$APP_PID" 1 6000 --since-ns "$rns" > "$TMP/cycle-raw-wait.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/cycle-raw-wait.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
+    stop_sampler
+    local raw_rt raw_peak raw_steady
+    raw_rt="$(jget "$TMP/cycle-raw-wait.json" 'd["rt_ms"]')"
+    raw_peak="$(python3 "$STATS" max "$TMP/cycle-raw.json")"
+    sleep "$STEADY_WAIT_S"
+    raw_steady="$(measure_window "$TMP/cycle-raw-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+
+    # 释放：清空响应
+    if ! release_by_switching_request; then stop_app; return 1; fi
+    sleep "$RELEASE_WAIT_S"
+    local released
+    released="$(measure_window "$TMP/cycle-released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
+
+    local overall_peak="$pretty_peak"
+    if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)" "$tree_peak" "$overall_peak"; then overall_peak="$tree_peak"; fi
+    if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)" "$raw_peak" "$overall_peak"; then overall_peak="$raw_peak"; fi
+    stop_app
+    mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
+      baseline_mb="$base_fp" peak_mb="$overall_peak" steady_mb="$raw_steady" released_mb="$released" \
+      rt_ms="$pretty_rt" raw_initial_steady_mb="$raw0_steady" raw_initial_text_len="$cur_len" \
+      stage.pretty.peak_mb="$pretty_peak" stage.pretty.steady_mb="$pretty_steady" stage.pretty.rt_ms="$pretty_rt" \
+      stage.tree.peak_mb="$tree_peak" stage.tree.steady_mb="$tree_steady" stage.tree.rt_ms="$tree_rt" \
+      stage.raw.peak_mb="$raw_peak" stage.raw.steady_mb="$raw_steady" stage.raw.rt_ms="$raw_rt" \
+      idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
+  done
+  write_scenario "$name" ok "模式循环（/big）：发送得初始 Raw 稳态 → Pretty → 树状（AXTextArea 归 0）→ 切回 Raw（AXTextArea 回 1）→ 清空响应。每步独立 50ms 峰值采样、等 2s 后 2s 中位稳态；回答「切换峰值是否叠加」：比较 stages 的 peak / steady 与切换前基线（raw_initial_steady=初始 Raw 稳态）。顶层 steady=切回 Raw 后的稳态"
 }
 
 run_gui_history() {
@@ -678,39 +953,33 @@ run_gui_history() {
     spawn_app "$proj" || return 1
     wait_window 1 20000 > /dev/null || { stop_app; return 1; }
     restore_frontmost
-    "$HELPER" sample "$APP_PID" 10000 500 > "$TMP/settle.json" || { stop_app; return 1; }
-    local base_fp
-    base_fp="$(jget "$TMP/settle.json" 'd["samples"][-1]["footprint_mb"]')"
+    settle_baseline || { stop_app; return 1; }
+    local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
     local tns; tns="$("$HELPER" now-ns)"
-    "$HELPER" ax-menu "$APP_PID" "显示历史…" > "$TMP/menu.json" || { stop_app; return 1; }
-    if ! "$HELPER" wait-window "$APP_PID" 6000 --since-ns "$tns" --min-count 2 > "$TMP/histwin.json"; then
-      stop_app; return 1
-    fi
-    [[ "$(jget "$TMP/histwin.json" 'd["matched"]')" == "True" ]] || { stop_app; return 1; }
+    start_sampler "$TMP/hist-open.json" 5000
+    "$HELPER" ax-menu "$APP_PID" "显示历史…" > "$TMP/menu.json" || { stop_sampler; stop_app; return 1; }
+    if ! "$HELPER" wait-window "$APP_PID" 6000 --since-ns "$tns" --min-count 2 > "$TMP/histwin.json"; then stop_sampler; stop_app; return 1; fi
+    [[ "$(jget "$TMP/histwin.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     local open_rt; open_rt="$(jget "$TMP/histwin.json" 'd["rt_ms"]')"
-    "$HELPER" sample "$APP_PID" 2000 200 > "$TMP/hist-open.json" || { stop_app; return 1; }
-    local fp_open peak_open
-    fp_open="$(jget "$TMP/hist-open.json" 'd["samples"][-1]["footprint_mb"]')"
-    peak_open="$(jget "$TMP/hist-open.json" 'd["peak_footprint_mb"]')"
+    stop_sampler
+    local peak_open
+    peak_open="$(python3 "$STATS" max "$TMP/hist-open.json")" || { stop_app; return 1; }
+    sleep "$STEADY_WAIT_S"
+    local steady_open
+    steady_open="$(measure_window "$TMP/hist-steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
     "$HELPER" ax-close-window "$APP_PID" "请求历史" > "$TMP/close.json" || { stop_app; return 1; }
     "$HELPER" ax-wait-window-count "$APP_PID" 1 5000 > "$TMP/closed.json" || { stop_app; return 1; }
     local closed; closed="$(jget "$TMP/closed.json" 'd["matched"]')"
-    "$HELPER" sample "$APP_PID" 2000 200 > "$TMP/hist-closed.json" || { stop_app; return 1; }
-    local fp_closed
-    fp_closed="$(jget "$TMP/hist-closed.json" 'd["samples"][-1]["footprint_mb"]')"
+    sleep "$RELEASE_WAIT_S"
+    local released
+    released="$(measure_window "$TMP/hist-released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
-      rt_ms="$open_rt" \
-      baseline_footprint_mb="$base_fp" \
-      footprint_mb="$fp_open" \
-      peak_footprint_mb="$peak_open" \
-      delta_open_mb="$(sub "$fp_open" "$base_fp")" \
-      footprint_after_close_mb="$fp_closed" \
-      delta_after_close_mb="$(sub "$fp_closed" "$base_fp")" \
-      window_closed="$closed" \
-      history_entries=200
+      baseline_mb="$base_fp" peak_mb="$peak_open" steady_mb="$steady_open" released_mb="$released" \
+      rt_ms="$open_rt" window_closed="$closed" history_entries=200 \
+      idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
   done
-  write_scenario "$name" ok "200 条合成历史（responsePreview ~1.1 KB/条）：AXPress 菜单「显示历史…」→ 2s 后 footprint 增量；AXPress 关闭按钮（AXCloseButton）→ 2s 后看是否回落（验证 Q5 关窗释放）"
+  write_scenario "$name" ok "200 条合成历史（responsePreview ~1.1 KB/条）：baseline=静置稳态；peak=AXPress 菜单「显示历史…」起 5s 窗口 50ms 轮询取 max（rt=spawn→窗口数=2）；steady=开窗后等 2s 再采 2s 中位；released=AXPress 关窗按钮（AXCloseButton）→ 窗口数回 1 → 等 2s 再采 2s 中位（「关窗残留」占 peak 增量的百分比 = recovered_percent）"
 }
 
 run_gui_idle_cpu() {
@@ -723,21 +992,22 @@ run_gui_idle_cpu() {
     spawn_app "$proj" || return 1
     wait_window 1 20000 > /dev/null || { stop_app; return 1; }
     restore_frontmost
-    "$HELPER" sample "$APP_PID" 12000 500 > "$TMP/settle.json" || { stop_app; return 1; }
+    settle_baseline 12000 || { stop_app; return 1; }
+    local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
     "$HELPER" sample "$APP_PID" 10000 250 > "$TMP/idle.json" || { stop_app; return 1; }
-    local cpu_d cpu_pk last_fp last_rss
+    local cpu_d cpu_pk rss peak steady
     cpu_d="$(jget "$TMP/idle.json" 'd["cpu_delta_s"]')"
     cpu_pk="$(jget "$TMP/idle.json" 'd["cpu_peak_pct"]')"
-    last_fp="$(jget "$TMP/idle.json" 'd["samples"][-1]["footprint_mb"]')"
-    last_rss="$(jget "$TMP/idle.json" 'd["samples"][-1]["rss_mb"]')"
+    rss="$(python3 "$STATS" rss "$TMP/idle.json")"
+    peak="$(python3 "$STATS" max "$TMP/idle.json")"
+    steady="$(python3 "$STATS" median "$TMP/idle.json" 8000 10000)"
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
-      cpu_s="$cpu_d" \
-      cpu_peak_pct="$cpu_pk" \
-      footprint_mb="$last_fp" \
-      rss_mb="$last_rss"
+      baseline_mb="$base_fp" peak_mb="$peak" steady_mb="$steady" released_mb=null \
+      cpu_s="$cpu_d" cpu_peak_pct="$cpu_pk" rss_mb="$rss" \
+      idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
   done
-  write_scenario "$name" ok "打开演示项目静置 12s 后连续 10s 的进程 CPU 时间增量（proc_pid_rusage user+system），应 ≈0"
+  write_scenario "$name" ok "打开演示项目静置 12s（baseline=末 2s 中位）后连续 10s 的进程 CPU 时间增量（proc_pid_rusage user+system），应 ≈0；steady=这 10s 末 2s 的 footprint 中位（看静置是否漂移）、peak=这 10s 内最高 footprint；无释放动作（released n/a）"
 }
 
 run_gui_image() {
@@ -751,29 +1021,30 @@ run_gui_image() {
     spawn_app "$proj" || return 1
     wait_window 1 20000 > /dev/null || { stop_app; return 1; }
     restore_frontmost
-    "$HELPER" sample "$APP_PID" 10000 500 > "$TMP/settle.json" || { stop_app; return 1; }
-    local base_fp
-    base_fp="$(jget "$TMP/settle.json" 'd["samples"][-1]["footprint_mb"]')"
-    "$HELPER" ax-menu "$APP_PID" "发送请求" > "$TMP/menu.json" || { stop_app; return 1; }
+    settle_baseline || { stop_app; return 1; }
+    local base_fp="$BASE_FP" s_jmb="$SETTLE_JUMP_MB" s_jat="$SETTLE_JUMP_AT_MS" s_hit="$SETTLE_HIT"
+    start_sampler "$TMP/image-sample.json" 6000
+    "$HELPER" ax-menu "$APP_PID" "发送请求" > "$TMP/menu.json" || { stop_sampler; stop_app; return 1; }
     local pressed; pressed="$(jget "$TMP/menu.json" 'd["pressed_ns"]')"
-    "$HELPER" ax-wait-text "$APP_PID" "200" 12000 --exact --since-ns "$pressed" > "$TMP/status.json" || { stop_app; return 1; }
-    [[ "$(jget "$TMP/status.json" 'd["matched"]')" == "True" ]] || { stop_app; return 1; }
+    "$HELPER" ax-wait-text "$APP_PID" "200" 12000 --exact --since-ns "$pressed" > "$TMP/status.json" || { stop_sampler; stop_app; return 1; }
+    [[ "$(jget "$TMP/status.json" 'd["matched"]')" == "True" ]] || { stop_sampler; stop_app; return 1; }
     local rt; rt="$(jget "$TMP/status.json" 'd["rt_ms"]')"
-    sleep 2
-    "$HELPER" sample "$APP_PID" 1500 100 > "$TMP/image-sample.json" || { stop_app; return 1; }
-    local fp peak
-    fp="$(jget "$TMP/image-sample.json" 'd["samples"][-1]["footprint_mb"]')"
-    peak="$(jget "$TMP/image-sample.json" 'd["peak_footprint_mb"]')"
+    stop_sampler
+    local peak
+    peak="$(python3 "$STATS" max "$TMP/image-sample.json")" || { stop_app; return 1; }
+    sleep "$STEADY_WAIT_S"
+    local steady
+    steady="$(measure_window "$TMP/steady.json" "$STEADY_MS" "$STEADY_STEP")" || { stop_app; return 1; }
+    if ! release_by_switching_request; then stop_app; return 1; fi
+    sleep "$RELEASE_WAIT_S"
+    local released
+    released="$(measure_window "$TMP/released.json" "$RELEASE_MS" "$RELEASE_STEP")" || { stop_app; return 1; }
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
-      rt_ms="$rt" \
-      baseline_footprint_mb="$base_fp" \
-      footprint_mb="$fp" \
-      peak_footprint_mb="$peak" \
-      delta_mb="$(sub "$fp" "$base_fp")" \
-      peak_delta_mb="$(sub "$peak" "$base_fp")"
+      baseline_mb="$base_fp" peak_mb="$peak" steady_mb="$steady" released_mb="$released" \
+      rt_ms="$rt" idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
   done
-  write_scenario "$name" ok "本地 /image（1200×800 PNG，132 KB）：200 状态出现后等 2s 让缩略图解码，再采 1.5s；delta=预览后 vs 基线 B"
+  write_scenario "$name" ok "本地 /image（1200×800 PNG，132 KB）：baseline=静置稳态；peak=AXPress「发送请求」起 6s 窗口 50ms 轮询取 max（轮询 200 为完成信号）；steady=200 后等 2s（让缩略图解码）再采 2s 中位；released=侧栏选中「${OTHER_REQUEST_NAME}」清空响应后等 2s 再采 2s 中位"
 }
 
 # ---- GUI 阶段调度 ----
@@ -791,36 +1062,69 @@ else
   GUI_RAN=1
   "$HELPER" frontmost > "$TMP/frontmost.json"
   PREV_FRONTMOST_PID="$(jget "$TMP/frontmost.json" 'd["pid"]')"
+  snapshot_recent_projects
   start_server || { skip_gui "本地测试服务启动失败"; GUI_RAN=0; }
 
   if [[ "$GUI_RAN" -eq 1 ]]; then
-    if ! run_gui_cold_idle; then write_scenario cold_idle failed "cold_idle 场景执行失败"; fi
-    if ! run_gui_open_demo; then write_scenario open_demo_project failed "open_demo_project 场景执行失败"; fi
-    if ! run_gui_send_request; then write_scenario send_local_request failed "send_local_request 场景执行失败"; fi
-    if ! run_gui_pretty; then write_scenario json_200kb_pretty failed "json_200kb_pretty 场景执行失败"; fi
-    if ! run_gui_history; then write_scenario history_window failed "history_window 场景执行失败"; fi
-    if ! run_gui_idle_cpu; then write_scenario idle_cpu_10s failed "idle_cpu_10s 场景执行失败"; fi
-    if ! run_gui_image; then write_scenario image_preview_1200x800 failed "image_preview_1200x800 场景执行失败"; fi
+    if wanted cold_idle && ! run_gui_cold_idle; then write_scenario cold_idle failed "cold_idle 场景执行失败"; fi
+    if wanted open_demo_project && ! run_gui_open_demo; then write_scenario open_demo_project failed "open_demo_project 场景执行失败"; fi
+    if wanted send_local_request && ! run_gui_send_request; then write_scenario send_local_request failed "send_local_request 场景执行失败"; fi
+    if wanted json_200kb_pretty && ! run_gui_pretty; then write_scenario json_200kb_pretty failed "json_200kb_pretty 场景执行失败"; fi
+    if wanted mode_switch_cycle && ! run_gui_mode_cycle; then write_scenario mode_switch_cycle failed "mode_switch_cycle 场景执行失败"; fi
+    if wanted history_window && ! run_gui_history; then write_scenario history_window failed "history_window 场景执行失败"; fi
+    if wanted idle_cpu_10s && ! run_gui_idle_cpu; then write_scenario idle_cpu_10s failed "idle_cpu_10s 场景执行失败"; fi
+    if wanted image_preview_1200x800 && ! run_gui_image; then write_scenario image_preview_1200x800 failed "image_preview_1200x800 场景执行失败"; fi
     restore_frontmost
+    restore_recent_projects
   fi
 fi
 
 LOCKED_AT_GUI="$(screen_locked)"
+
+# 四段口径的说明（写进 JSON 的 measurement 段，数值与上面常量一致）
+cat > "$TMP/measurement.json" <<EOF
+{
+  "unit": "MB = 1024×1024 字节",
+  "metric": "phys_footprint（proc_pid_rusage RUSAGE_INFO_V4 ri_phys_footprint，和「活动监视器内存」同口径）；RSS 只作参考",
+  "baseline": "动作前稳态：静置 ${SETTLE_MS} ms（每 ${SETTLE_STEP} ms 采样）末 ${BASELINE_WINDOW_MS} ms 的中位 footprint",
+  "peak": "动作窗口内的峰值：触发动作前起一个每 ${PEAK_STEP} ms 的轮询采样，取窗口内最大 footprint",
+  "steady": "动作完成后稳态：完成后再等 ${STEADY_WAIT_S} s，采 ${STEADY_MS} ms（每 ${STEADY_STEP} ms）取中位",
+  "released": "释放动作后：释放动作完成后再等 ${RELEASE_WAIT_S} s，采 ${RELEASE_MS} ms 取中位",
+  "derived": {
+    "peak_delta_mb": "peak − baseline",
+    "steady_delta_mb": "steady − baseline",
+    "residual_delta_mb": "released − baseline",
+    "recovered_percent": "(peak − released) / (peak − baseline) × 100；peak − baseline ≤ 0.05 MB 时记 null"
+  },
+  "residual_scope": "released 里包含 allocator 保留不还给 OS 的内存（Malloc Large (empty)）与 SwiftUI/AppKit 一次性视图缓存；leaks 0 只说明没有泄漏，不等于已归还系统",
+  "hitoolbox_suspected": "静置/启动轨迹里相邻采样单步上涨 ≥ ${HITOOLBOX_JUMP_MB} MB 记为疑似 HIToolbox 输入法菜单事件（实测 ~+35 MB 台阶，见 docs/bench/REPORT-20261231-r2.md §4.1）；它抬高绝对值，跨轮比较用同一场景的 delta",
+  "release_actions": {
+    "response_scenarios": "send_local_request / json_200kb_pretty / mode_switch_cycle / image_preview_1200x800：侧栏选中另一条请求「${OTHER_REQUEST_NAME}」（AXRow AXSelected=true）→ 响应区回到「还没有响应」（response = nil）",
+    "history_window": "AXPress 关窗按钮（AXCloseButton）→ 窗口数回到 1",
+    "none": "cold_idle / open_demo_project / idle_cpu_10s 没有释放动作（released = null）"
+  },
+  "stages": "json_200kb_pretty / mode_switch_cycle 是多步子场景：stages.<name>.{peak_mb, steady_mb, peak_delta_mb, steady_delta_mb} 相对同一场景的 baseline；顶层 peak = 各阶段最高、steady = 最后一个稳态",
+  "recent_projects": "bench 用临时项目副本，结束把 tRequest 的 recentProjects 偏好恢复到开跑前的值（recentProjectsRestored）"
+}
+EOF
 
 # --- 汇总 + 写 JSON + 打印表格 ---
 
 python3 - "$RESULTS" "$OUT" "$TMP/env.json" \
   "$FULL_SHA" "$SHORT_SHA" "$BRANCH" "$DIRTY" "$DATE" "$RUNS" "$HEADLESS" \
   "$LOCKED_AT_START" "$LOCKED_AT_GUI" "${BUILD_SECONDS:-}" "$APP_BIN" "$DEMO_PROJECT" \
-  "$AX_TRUSTED" <<'PY'
+  "$AX_TRUSTED" "$TMP/measurement.json" "$RECENT_RESTORED" "$ONLY" <<'PY'
 import datetime, hashlib, json, os, sys
 
 (
     results_dir, out_path, env_path, full_sha, short_sha, branch, dirty, date, runs_arg,
     headless, locked_start, locked_gui, build_seconds, app_bin, demo_project, ax_trusted,
-) = sys.argv[1:17]
+    measurement_path, recent_restored, only_arg,
+) = sys.argv[1:20]
+only_names = {x.strip() for x in only_arg.split(",") if x.strip()}
 
 env = json.load(open(env_path))
+measurement = json.load(open(measurement_path))
 app_bytes = open(app_bin, "rb").read()
 app_sha = hashlib.sha256(app_bytes).hexdigest()
 
@@ -829,6 +1133,7 @@ ORDER = [
     ("open_demo_project", "打开演示项目"),
     ("send_local_request", "发送本地请求"),
     ("json_200kb_pretty", "200KB JSON Pretty"),
+    ("mode_switch_cycle", "模式切换循环"),
     ("history_window", "历史窗开关"),
     ("idle_cpu_10s", "闲时 CPU 10s"),
     ("image_preview_1200x800", "图片预览 1200×800"),
@@ -837,15 +1142,60 @@ ORDER = [
     ("core_json_200kb", "Core JSON 微基准"),
 ]
 
-STANDARD = ("footprint_mb", "rss_mb", "cpu_s", "cpu_peak_pct", "rt_ms")
+FOUR_STAGE = ("baseline_mb", "peak_mb", "steady_mb", "released_mb")
+DERIVED = ("peak_delta_mb", "steady_delta_mb", "residual_delta_mb", "recovered_percent")
+STANDARD = ("rt_ms", "cpu_s", "cpu_peak_pct", "rss_mb")
+TS_KEYS = STANDARD + ("duration_s",)   # headless 场景的常用标量
+
+def median2(vals):
+    vals = sorted(vals)
+    n = len(vals)
+    if n == 0:
+        return None
+    m = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2.0
+    return round(m, 2) if not float(m).is_integer() else int(m)
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+def derive(d, baseline=None):
+    b = d.get("baseline_mb") if baseline is None else baseline
+    p = d.get("peak_mb")
+    s = d.get("steady_mb")
+    r = d.get("released_mb")
+    if b is not None and p is not None:
+        d["peak_delta_mb"] = round(p - b, 2)
+    if b is not None and s is not None:
+        d["steady_delta_mb"] = round(s - b, 2)
+    if b is not None and r is not None:
+        d["residual_delta_mb"] = round(r - b, 2)
+    if None not in (b, p, r) and (p - b) > 0.05:
+        d["recovered_percent"] = round((p - r) / (p - b) * 100.0, 1)
+
+def flatten_stage_keys(run):
+    """把 mkrun 写出的 stage.<name>.<field> 平铺键收成 run["stages"]。"""
+    stages = {}
+    for k in [k for k in run if k.startswith("stage.")]:
+        _, stage_name, field = k.split(".", 2)
+        stages.setdefault(stage_name, {})[field] = run.pop(k)
+    if stages:
+        run["stages"] = stages
+
+filtered_order = [(n, l) for (n, l) in ORDER if not only_names or n in only_names]
 
 scenarios = {}
-for name, _label in ORDER:
+for name, _label in filtered_order:
     path = os.path.join(results_dir, name + ".json")
     if not os.path.exists(path):
         continue
     data = json.load(open(path))
     runs = data.get("runs", [])
+    for r in runs:
+        flatten_stage_keys(r)
+        derive(r)
+        base = r.get("baseline_mb")
+        for st in r.get("stages", {}).values():
+            derive(st, baseline=base)
     entry = {
         "status": data.get("status", "ok"),
         "note": data.get("note", ""),
@@ -854,25 +1204,37 @@ for name, _label in ORDER:
     numeric_keys = set()
     for r in runs:
         for k, v in r.items():
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if is_num(v):
                 numeric_keys.add(k)
     for k in sorted(numeric_keys):
-        vals = sorted(
-            r[k] for r in runs
-            if isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)
-        )
-        if not vals:
-            continue
-        n = len(vals)
-        med = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2.0
-        entry[k] = round(med, 3) if isinstance(med, float) and not float(med).is_integer() else med
+        entry[k] = median2([r[k] for r in runs if is_num(r.get(k))])
+    # 疑似 HIToolbox 事件：按轮计数，不进中位数（避免 0/1 中位误读成「有一半概率」）
+    entry.pop("hitoolbox_suspected", None)
+    if any("hitoolbox_suspected" in r for r in runs):
+        entry["hitoolbox_suspected_runs"] = sum(1 for r in runs if r.get("hitoolbox_suspected"))
+    # 多步场景：stages 里每个数值字段取各轮中位
+    stage_names = []
+    for r in runs:
+        for sn in r.get("stages", {}):
+            if sn not in stage_names:
+                stage_names.append(sn)
+    if stage_names:
+        stages_out = {}
+        for sn in stage_names:
+            subs = [r["stages"][sn] for r in runs if sn in r.get("stages", {})]
+            fields = sorted({k for s in subs for k, v in s.items() if is_num(v)})
+            stages_out[sn] = {k: median2([s[k] for s in subs if is_num(s.get(k))]) for k in fields}
+        entry["stages"] = stages_out
+    for k in FOUR_STAGE + DERIVED:
+        entry.setdefault(k, None)
     for k in STANDARD:
         entry.setdefault(k, None)
     entry["samples"] = runs
     scenarios[name] = entry
 
 doc = {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
+    "schema": "bench-v2: baseline / peak / steady / released",
     "commit": full_sha,
     "shortCommit": short_sha,
     "branch": branch,
@@ -885,6 +1247,8 @@ doc = {
     "runsPerScenario": int(runs_arg),
     "axTrusted": ax_trusted == "true",
     "buildSeconds": int(build_seconds) if build_seconds else None,
+    "recentProjectsRestored": bool(int(recent_restored)),
+    "measurement": measurement,
     "app": {"path": app_bin, "binarySha256": app_sha, "binaryBytes": len(app_bytes)},
     "demoProject": demo_project,
     "host": env,
@@ -902,26 +1266,44 @@ def fmt(v, digits=2):
     return str(v)
 
 print()
-print(f"==> 结果：{out_path}")
-print(f"    commit {short_sha} · {env.get('chip', '')} · macOS {env.get('osVersion', '')} · 屏幕 {env.get('screens', '')} · 锁定={bool(int(locked_start))}")
+print("==> 结果：" + out_path)
+print(f"    commit {short_sha} · {env.get('chip', '')} · macOS {env.get('osVersion', '')} · 屏幕 {env.get('screens', '')} · 锁定={bool(int(locked_start))} · recentProjectsRestored={bool(int(recent_restored))}")
 print()
-header = f"{'场景':<22} {'footprint':>10} {'RSS':>8} {'CPU s':>8} {'CPU pk%':>8} {'RT ms':>8} {'样本':>4}  状态/备注"
-print(header)
-print("-" * 110)
-for name, label in ORDER:
+head = (f"{'场景':<20} {'base':>7} {'peak':>7} {'steady':>7} {'rel':>7} "
+        f"{'Δpeak':>7} {'Δsteady':>7} {'Δresid':>7} {'回收%':>7} {'RT ms':>6}  状态")
+print(head)
+print("-" * 104)
+for name, label in filtered_order:
     e = scenarios.get(name)
     if not e:
-        print(f"{label:<22} {'-':>10} {'-':>8} {'-':>8} {'-':>8} {'-':>8} {'-':>4}  未运行")
+        print(f"{label:<20} 未运行")
         continue
     print(
-        f"{label:<22} {fmt(e.get('footprint_mb')):>10} {fmt(e.get('rss_mb')):>8} "
-        f"{fmt(e.get('cpu_s'), 3):>8} {fmt(e.get('cpu_peak_pct'), 1):>8} {fmt(e.get('rt_ms'), 0):>8} "
-        f"{e.get('runs', 0):>4}  {e.get('status', '')}"
+        f"{label:<20} {fmt(e.get('baseline_mb')):>7} {fmt(e.get('peak_mb')):>7} "
+        f"{fmt(e.get('steady_mb')):>7} {fmt(e.get('released_mb')):>7} "
+        f"{fmt(e.get('peak_delta_mb')):>7} {fmt(e.get('steady_delta_mb')):>7} "
+        f"{fmt(e.get('residual_delta_mb')):>7} {fmt(e.get('recovered_percent'), 1):>7} "
+        f"{fmt(e.get('rt_ms'), 0):>6}  {e.get('status', '')}"
     )
+
+print()
+print("分阶段（stages，中位；delta 相对该场景 baseline）：")
+any_stage = False
+for name, label in filtered_order:
+    e = scenarios.get(name)
+    if not e or not e.get("stages"):
+        continue
+    any_stage = True
+    for sn, sv in e["stages"].items():
+        parts = [f"{k}={fmt(v, 3) if isinstance(v, float) else v}" for k, v in sv.items()]
+        print(f"  - {label} · {sn}: " + ", ".join(parts))
+if not any_stage:
+    print("  （无）")
+
 print()
 print("备注 / 附加指标：")
-SKIP = set(STANDARD) | {"status", "note", "runs", "samples"}
-for name, label in ORDER:
+SKIP = set(FOUR_STAGE) | set(DERIVED) | set(STANDARD) | {"status", "note", "runs", "samples", "stages"}
+for name, label in filtered_order:
     e = scenarios.get(name)
     if not e:
         continue
@@ -930,11 +1312,11 @@ for name, label in ORDER:
         if k in SKIP:
             continue
         v = e[k]
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
+        if is_num(v):
             extras.append(f"{k}={fmt(v, 3) if isinstance(v, float) else v}")
     line = f"- {label} [{e.get('status')}]"
     if extras:
-        line += " " + ", ".join(extras[:12])
+        line += " " + ", ".join(extras[:16])
     print(line)
     if e.get("note"):
         print(f"    {e['note']}")
