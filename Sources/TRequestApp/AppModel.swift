@@ -220,6 +220,11 @@ final class AppModel: ObservableObject {
     /// 请求级重定向策略覆盖（nil = 默认跟随）；随草稿写回请求模型。
     @Published var draftRedirectPolicyOverride: RedirectPolicyOverride? = nil
     @Published var draftURL: String = "https://httpbin.org/get"
+
+    /// 主窗口宽度（pt）：由 `ProjectWindowAccessor` 在挂上窗口 / 缩放窗口时回调，
+    /// 主工具栏据此自适应 URL 输入框宽度（`RequestToolbarLayout.adaptiveURLWidth`）。
+    /// 0 = 还没拿到窗口宽度（首次布局前），工具栏按默认 ideal 宽排。
+    @Published var windowWidth: CGFloat = 0
     @Published var draftQueryItems: [KeyValueItem] = []
     @Published var draftHeaders: [KeyValueItem] = []
     /// 请求级变量（多级变量作用域的最高层；条目可标 `isSecret`，真值只落本机 `.trequest/secrets.json`）。

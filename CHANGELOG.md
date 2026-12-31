@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### 实机 QA 第四轮（`chore/qa-round4`）：窄窗主工具栏自适应（修 A6）+ 第四轮走查记录
+
+第四轮实机走查（见 [`docs/QA-REPORT-20261231.md`](docs/QA-REPORT-20261231.md) §7）：窄窗工具栏（A6，**修前复现 + 修后 900 实测通过**）、设置 helper 改项即时生效（AB2 / AB3 一部分 + 语言 / 行号开关往返）、侧栏右键「制作副本」与 ⌥⌘N 新建分组（B5 / B13 / B14 一部分）、JSON 树右键复制路径 / 值 + 英文界面（Y6 一部分 / Y12）、版本历史整项目恢复往返（X7 再恢复）。
+
+- **【bug A6】窄窗（900 宽）主工具栏整组被收进「» 更多工具栏项」**：`RequestToolbarLayout` 的宽度预算（858 ≤ 900）只算了「方法 + URL + 发送」，但运行时 NSToolbar 里 SwiftUI 的 `.principal` item 固定按 URL 的 **ideal** 宽（300）上报（实测整组 469pt，不随窗口压缩），加上窗口标题区最小 ~325pt、环境选择 150pt、两侧留白，整条工具栏至少需要 ~1100pt → 900 时整组溢出，发送按钮点不到。实测：1100 起环境选择才留下、~1080 起整组不留时环境先溢出、<950 整组也溢出；`.frame(maxWidth: .infinity)` 无效（toolbar item 仍按 ideal 固定）；`.windowToolbarStyle(.unifiedCompact)` 只省 5pt 且工具栏变矮，弃用。
+- 修法（`Sources/TRequestApp/WindowChromeSupport.swift`、`ContentView.swift`、`AppModel.swift`）：主窗口宽度由 `ProjectWindowAccessor`（`NSWindow.didResizeNotification` + 挂上窗口时一次）回写 `AppModel.windowWidth`；`RequestToolbarLayout.adaptiveURLWidth(windowWidth:)` 按窗口宽度算 URL 输入框宽（宽窗 `urlIdealWidth` 300、窄窗按 `windowWidth - fixedToolbarChrome - groupFixedWidth` 缩到 `urlMinWidth` 96，**方法 / URL / 发送 / 环境全留在工具栏里不溢出**）；首次布局前（`windowWidth == 0`）先按 `urlMinWidth` 排，拿到窗口宽度后再长回（否则 900 宽恢复的窗口首帧就把整组收进「»」，收进去后不再重新测量）。常数：`sidebarToggleAndMarginWidth 121 + windowTitleMinWidth 325 + environmentPickerWidth 150 + trailingMarginWidth 35 = fixedToolbarChrome 631`（NSToolbar unified 实测）。
+- **实机（900×560）**：修前工具栏只有「隐藏边栏 + » 更多工具栏项」；修后方法下拉 88 / URL 97 / 发送 65 / 环境 150 全部在工具栏（无 » 项），点发送拿到 `/small` 200 · 355 B；1280 时 URL 回到 301（ideal）、1440 不变；新启（窗口恢复为 900）也直接全显示；1280 → 900 缩放正常自适应。
+- 测试：`Tests/TRequestAppTests/SidebarActionTests.swift` 新增 `testAdaptiveURLWidthKeepsEntireToolbarAtMinimumWindowWidth`（最窄窗口 URL 取最小、整条含环境在 900 预算内、宽窗回 ideal、单调不减且夹在 [min, ideal]）→ App 788、总 **2381**（Core 1593 + App 788）。
+- **观察（未改）**：设置里「超时（秒）」输入框没有上限校验（输入 30303030 也被接受写进 `requestTimeoutSeconds`）；英文下版本历史动作名 / 「恢复前」快照去重（恢复时恢复前内容 == 最新快照则不补）延续待决策。
+- 构建 / 文档：`bash scripts/test.sh` 2381 全绿（`VersionHistoryStoreTests.swift` 2 处既有 unused-variable warning 非本轮引入）；`bash scripts/lint.sh` 0/0；`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED 0 warning。
+
 ### 实机 QA 第三轮（`chore/qa-round3`）：设置「更新」区文案跟随 app 内语言 + 第三轮走查记录
 
 第三轮实机走查（见 [`docs/QA-REPORT-20261231.md`](docs/QA-REPORT-20261231.md) §6）：示例 CRUD（V2–V5、V7）、版本历史整项目恢复 / 清理（X7 / X9）、行内改名（B2）、删除集合 / 分组确认框 + 撤销重做（B15 / B16）、同一 Postman 文件重复导入自愈（B18 文件路径）、设置 helper 进程 / 语言即时生效 / 关窗退出（AB1 / AB3 / AB6 一轮）、守护开关（AA1 / AA6）、英文界面（X11 部分 / AA9）。

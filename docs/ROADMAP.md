@@ -22,7 +22,7 @@
 ### 0.1 发布门槛 checklist（已发 0.1.0：2026-12-31）
 
 - [x] `bash scripts/test.sh` 全绿：发版时（`release.sh` 内实跑）2372 项全绿（Core 1593 + App 779），0 warning
-- [ ] §6 真机验收 checklist 全过（含 SSE 行；开发环境无 GUI，必须补）——**未全过**：`docs/QA-REPORT-20261231.md` 走查了大部分新 UI，仍有未走查清单（报告 §1）
+- [ ] §6 真机验收 checklist 全过（含 SSE 行；开发环境无 GUI，必须补）——**未全过**：`docs/QA-REPORT-20261231.md` 已做四轮走查（§1/§5/§6/§7）：窄窗 900 工具栏自适应已修并实测通过（A6）；其余每轮「未走查」清单见各节（¥Runner / SSE / WS 实连、拖拽、部分设置项与守护用例等）
 - [ ] 沙盒版实机验证：Keychain 主密钥弹授权 / vault 容器路径 / `TREQUEST_PROJECT_PATH` / 文件书签 / 沙盒下 `--self-test`
 - [ ] GUI 基准补齐（`docs/bench/`：锁屏态无窗口部分已测，窗口 / 交互部分待解锁后测）
 - [x] `bash scripts/make-release.sh --variant direct` 产物安装验证：**公网下载的 `install.sh`** + **公网下载的 zip**（10709869 B，sha256 `d8cd…`）用 `--local-zip` 装到临时目录（`/tmp/tr-release-install`，不装 `/Applications` 避开同 bundle id 多副本冲突）→ 版本 0.1.0 / `TRequestVariant=direct` / 无 `app-sandbox` / Hardened Runtime / Team 47P7D42GZW / `codesign --verify --deep --strict` OK / quarantine 0 / 带 watchdog LaunchAgent plist；纯网络路径（`install.sh` 自己 curl GitHub）在本机限速 ~20–30 KB/s 下两次都撞上脚本的 `--max-time 300`（第一次 300 s 时 6.2 MB / 10.7 MB 超时；第二次 280 s 时 5.5 MB）→ 网络环境问题（慢链路 300 s 偏紧，遗留）；更新器对真实 GitHub Release 的 appcast：公网 appcast.json 用仓库公钥 Ed25519 验签 `true`；AppUpdaterCore 0.2.0 无界面跑通「本地回环签名 appcast（0.1.1，zip 带 quarantine）→ 验签 → 下载 → SHA-256 → 验签新包 → 替换 0.1.0 副本 → 清 quarantine → 备份 0.1.0」；**应用内 GUI 自更新（AppUpdaterUI 面板「下载并安装」+ 新版本启动后 watchdog 重新登记）未验**（发版时屏幕锁定，见发版报告）
