@@ -125,9 +125,130 @@ enum VersionHistoryFormatting {
     }
 
     /// 快照动作名（存进数据的字符串；空串给占位文案）。
+    ///
+    /// 动作名是**落盘的快照数据**（旧项目里是中文；Core `restore` 的默认 `preRestoreAction` 也是「恢复前」），
+    /// 而且抓快照那一刻的界面语言会决定它存中文还是英文。为了不在界面上混语言，显示层按当前界面语言
+    /// 查一遍中英对照表：英文界面把已知中文动作名换成英文，中文界面把已知英文动作名换回中文；
+    /// 未识别的（用户自定义 / 以后新增的）原样返回。**数据层字段不改**（旧项目兼容）。
     static func actionTitle(_ action: String) -> String {
         let trimmed = action.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? L10n.t("快照", "Snapshot") : trimmed
+        guard !trimmed.isEmpty else { return L10n.t("快照", "Snapshot") }
+        return localizedActionName(trimmed, chinese: L10n.isChinese)
+    }
+
+    /// 快照动作名中英对照（中文, 英文）——与抓快照处 `captureVersionSnapshot(action:)` /
+    /// `applyCollectionChange(named:)` 传给 `L10n.t(...)` 的文案一一对应
+    /// （`AppModel.swift` / `AppModel+ImportExport.swift` / `AppModel+VersionHistory.swift`；新增动作名时两边一起加）。
+    static let actionNamePairs: [(zh: String, en: String)] = [
+        ("打开项目", "Open Project"),
+        ("保存请求", "Save Request"),
+        ("自动保存", "Autosave"),
+        ("删除前", "Before Delete"),
+        ("删除集合前", "Before Deleting Collection"),
+        ("删除分组前", "Before Deleting Group"),
+        ("撤销", "Undo"),
+        ("重做", "Redo"),
+        ("新建环境", "New Environment"),
+        ("重命名环境", "Rename Environment"),
+        ("删除环境", "Delete Environment"),
+        ("修改环境", "Edit Environment"),
+        ("新建请求", "New Request"),
+        ("新建分组", "New Group"),
+        ("新建集合", "New Collection"),
+        ("从历史载入请求", "Load from History"),
+        ("重命名", "Rename"),
+        ("删除集合", "Delete Collection"),
+        ("删除分组", "Delete Group"),
+        ("移出分组", "Remove from Group"),
+        ("移动请求", "Move Request"),
+        ("移动到分组", "Move to Group"),
+        ("修改集合设置", "Change Collection Settings"),
+        ("修改分组设置", "Change Group Settings"),
+        ("导入 cURL", "Import cURL"),
+        ("导入 OpenAPI", "Import OpenAPI"),
+        ("导入 Postman", "Import Postman"),
+        ("导入 Insomnia", "Import Insomnia"),
+        ("保存响应示例", "Save Response Example"),
+        ("删除响应示例", "Delete Response Example"),
+        ("重命名响应示例", "Rename Response Example"),
+        ("制作副本", "Duplicate"),
+        ("删除请求", "Delete Request"),
+        ("恢复前", "Before Restore"),
+        ("恢复", "Restore")
+    ]
+
+    /// 带参数的动作名前缀（「移动到分组：G1 分组」「已恢复文件：x」这类）：按前缀匹配，参数部分原样保留。
+    /// 中文前缀统一用全角冒号「：」；匹配时半角冒号（后面可不带空格）也认。
+    static let actionPrefixPairs: [(zh: String, en: String)] = [
+        ("移动到分组：", "Moved to group: "),
+        ("移动到集合：", "Moved to collection: "),
+        ("已恢复文件：", "Restored file: ")
+    ]
+
+    /// 带数量的动作名（「复制 3 项」↔「Duplicate 3 Items」/「删除 2 项」↔「Delete 2 Items」）。
+    static let actionCountedPairs: [(zhPrefix: String, zhSuffix: String, enPrefix: String, enSuffix: String)] = [
+        ("复制 ", " 项", "Duplicate ", " Items"),
+        ("删除 ", " 项", "Delete ", " Items")
+    ]
+
+    /// 把落盘的动作名按当前界面语言映射：`chinese == true` 时英文 → 中文，否则中文 → 英文；未识别原样返回。
+    static func localizedActionName(_ name: String, chinese: Bool) -> String {
+        // 1) 完全匹配（去掉首尾空白后）
+        for pair in actionNamePairs {
+            if chinese {
+                if name == pair.en { return pair.zh }
+            } else if name == pair.zh {
+                return pair.en
+            }
+        }
+        // 2) 前缀匹配：参数（分组名 / 路径）原样拼回去
+        for pair in actionPrefixPairs {
+            if chinese {
+                if name.hasPrefix(pair.en) {
+                    return pair.zh + name.dropFirst(pair.en.count)
+                }
+            } else if let rest = chinesePrefixRest(of: name, prefix: pair.zh) {
+                return pair.en + rest
+            }
+        }
+        // 3) 带数量的动作：「复制 3 项」/「Duplicate 3 Items」（中间必须是纯数字才认）
+        for pair in actionCountedPairs {
+            if chinese {
+                if name.hasPrefix(pair.enPrefix), name.hasSuffix(pair.enSuffix),
+                   let count = numericMiddle(of: name, prefix: pair.enPrefix, suffix: pair.enSuffix) {
+                    return pair.zhPrefix + count + pair.zhSuffix
+                }
+            } else if name.hasPrefix(pair.zhPrefix), name.hasSuffix(pair.zhSuffix),
+                      let count = numericMiddle(of: name, prefix: pair.zhPrefix, suffix: pair.zhSuffix) {
+                return pair.enPrefix + count + pair.enSuffix
+            }
+        }
+        // 4) 未识别：原样返回
+        return name
+    }
+
+    /// 匹配中文前缀：全角冒号「：」、半角「:」、半角后带空格都认；返回参数部分（nil = 不匹配）。
+    private static func chinesePrefixRest(of name: String, prefix: String) -> String? {
+        // 先长后短：半角冒号后带空格的写法优先，免得把空格算进参数里
+        var variants = [prefix]
+        if prefix.hasSuffix("：") {
+            let stem = String(prefix.dropLast())
+            variants.append(stem + ": ")
+            variants.append(stem + ":")
+        }
+        for variant in variants where name.hasPrefix(variant) {
+            return String(name.dropFirst(variant.count))
+        }
+        return nil
+    }
+
+    /// 取出「前缀 + 纯数字 + 后缀」中间的数字串；不是纯数字 / 中间为空 → nil。
+    private static func numericMiddle(of name: String, prefix: String, suffix: String) -> String? {
+        let rest = name.dropFirst(prefix.count)
+        guard rest.count > suffix.count, rest.hasSuffix(suffix) else { return nil }
+        let middle = String(rest.dropLast(suffix.count))
+        guard !middle.isEmpty, middle.allSatisfy(\.isASCII), middle.allSatisfy(\.isNumber) else { return nil }
+        return middle
     }
 
     // MARK: - 日期格式化缓存

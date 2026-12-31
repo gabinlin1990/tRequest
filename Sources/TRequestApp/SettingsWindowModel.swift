@@ -26,6 +26,11 @@ final class SettingsWindowModel: ObservableObject {
 
     @Published private(set) var language: AppLanguage
     @Published private(set) var timeoutSeconds: Double
+    /// 超时输入框被拒绝后的提示（双语；nil = 没错误）。合法输入 / 写入成功会清掉。
+    @Published private(set) var timeoutValidationMessage: String? = nil
+    /// 超时输入框被拒绝的次数：每次拒绝 +1，设置页拿它当 TextField 的 `.id`，
+    /// 让输入框弹回已保存的旧值（被拒绝的值不写盘，也不该留在框里）。
+    @Published private(set) var timeoutRejectedEditCount = 0
     @Published private(set) var editorFontSize: Double
     @Published private(set) var showLineNumbers: Bool
     @Published private(set) var cookieJarEnabled: Bool
@@ -63,15 +68,18 @@ final class SettingsWindowModel: ObservableObject {
 
     // MARK: - 默认值（与设置界面展示一致）
 
-    static let defaultTimeoutSeconds: Double = 60
+    static let defaultTimeoutSeconds: Double = RequestTimeoutLimit.defaultSeconds
+    /// 超时秒数允许范围（与 Core `RequestTimeoutLimit.range` 同一份：1…3600 秒）。
+    static let timeoutSecondsRange: ClosedRange<Double> = RequestTimeoutLimit.range
     static let defaultEditorFontSize: Double = 12
     static let editorFontSizeRange: ClosedRange<Double> = 10...20
     static let defaultShowLineNumbers = true
     static let defaultCookieJarEnabled = true
 
+    /// 读出来的超时（旧版本没上限校验，偏好里可能有 `30303030` 这类值）：走 Core 的 `effective` 兜底
+    /// （非有限 / ≤ 0 → 60；超范围夹到 1…3600）。
     static func storedTimeout(defaults: UserDefaults) -> Double {
-        let value = defaults.double(forKey: SettingsHelperKeys.timeoutSeconds)
-        return value > 0 ? value : defaultTimeoutSeconds
+        RequestTimeoutLimit.effective(defaults.double(forKey: SettingsHelperKeys.timeoutSeconds))
     }
 
     static func storedEditorFontSize(defaults: UserDefaults) -> Double {
@@ -110,12 +118,28 @@ final class SettingsWindowModel: ObservableObject {
         reportChange(keys: [SettingsHelperKeys.appLanguage])
     }
 
-    /// 超时秒数（≤ 0 不合法：忽略）。
+    /// 超时秒数：只接受 `SettingsWindowModel.timeoutSecondsRange`（1…3600 秒）内的有限值。
+    /// 超范围 / 非有限 → **拒绝写入**（偏好和 `timeoutSeconds` 都不动），给 `timeoutValidationMessage` 提示，
+    /// 并 `timeoutRejectedEditCount + 1` 让设置页把输入框弹回已保存的旧值。合法值写盘并清掉提示。
     func setTimeoutSeconds(_ newValue: Double) {
-        guard newValue.isFinite, newValue > 0, newValue != timeoutSeconds else { return }
+        guard RequestTimeoutLimit.isAllowed(newValue) else {
+            timeoutValidationMessage = timeoutRangeMessage
+            timeoutRejectedEditCount += 1
+            return
+        }
+        timeoutValidationMessage = nil
+        guard newValue != timeoutSeconds else { return }
         defaults.set(newValue, forKey: SettingsHelperKeys.timeoutSeconds)
         timeoutSeconds = newValue
         reportChange(keys: [SettingsHelperKeys.timeoutSeconds])
+    }
+
+    /// 超时输入超范围时的提示文案（双语）。
+    var timeoutRangeMessage: String {
+        L10n.t(
+            "超时需为 1–3600 秒之间的数值，未保存。",
+            "Timeout must be a number between 1 and 3600 seconds. Not saved."
+        )
     }
 
     /// 正文字号（夹到 10...20）。

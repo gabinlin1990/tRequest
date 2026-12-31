@@ -24,10 +24,21 @@ struct SettingsView: View {
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .frame(width: 64)
+                        // 超范围输入被拒绝后 count +1 → 换一个身份重建输入框，框里弹回已保存的旧值。
+                        .id(settings.timeoutRejectedEditCount)
                 }
-                Text(L10n.t("单个请求超过这个时间就取消，默认 60 秒。", "A request is cancelled once it runs longer than this. Defaults to 60 seconds."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let timeoutError = settings.timeoutValidationMessage {
+                    Text(timeoutError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                } else {
+                    Text(L10n.t(
+                        "单个请求超过这个时间就取消，可填 1–3600 秒，默认 60 秒。",
+                        "A request is cancelled once it runs longer than this. 1–3600 seconds; defaults to 60."
+                    ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             Section(L10n.t("编辑器", "Editor")) {
                 Stepper(L10n.t("正文字号：\(Int(settings.editorFontSize)) pt", "Body font size: \(Int(settings.editorFontSize)) pt"),

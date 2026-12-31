@@ -181,7 +181,10 @@ final class VersionHistorySupportTests: XCTestCase {
             VersionHistoryFormatting.changeKindTitle(.deleted),
             VersionHistoryFormatting.changeCountsSummary(changes),
             VersionHistoryFormatting.changeCountsSummary([]),
-            VersionHistoryFormatting.actionTitle("")
+            VersionHistoryFormatting.actionTitle(""),
+            VersionHistoryFormatting.actionTitle("撤销"),
+            VersionHistoryFormatting.actionTitle("导入 Postman"),
+            VersionHistoryFormatting.actionTitle("复制 3 项")
         ]
         for output in outputs {
             XCTAssertFalse(containsCJK(output), "英文界面出现中文：\(output)")
@@ -190,5 +193,80 @@ final class VersionHistorySupportTests: XCTestCase {
         XCTAssertEqual(VersionHistoryFormatting.changeCountsSummary(changes), "3 files · +1 added · 1 modified · 1 deleted")
         XCTAssertEqual(VersionHistoryFormatting.fileCount(1), "1 file")
         XCTAssertEqual(VersionHistoryFormatting.fileCount(3), "3 files")
+    }
+
+    // MARK: - 动作名显示层映射（落盘数据不变，只按界面语言翻译显示）
+
+    func testActionTitleMapsStoredChineseActionNamesToEnglish() {
+        L10n.setLanguageOverride(.english)
+        // 整张表都过一遍：每个已知中文动作名都有英文显示，且英文不含中文
+        XCTAssertGreaterThanOrEqual(VersionHistoryFormatting.actionNamePairs.count, 30)
+        for pair in VersionHistoryFormatting.actionNamePairs {
+            let title = VersionHistoryFormatting.actionTitle(pair.zh)
+            XCTAssertEqual(title, pair.en, "\(pair.zh) 应显示为 \(pair.en)")
+            XCTAssertFalse(containsCJK(title), "英文动作名不应含中文：\(title)")
+            XCTAssertFalse(title.isEmpty)
+        }
+        // 常见动作逐项确认
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("撤销"), "Undo")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("重做"), "Redo")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("导入 Postman"), "Import Postman")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("删除分组"), "Delete Group")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("重命名"), "Rename")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("恢复"), "Restore")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("恢复前"), "Before Restore")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("自动保存"), "Autosave")
+        // 前后空白先去掉再认
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("  重命名 \n"), "Rename")
+        // 已经是英文的不动
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Undo"), "Undo")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Duplicate"), "Duplicate")
+        // 未识别回退原文
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("自定义动作"), "自定义动作")
+        // 空串走占位文案
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("   "), "Snapshot")
+    }
+
+    func testActionTitleMapsParameterizedActionNames() {
+        // 英文界面：带参数的动作按前缀 / 数量映射，参数原样保留
+        L10n.setLanguageOverride(.english)
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("移动到分组：G1 分组"), "Moved to group: G1 分组")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("移动到分组:G1"), "Moved to group: G1", "半角冒号也认")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("移动到分组: G1"), "Moved to group: G1", "半角冒号后带空格也认")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("移动到集合：集合 A"), "Moved to collection: 集合 A")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("已恢复文件：collections/x.json"), "Restored file: collections/x.json")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("复制 3 项"), "Duplicate 3 Items")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("删除 2 项"), "Delete 2 Items")
+        // 中间不是纯数字 / 没有匹配前缀 → 原样返回
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("复制 x 项"), "复制 x 项")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("移动到不明位置：G1"), "移动到不明位置：G1")
+        // 已是英文的原样返回
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Moved to group: G1"), "Moved to group: G1")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Duplicate 3 Items"), "Duplicate 3 Items")
+        // 完全匹配优先于前缀 / 数量（「移动到分组」不带参数时不加冒号）
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("移动到分组"), "Move to Group")
+
+        // 中文界面：旧项目里英文存的动作名换回中文，中文原样保留
+        L10n.setLanguageOverride(.simplifiedChinese)
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Moved to group: G1 分组"), "移动到分组：G1 分组")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Restored file: collections/x.json"), "已恢复文件：collections/x.json")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Duplicate 3 Items"), "复制 3 项")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Delete 2 Items"), "删除 2 项")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("移动到分组：G1 分组"), "移动到分组：G1 分组")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Duplicate items"), "Duplicate items", "不是数字不认")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("自定义动作"), "自定义动作")
+    }
+
+    func testActionTitleMapsEnglishStoredActionNamesBackToChinese() {
+        L10n.setLanguageOverride(.simplifiedChinese)
+        for pair in VersionHistoryFormatting.actionNamePairs {
+            XCTAssertEqual(VersionHistoryFormatting.actionTitle(pair.en), pair.zh, "\(pair.en) 应显示为 \(pair.zh)")
+            XCTAssertFalse(VersionHistoryFormatting.actionTitle(pair.en).isEmpty)
+        }
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Undo"), "撤销")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Import Postman"), "导入 Postman")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Before Restore"), "恢复前")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("自动保存"), "自动保存")
+        XCTAssertEqual(VersionHistoryFormatting.actionTitle("Unknown Action"), "Unknown Action")
     }
 }

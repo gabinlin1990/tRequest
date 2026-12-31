@@ -359,6 +359,95 @@ final class SettingsWindowModelTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty)
     }
 
+    // MARK: 超时范围校验（1…3600 秒）
+
+    func testTimeoutAcceptsRangeBoundaries() {
+        let defaults = makeDefaults()
+        var sent: [SettingsHelperMessage] = []
+        let model = makeModel(defaults: defaults) { sent.append($0) }
+        model.setTimeoutSeconds(1)
+        XCTAssertEqual(model.timeoutSeconds, 1)
+        XCTAssertEqual(defaults.double(forKey: "requestTimeoutSeconds"), 1)
+        XCTAssertNil(model.timeoutValidationMessage)
+        model.setTimeoutSeconds(3600)
+        XCTAssertEqual(model.timeoutSeconds, 3600)
+        XCTAssertEqual(defaults.double(forKey: "requestTimeoutSeconds"), 3600)
+        XCTAssertNil(model.timeoutValidationMessage)
+        XCTAssertEqual(sent.count, 2)
+        for bad in [3601.0, 30_303_030.0, 0.5, 0, -5, .nan, .infinity, -.infinity] {
+            XCTAssertFalse(RequestTimeoutLimit.isAllowed(bad), "\(bad) 不该在允许范围内")
+        }
+    }
+
+    func testTimeoutOutOfRangeIsRejectedNotPersistedAndReported() {
+        let defaults = makeDefaults()
+        var sent: [SettingsHelperMessage] = []
+        let model = makeModel(defaults: defaults) { sent.append($0) }
+        model.setTimeoutSeconds(30)
+        XCTAssertEqual(model.timeoutSeconds, 30)
+        XCTAssertNil(model.timeoutValidationMessage)
+        sent.removeAll()
+
+        var rejections = 0
+        for bad in [30_303_030.0, 3601.0, 0.5, 0.0, -5.0, .nan, .infinity] {
+            model.setTimeoutSeconds(bad)
+            rejections += 1
+            XCTAssertEqual(model.timeoutSeconds, 30, "超范围 \(bad) 拒绝写入，已保存的值不动")
+            XCTAssertEqual(defaults.double(forKey: "requestTimeoutSeconds"), 30, "超范围 \(bad) 不写进偏好")
+            XCTAssertEqual(model.timeoutRejectedEditCount, rejections, "每次拒绝 +1（设置页用它把输入框弹回旧值）")
+            XCTAssertEqual(model.timeoutValidationMessage, model.timeoutRangeMessage)
+            XCTAssertTrue(model.timeoutValidationMessage?.contains("1–3600") ?? false, "提示里写清允许范围")
+            XCTAssertTrue(sent.isEmpty, "被拒绝的输入不通知主进程")
+        }
+
+        // 再填合法值：写入成功并清掉提示
+        model.setTimeoutSeconds(45)
+        XCTAssertEqual(model.timeoutSeconds, 45)
+        XCTAssertEqual(defaults.double(forKey: "requestTimeoutSeconds"), 45)
+        XCTAssertNil(model.timeoutValidationMessage)
+        XCTAssertEqual(model.timeoutRejectedEditCount, rejections, "合法输入不再 +1")
+        XCTAssertEqual(sent, [SettingsHelperMessage(event: .settingsChanged, keys: ["requestTimeoutSeconds"])])
+    }
+
+    func testTimeoutRangeMessageIsBilingual() {
+        let defaults = makeDefaults()
+        let model = makeModel(defaults: defaults)
+
+        L10n.setLanguageOverride(.simplifiedChinese)
+        model.setTimeoutSeconds(30_303_030)
+        XCTAssertEqual(model.timeoutValidationMessage, "超时需为 1–3600 秒之间的数值，未保存。")
+
+        L10n.setLanguageOverride(.english)
+        model.setTimeoutSeconds(30_303_030)
+        XCTAssertEqual(model.timeoutValidationMessage, "Timeout must be a number between 1 and 3600 seconds. Not saved.")
+        let hasCJK = model.timeoutValidationMessage?.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } ?? true
+        XCTAssertFalse(hasCJK, "英文提示不含中文")
+    }
+
+    func testStoredTimeoutOutOfRangeIsClampedOnLoad() {
+        // 旧版本没上限校验：偏好里可能留着 30303030 → 读出来夹到 3600（不能「永远不超时」）
+        let defaults = makeDefaults()
+        defaults.set(30_303_030.0, forKey: "requestTimeoutSeconds")
+        XCTAssertEqual(makeModel(defaults: defaults).timeoutSeconds, 3600)
+
+        defaults.set(3601.0, forKey: "requestTimeoutSeconds")
+        XCTAssertEqual(makeModel(defaults: defaults).timeoutSeconds, 3600)
+
+        defaults.set(3600.0, forKey: "requestTimeoutSeconds")
+        XCTAssertEqual(makeModel(defaults: defaults).timeoutSeconds, 3600)
+
+        // > 0 但小于下限（1 秒）→ 夹到 1
+        defaults.set(0.5, forKey: "requestTimeoutSeconds")
+        XCTAssertEqual(makeModel(defaults: defaults).timeoutSeconds, 1)
+
+        // ≤ 0 → 默认 60
+        defaults.set(-1.0, forKey: "requestTimeoutSeconds")
+        XCTAssertEqual(makeModel(defaults: defaults).timeoutSeconds, 60)
+
+        defaults.set(0.0, forKey: "requestTimeoutSeconds")
+        XCTAssertEqual(makeModel(defaults: defaults).timeoutSeconds, 60)
+    }
+
     func testSetEditorFontSizeClampsAndReports() {
         let defaults = makeDefaults()
         var sent: [SettingsHelperMessage] = []
