@@ -18,7 +18,7 @@
 | 自更新（AppUpdater） | 保留（菜单「检查更新…」/ 启动自动检查 / 设置「更新」区） | **编译期整体裁剪**（`#if !TREQUEST_STORE`，菜单 / 设置 / 自动检查都没有） |
 | 数据位置 | 真实用户目录（偏好 `~/Library/Preferences/`、vault `~/Library/Application Support/tRequest/vault/`） | 沙盒容器 `~/Library/Containers/io.github.gabinlin1990.trequest/Data/...` |
 | 构建命令 | `scripts/build-app.sh --variant direct` / `scripts/make-release.sh --variant direct` | `scripts/build-app.sh --variant store` / `scripts/make-release.sh --variant store` |
-| 产物 | `build/tRequest.app`；`build/release/tRequest-<版本>.zip` + `appcast.json` | `build/tRequest-store.app`；`build/store-release/tRequest-<版本>-store.zip`（**只本地，不生成 appcast、不发布**） |
+| 产物 | `build/tRequest.app`；`build/release/tRequest-<版本>.zip` + `appcast.json` + `install.sh` | `build/tRequest-store.app`；`build/store-release/tRequest-<版本>-store.zip`（**只本地，不生成 appcast / install.sh、不发布**） |
 | 一键发版 | `scripts/release.sh`（GitHub / 可选 Gitee） | `scripts/release.sh --variant store`：强制 `SKIP_PUBLISH=1`，只本地打包 / 提交 / 打 tag |
 
 旧沙盒版用户切到 direct：首次启动自动把容器里的偏好 plist（只补缺失键、不覆盖新值）和 `vault/`（只补缺失文件）
@@ -33,7 +33,7 @@
 | entitlements | direct：空 dict（不开沙盒）；store：`tRequest.entitlements`（App Sandbox + network.client + user-selected + bookmarks） | 同左，按 `--variant` 选（direct 断言无 app-sandbox；store 断言有 app-sandbox + network.client） |
 | `get-task-allow` | 无（ad-hoc 签名不带；脚本断言） | 无（签名后断言，含即失败） |
 | 架构 | 本机单架构 | 通用二进制 arm64 + x86_64（`swift build --arch arm64 --arch x86_64`） |
-| 产物 | direct：`build/tRequest.app`；store：`build/tRequest-store.app` | direct：`build/release/tRequest.app`、`tRequest-<版本>.zip`、`appcast.json`；store：`build/store-release/tRequest-<版本>-store.zip` |
+| 产物 | direct：`build/tRequest.app`；store：`build/tRequest-store.app` | direct：`build/release/tRequest.app`、`tRequest-<版本>.zip`、`appcast.json`、`install.sh`；store：`build/store-release/tRequest-<版本>-store.zip`（无 install.sh） |
 | 沙盒影响 | direct 能用 `TREQUEST_PROJECT_PATH=/任意目录` 打开项目；store 只能访问用户选择的目录 | direct 非沙盒（`TREQUEST_PROJECT_PATH` 可用）；store 沙盒里只能访问**用户选择**的目录（`NSOpenPanel` / 已授权的书签） |
 
 想验证 store 沙盒行为，用 `make-release.sh --variant store`（或 `build-app.sh --variant store`）打的包；日常发版 / 开发用 direct。
@@ -67,8 +67,8 @@ bash scripts/release.sh               # 默认 patch 递增；新功能可 --bum
 3. 跑 `TEST_CMD`（`bash scripts/test.sh`）
 4. 升版本号：`Config/Info.plist` 的 `CFBundleShortVersionString` 改成目标版本，`CFBundleVersion` +1（`VERSION_FORMAT=plist`：XML 文本级替换，只改字段值，注释 / 排版 / 字段顺序原样保留；读值用 `/usr/libexec/PlistBuddy`，二进制 plist 写走 `plistlib`）
 5. 归档：`CHANGELOG.md`、`docs/RELEASE_NOTES.md` 的 `[Unreleased]` → `## [x.y.z] - 日期`（顶部保留新的空 `[Unreleased]`）
-6. 调 `BUILD_CMD` = `bash scripts/make-release.sh --variant <direct|store> --notes-file "$RELEASE_NOTES_PATH"` 打包（默认 direct：zip + `appcast.json`；store 只本地 zip、自动跳过后面的发布）
-7. 提交 `release: vX.Y.Z（标题）`、打 tag `vX.Y.Z`、`git push origin main` + tag、`gh release create vX.Y.Z build/release/tRequest-<版本>.zip build/release/appcast.json --title vX.Y.Z`
+6. 调 `BUILD_CMD` = `bash scripts/make-release.sh --variant <direct|store> --notes-file "$RELEASE_NOTES_PATH"` 打包（默认 direct：zip + `appcast.json` + `install.sh`；store 只本地 zip、自动跳过后面的发布）
+7. 提交 `release: vX.Y.Z（标题）`、打 tag `vX.Y.Z`、`git push origin main` + tag、`gh release create vX.Y.Z build/release/tRequest-<版本>.zip build/release/appcast.json build/release/install.sh --title vX.Y.Z`（`RELEASE_ASSETS`；`release.sh` 断言 direct 必须带 `install.sh`、store 不得带）
 8. `GITEE_REPO` 非空时再镜像到 Gitee（推分支 + tag、OpenAPI v5 建 Release 并传同样资产）
 
 常用选项：`--dry-run`、`--skip-test`、`--skip-build`、`--skip-publish`（只本地打包 / 提交 / 打 tag）、`--variant direct|store`、`--title`、`--config`、`--yes`。
@@ -100,8 +100,9 @@ RELEASE_VERSION=0.2.0 bash scripts/make-release.sh --notes-file <说明文件>
   - store：entitlements 含 `com.apple.security.app-sandbox`、`network.client`、`files.user-selected.read-write`、`files.bookmarks.app-scope`；二进制无 `AppUpdaterSupport` 符号、无 `tRequest-appcast-v1` / `gabinlin1990/tRequest/releases` / `gitee.com/api/v5` 字符串
   - `codesign -dvvv` 的 flags 带 `runtime`（Hardened Runtime）
   - 非 ad-hoc 时：`TeamIdentifier=47P7D42GZW`、`Authority=Apple Development`
-- 产物（direct）：`build/release/tRequest-<版本>.zip`（`ditto -c -k --keepParent`，根目录 `tRequest.app`）、`build/release/appcast.json`。
-- 产物（store）：`build/store-release/tRequest-<版本>-store.zip`；**不生成 appcast、不上传 GitHub / Gitee**（App Store 上传用 Xcode Organizer 或 Transporter）。
+- 产物（direct）：`build/release/tRequest-<版本>.zip`（`ditto -c -k --keepParent`，根目录 `tRequest.app`）、`build/release/appcast.json`、`build/release/install.sh`。
+- 产物（store）：`build/store-release/tRequest-<版本>-store.zip`；**不生成 appcast、不生成 install.sh、不上传 GitHub / Gitee**（App Store 上传用 Xcode Organizer 或 Transporter）。
+- `install.sh`（一行安装脚本，见 [INSTALL.md](INSTALL.md)）：由模板 `scripts/install.sh` 注入 `APP_VERSION` / `ZIP_SHA256`（= 这一版 zip 的真实 sha256）/ `GITHUB_REPO` / `GITEE_REPO`（来自 `release.conf`，为空则不启用 Gitee 回退）生成；`chmod +x`。生成后断言（任何一条失败即非 0 退出）：占位符全部替换、`bash -n` 通过、内嵌版本号 / sha256 与 zip 实际值一致、`--dry-run` 输出含版本 / sha / `zipURL`（配了 Gitee 还含 Gitee 地址）、用 `--local-zip <zip> --install-dir <临时目录> --no-open` 冒烟安装并校验装出 `TRequestVariant=direct` / 版本号 / 无 `com.apple.quarantine`。`release.conf` 的 direct `RELEASE_ASSETS` 含 `build/release/install.sh`（GitHub 与 Gitee Release 共用），`release.sh` 会断言；store 不生成也不上传。
 - `appcast.json` 字段（与 tShot 相同）：`version`、`minOS`（`14.0`）、`zipURL`（`https://github.com/<REPO>/releases/download/v<版本>/tRequest-<版本>.zip`）、`zipMirrors`（仅配了 `GITEE_REPO` 才有）、`sha256`、`notes`、`history`（从 `docs/RELEASE_NOTES.md` 所有 `## [x.y.z]` 段生成，新→旧）、`signature`（Ed25519 base64）。
 
 ### appcast 签名密钥（Ed25519，防中间人）
@@ -153,14 +154,22 @@ RELEASE_VERSION=0.2.0 bash scripts/make-release.sh --notes-file <说明文件>
 ```bash
 bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md
 git tag v0.1.0 && git push origin v0.1.0
-gh release create v0.1.0 build/release/tRequest-0.1.0.zip build/release/appcast.json \
+gh release create v0.1.0 build/release/tRequest-0.1.0.zip build/release/appcast.json build/release/install.sh \
   --title "v0.1.0" --notes-file <只含本版说明的 md>
 ```
-或在网页 Releases → Draft a new release → 选 tag → 上传 zip 与 `appcast.json` → Publish。手动流程要自己保证版本号、`CHANGELOG.md`、`docs/RELEASE_NOTES.md` 已一致归档。
+或在网页 Releases → Draft a new release → 选 tag → 上传 zip、`appcast.json` 与 `install.sh` → Publish（少传 `install.sh` 会让 README 的一行安装 404）。手动流程要自己保证版本号、`CHANGELOG.md`、`docs/RELEASE_NOTES.md` 已一致归档。
 
 ## 5) 用户安装 / 首次打开
 
-发布包用 **Apple Development 证书**签名（Hardened Runtime 已启用、无 `get-task-allow`、**未公证**）。用户从 Releases 下载 zip、解压后把 `tRequest.app` 拖进「应用程序」；
+推荐用一行安装（direct 版；自动下载 → 校验 sha256 → 安装到 `/Applications` → 清掉 quarantine → 打开；GitHub 失败且配置了 Gitee 时回退 Gitee）：
+
+```bash
+curl -fsSL https://github.com/gabinlin1990/tRequest/releases/latest/download/install.sh | bash
+```
+
+脚本用什么、怎么校验、参数与回滚见 [INSTALL.md](INSTALL.md)；`install.sh` 由 `make-release.sh` 生成并作为 Release 资产上传（见 §3）。
+
+不跑脚本也可以手动装：发布包用 **Apple Development 证书**签名（Hardened Runtime 已启用、无 `get-task-allow`、**未公证**）。用户从 Releases 下载 zip、解压后把 `tRequest.app` 拖进「应用程序」；
 首次打开若被 Gatekeeper 拦下：Finder 里「右键 → 打开」，或到 系统设置 → 隐私与安全性 点「仍要打开」一次。
 （不公证是照 tShot 现在的路线；本机目前也没有 Developer ID Application 证书。以后拿到 Developer ID 证书再谈公证与换签名身份。）
 

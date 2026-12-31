@@ -118,6 +118,24 @@ fi
 : "${VERSION_KEY:?配置缺少 VERSION_KEY}"
 : "${RELEASE_NOTES_FILE:?配置缺少 RELEASE_NOTES_FILE}"
 
+# 发布资产断言：install.sh（一行安装脚本）只属于 direct 变体 ——
+# direct 必须上传（README 的 curl .../releases/latest/download/install.sh 依赖它）；store 不能上传（沙盒包没有自更新）
+case "$VARIANT" in
+  direct)
+    case " ${RELEASE_ASSETS[*]:-} " in
+      *" build/release/install.sh"*) ;;
+      *) die "配置错误：direct 变体的 RELEASE_ASSETS 缺少 build/release/install.sh（一行安装脚本）" ;;
+    esac
+    ;;
+  store)
+    for asset in "${RELEASE_ASSETS[@]:-}"; do
+      case "$asset" in
+        *install.sh*) die "配置错误：store 变体不能上传 install.sh（${asset}）" ;;
+      esac
+    done
+    ;;
+esac
+
 # Gitee 镜像（GITEE_REPO 留空则关闭；配置里已给默认值，--config 可覆盖）
 GITEE_ENABLED=0
 GITEE_TOKEN_VALUE=""

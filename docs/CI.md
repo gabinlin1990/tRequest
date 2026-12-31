@@ -140,7 +140,7 @@ bash scripts/lint.sh --verbose  # 同义（保留参数）
 | `Sources/` 里的 `fatalError(`（只允许出现在 `init(coder:)` / `init?(coder:)` 前 3 行内） | ✗ 严重 | 1 处（`CodeTextEditor.swift` `init(coder:)`，已豁免）；其它 0 |
 | `TODO` / `FIXME` / `HACK`（`Sources/` + `Tests/`） | ! 告警 | 0 处 |
 | `try!` / `as!`（`Sources/`） | ! 告警 | 0 处 |
-| `scripts/*.sh` 语法（`bash -n`）与可执行位 | ✗ 严重 | 7 个脚本全部通过、均有可执行位 |
+| `scripts/*.sh` 语法（`bash -n`）与可执行位 | ✗ 严重 | 8 个脚本全部通过、均有可执行位（含 `install.sh` 模板） |
 | `.github/workflows/*.yml` YAML 可解析（`ruby -ryaml`，无 ruby 时 python3+yaml）+ 有 `run:` 步骤 + 无硬编码令牌 | ✗ 严重 | `ci.yml` 通过 |
 
 说明：当前基线里 `TODO/FIXME/HACK` 和 `try!`/`as!` 都是 0，所以「风格项只告警」在本轮不会漏报；以后新增会打印位置但不卡 CI，方便渐进清理。
@@ -187,6 +187,8 @@ bash scripts/bench.sh --headless --skip-build --strict --out /tmp/bench-headless
 ```
 
 本机（锁屏 / 无 GUI 环境，macOS 27.3.1 / Xcode 27.3）验过：`test.sh` 1797 项全绿；`lint.sh` 严重失败 0、告警 0；`coverage.sh --skip-test --lcov` 输出 57.21%（`--min 99` 时退出码 1，门槛生效）；`ruby -ryaml -e 'YAML.load_file(...)' .github/workflows/ci.yml` 可解析。`build-app.sh` 在 GitHub runner 的 `app-build` job 上已实跑成功（本轮本地未重跑）。GitHub 上的首次真跑结果见 §1 末尾「GitHub 上首次真跑」。
+
+一行安装脚本 `scripts/install.sh` 的行为测试也在 `test.sh` 里（`Tests/TRequestAppTests/InstallScriptTests.swift`，21 项）：不联网（下载回退用 PATH 里的假 `curl`）、不写 `/Applications`（`--install-dir` 指向临时目录）、不打开 GUI（`--no-open`），符合 §6 的约定；`make-release.sh` 生成 `build/release/install.sh` 后的断言 / 冒烟安装见 `docs/INSTALL.md`。
 
 ## 5. 为什么 release 不在 CI
 

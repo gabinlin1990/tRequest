@@ -8,10 +8,24 @@ The interface ships in **English / Simplified Chinese** (Settings → Language: 
 
 ## Installation and first launch
 
+One-line install for the **direct build** (non-sandboxed, with in-app updates; it verifies the sha256, clears the quarantine attribute, and opens the app — no more "Open Anyway" prompt):
+
+```bash
+curl -fsSL https://github.com/gabinlin1990/tRequest/releases/latest/download/install.sh | bash
+```
+
+Want to read the script before running it?
+
+```bash
+curl -fsSL -o install.sh https://github.com/gabinlin1990/tRequest/releases/latest/download/install.sh
+less install.sh && bash install.sh
+```
+
+- Installs to `/Applications/tRequest.app` (falls back to `~/Applications/tRequest.app` when `/Applications` isn't writable). Downloads come from GitHub Releases first and fall back to the Gitee mirror when one is configured. Options (`--install-dir`, `--local-zip`, `--source`, `--dry-run`…), verification, in-place upgrade and rollback are documented in [docs/INSTALL.md](docs/INSTALL.md).
 - Requirements: macOS 14 or later (the release build runs on both Apple silicon and Intel).
-- Download `tRequest-<version>.zip` from [GitHub Releases](https://github.com/gabinlin1990/tRequest/releases), unzip it, and drag `tRequest.app` into Applications.
-- Release builds are the **direct variant** (non-sandboxed, with in-app updates), signed with an **Apple Development certificate** with Hardened Runtime enabled, and are **not notarized by Apple**. On first launch, right-click `tRequest.app` in Applications and choose **Open** (or go to System Settings → Privacy & Security and click **Open Anyway**). After that, a normal double-click works.
-- There is also a **store variant** (App Store sandbox candidate: App Sandbox + network entitlement, updater compiled out) that is only packaged locally and never published to GitHub; both variants share the same bundle id, so don't install both on one Mac. See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for builds, packaging, and old-data migration.
+- Manual install (no script): download `tRequest-<version>.zip` from [GitHub Releases](https://github.com/gabinlin1990/tRequest/releases), unzip it, and drag `tRequest.app` into Applications. Release builds are signed with an **Apple Development certificate** with Hardened Runtime enabled and are **not notarized by Apple**, so on first launch right-click `tRequest.app` and choose **Open** (or go to System Settings → Privacy & Security and click **Open Anyway**); after that, a normal double-click works. You can also point the installer at a local zip: `bash install.sh --local-zip ~/Downloads/tRequest-<version>.zip`.
+- Switching from the old sandboxed build: quit the old copy first, then run the one-liner. The first switch from a sandboxed package to the direct build may still need one right-click → Open; after that it won't ask again. On first launch, the direct build migrates preferences and the credential vault from the old sandbox container (see [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
+- There is also a **store variant** (App Store sandbox candidate: App Sandbox + network entitlement, updater compiled out) that is only packaged locally and never published to GitHub (it does not ship the install script); both variants share the same bundle id, so don't install both on one Mac. See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for builds, packaging, and old-data migration.
 - The app makes no network calls other than the requests you send and update checks. No accounts, no telemetry.
 
 You can also run it from source (Xcode 16 or later):
@@ -102,6 +116,7 @@ Not done / not planned: RPA, load testing, cloud sync, online collaboration, cro
 - Release notes (user-facing): `docs/RELEASE_NOTES.md`
 - Release and updates (signing / packaging / appcast): `docs/RELEASE.md`
 - Dual-variant distribution (direct non-sandbox / store sandbox, old sandbox data migration): `docs/DISTRIBUTION.md`
+- Installing (one-line install.sh / manual install / options and verification / Gitee fallback): `docs/INSTALL.md`
 - Notarization assessment (Developer ID / decision pending): `docs/NOTARIZATION.md`
 - gRPC assessment (conclusion: not now): `docs/GRPC.md`
 - CI and static checks: `docs/CI.md`
@@ -218,7 +233,7 @@ bash scripts/test.sh        # compile + all tests (must pass before committing)
 bash scripts/lint.sh        # static checks (secrets / banned patterns / script syntax / workflow YAML)
 bash scripts/build-app.sh   # assemble build/tRequest.app (direct, local ad-hoc signed, no sandbox, for development)
 bash scripts/build-app.sh --variant store   # assemble build/tRequest-store.app (store sandbox variant, no updater)
-bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # direct release build: build/release/tRequest-<version>.zip + appcast.json (see docs/RELEASE.md)
+bash scripts/make-release.sh --notes-file docs/RELEASE_NOTES.md   # direct release build: build/release/tRequest-<version>.zip + appcast.json + install.sh (see docs/RELEASE.md)
 bash scripts/make-release.sh --variant store --notes-file docs/RELEASE_NOTES.md   # store local-only zip: build/store-release/tRequest-<version>-store.zip (no appcast, no publish)
 bash scripts/bench.sh       # performance benchmark: memory / CPU / response time (--headless skips GUI scenarios)
 bash scripts/release.sh --dry-run   # one-shot release preview (bumps version / archives notes / builds / pushes; see docs/RELEASE.md)
