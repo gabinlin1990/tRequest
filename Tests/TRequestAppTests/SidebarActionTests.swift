@@ -165,6 +165,34 @@ final class SidebarActionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(RequestToolbarLayout.budget(availableWidth: available).urlWidth, RequestToolbarLayout.urlMinWidth)
     }
 
+    func testAdaptiveURLWidthKeepsEntireToolbarAtMinimumWindowWidth() {
+        // 最窄窗口（900）：URL 缩到最小，整条工具栏（方法 + URL + 发送 + 环境）仍留在工具栏里（预算内）。
+        XCTAssertEqual(RequestToolbarLayout.adaptiveURLWidth(windowWidth: MainWindowLayout.minWidth), RequestToolbarLayout.urlMinWidth)
+        // 实测（统一工具栏）：发送按钮内容宽 ~65pt（`sendWidth` 84 是按「取消 / Cancel」留的预算余量），
+        // 侧栏开关+标题最小 325 + 环境 150 + 右留白 35 + 方法 88 + URL 96 + 发送 65 + 两段间距 16 = 896 ≤ 900。
+        let measuredSendContentWidth: CGFloat = 65
+        let group = RequestToolbarLayout.methodWidth + RequestToolbarLayout.urlMinWidth + measuredSendContentWidth + RequestToolbarLayout.spacing * 2
+        XCTAssertLessThanOrEqual(
+            RequestToolbarLayout.fixedToolbarChrome + group, MainWindowLayout.minWidth,
+            "最窄窗口（\(MainWindowLayout.minWidth)）下整条工具栏（含环境选择）不超出窗口宽度"
+        )
+        // 宽度未知（首次布局前）先按最小宽排，避免窄窗首次布局就被收进溢出菜单
+        XCTAssertEqual(RequestToolbarLayout.adaptiveURLWidth(windowWidth: 0), RequestToolbarLayout.urlMinWidth)
+        // 宽窗恢复默认 ideal 宽，不再增长
+        for width: CGFloat in [1280, 1440, 1920] {
+            XCTAssertEqual(RequestToolbarLayout.adaptiveURLWidth(windowWidth: width), RequestToolbarLayout.urlIdealWidth, "窗口 \(width) 时 URL 恢复默认宽")
+        }
+        // 单调不减，且始终夹在 [urlMinWidth, urlIdealWidth]
+        var last: CGFloat = 0
+        for width in stride(from: CGFloat(600), through: 1400, by: 50) {
+            let url = RequestToolbarLayout.adaptiveURLWidth(windowWidth: width)
+            XCTAssertGreaterThanOrEqual(url, RequestToolbarLayout.urlMinWidth)
+            XCTAssertLessThanOrEqual(url, RequestToolbarLayout.urlIdealWidth)
+            XCTAssertGreaterThanOrEqual(url, last, "窗口越宽 URL 不能变窄（\(width)）")
+            last = url
+        }
+    }
+
     func testWindowLayoutConstants() {
         XCTAssertEqual(MainWindowLayout.minWidth, 900)
         XCTAssertEqual(MainWindowLayout.minHeight, 560)

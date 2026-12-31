@@ -38,6 +38,32 @@ enum RequestToolbarLayout {
         sidebarToggleAllowance + titleAllowance + environmentPickerWidth + windowPaddingAllowance
     }
 
+    /// 运行期实测的 NSToolbar 布局占用（unified 风格、SwiftUI NavigationSplitView）：
+    /// 侧栏开关 + 窗口标题（app 名 / 项目名）最小占 ~325pt，环境选择 150pt，右侧留白 ~35pt；
+    /// 「方法 + URL + 发送」这一组本身固定为 `methodWidth + spacing*2 + sendWidth + urlWidth`。
+    /// 整条工具栏不溢出（全部项留在工具栏里）需要：`fixedToolbarChrome + groupWidth <= windowWidth`。
+    /// 其中 `fixedToolbarChrome = 631 = 121（侧栏开关及左边距）+ 325（标题最小）+ 150（环境）+ 35（右边距）`。
+    static let sidebarToggleAndMarginWidth: CGFloat = 121
+    static let windowTitleMinWidth: CGFloat = 325
+    static let trailingMarginWidth: CGFloat = 35
+    static var fixedToolbarChrome: CGFloat {
+        sidebarToggleAndMarginWidth + windowTitleMinWidth + environmentPickerWidth + trailingMarginWidth
+    }
+    /// 「方法 + 发送 + 两段间距」= URL 之外这一组的固定宽度。
+    static var groupFixedWidth: CGFloat {
+        methodWidth + sendWidth + spacing * 2
+    }
+    /// 全部工具栏项都留在工具栏里时，URL 输入框能占的最大宽度（给定窗口宽度，夹在 `[urlMinWidth, urlIdealWidth]`）。
+    /// 宽窗 = `urlIdealWidth`；窄窗按窗口宽度缩小，保证方法 / URL / 发送 / 环境都留在工具栏里。
+    /// 还没拿到窗口宽度（首次布局前 `windowWidth == 0`）时先按最窄 `urlMinWidth` 排：
+    /// 若先用 `urlIdealWidth` 排，900 宽恢复的窗口会在首次布局就把整组收进「» 更多工具栏项」，
+    /// 收边后再改宽度也救不回来（收进去的项不再测量）。等拿到真实窗口宽度后再长回 ideal 宽。
+    static func adaptiveURLWidth(windowWidth: CGFloat) -> CGFloat {
+        guard windowWidth > 0 else { return urlMinWidth }
+        let available = windowWidth - fixedToolbarChrome - groupFixedWidth
+        return min(urlIdealWidth, max(urlMinWidth, available))
+    }
+
     struct Budget: Equatable {
         let methodWidth: CGFloat
         let urlWidth: CGFloat
@@ -103,25 +129,46 @@ enum ProjectPathPresentation {
 /// 路径不再占用工具栏宽度。只设 `representedURL`，窗口标题仍由 `navigationTitle` 管。
 struct ProjectWindowAccessor: NSViewRepresentable {
     let representedURL: URL?
+    /// 窗口宽度变化（含首次挂上窗口）时回调：主工具栏按窗口宽度自适应 URL 输入框宽度（见 `RequestToolbarLayout.adaptiveURLWidth`）。
+    var onWindowWidthChange: ((CGFloat) -> Void)?
 
     func makeNSView(context: Context) -> AccessorView {
         let view = AccessorView()
         view.representedURL = representedURL
+        view.onWindowWidthChange = onWindowWidthChange
         return view
     }
 
     func updateNSView(_ nsView: AccessorView, context: Context) {
         nsView.representedURL = representedURL
+        nsView.onWindowWidthChange = onWindowWidthChange
     }
 
     final class AccessorView: NSView {
         var representedURL: URL? {
             didSet { apply() }
         }
+        var onWindowWidthChange: ((CGFloat) -> Void)?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             apply()
+            if let window {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(windowDidResize(_:)),
+                    name: NSWindow.didResizeNotification, object: window
+                )
+                onWindowWidthChange?(window.frame.width)
+            }
+        }
+
+        @objc private func windowDidResize(_ note: Notification) {
+            guard let window else { return }
+            onWindowWidthChange?(window.frame.width)
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
         }
 
         private func apply() {

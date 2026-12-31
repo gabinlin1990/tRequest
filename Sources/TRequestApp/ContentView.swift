@@ -22,7 +22,15 @@ struct ContentView: View {
         ))
         // 项目路径不再放进工具栏副标题（会把主工具栏 / 发送按钮挤没）：
         // 标题栏只留项目名 + 代理图标（⌘ 点可看路径层级），完整路径在侧栏顶部项目区。
-        .background(ProjectWindowAccessor(representedURL: ProjectPathPresentation.representedURL(for: model.projectURL)))
+        .background(ProjectWindowAccessor(
+            representedURL: ProjectPathPresentation.representedURL(for: model.projectURL),
+            onWindowWidthChange: { width in
+                // 窗口缩放回调在布局过程中同步到达：异步写回，避免「视图更新中改状态」。
+                DispatchQueue.main.async {
+                    if abs(model.windowWidth - width) > 0.5 { model.windowWidth = width }
+                }
+            }
+        ))
         .toolbar { toolbar }
         .overlay(alignment: .bottom) {
             if let message = model.message {
@@ -143,6 +151,10 @@ struct RequestToolbar: View {
     private var urlPlaceholder: String {
         isWebSocketMode ? "ws://localhost:8080/ws" : "https://api.example.com/v1/users"
     }
+    /// URL 输入框宽度：跟着窗口宽度自适应（宽窗 300pt；窄窗缩到最小 96pt，保证方法 / URL / 发送 / 环境都留在工具栏里）。
+    private var urlWidth: CGFloat {
+        RequestToolbarLayout.adaptiveURLWidth(windowWidth: model.windowWidth)
+    }
 
     var body: some View {
         HStack(spacing: RequestToolbarLayout.spacing) {
@@ -177,7 +189,7 @@ struct RequestToolbar: View {
                 )
                 .frame(
                     minWidth: RequestToolbarLayout.urlMinWidth,
-                    idealWidth: RequestToolbarLayout.urlIdealWidth,
+                    idealWidth: urlWidth,
                     maxWidth: RequestToolbarLayout.urlMaxWidth
                 )
                 .layoutPriority(0)
