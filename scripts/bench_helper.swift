@@ -32,6 +32,8 @@
 //   ax-select <pid> <文本>      在侧栏（AXRow）里按静态文本选中一行（AXSelected=true；等价点选该请求）
 //   ax-close-window <pid> <标题子串>
 //                               关闭标题匹配的窗口（AXCloseButton → AXPress）
+//   quit <pid> [timeout_ms]     正常退出（NSRunningApplication.terminate → 应用走 ⌘Q 的 applicationWillTerminate
+//                               / atexit 清理路径，watchdog 删 running 标记 + 注销 LaunchAgent；SIGTERM 不会）
 //   frontmost                   当前前台 App {"pid","bundleID","name"}
 //   activate <pid>              把指定 pid 的 App 激活到前台
 //
@@ -831,6 +833,30 @@ case "ax-close-window":
     }
     let err = performPress(closeAny as! AXUIElement)
     emit(["closed": err == .success, "error": Int(err.rawValue)])
+
+case "quit":
+    // 正常退出（等价用户点 ⌘Q / 菜单退出）：terminate() 发 quit Apple Event → applicationWillTerminate + atexit。
+    // 不要用 SIGTERM 收 bench 的 app：SIGTERM 不跑 willTerminate / atexit，direct 变体的 watchdog 会看到
+    // running 标记残留并把 app 在 3 秒后重新拉起（还会把 SIGTERM 计成异常退出）。
+    guard rest.count >= 1, let pid = Int32(rest[0]) else { fail("usage: quit <pid> [timeout_ms]") }
+    let timeoutMs = rest.count >= 2 ? (Int(rest[1]) ?? 5000) : 5000
+    let start = nowNS()
+    guard let running = NSRunningApplication(processIdentifier: pid) else {
+        fail("no NSRunningApplication for pid \(pid)")
+    }
+    let sent = running.terminate()
+    let deadline = start + UInt64(timeoutMs) * 1_000_000
+    var gone = false
+    while nowNS() < deadline {
+        if kill(pid, 0) != 0 { gone = true; break }
+        sleepMS(20)
+    }
+    emit([
+        "sent": sent,
+        "gone": gone,
+        "still_running": !gone,
+        "rt_ms": Int((Double(nowNS() - start) / 1_000_000.0).rounded()),
+    ])
 
 case "frontmost":
     let app = NSWorkspace.shared.frontmostApplication
