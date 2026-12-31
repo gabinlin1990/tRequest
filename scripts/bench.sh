@@ -1259,6 +1259,7 @@ run_gui_settings_helper() {
     done
     local leftover=0
     if helper_child_pid > /dev/null 2>&1; then leftover=1; fi
+    local cycles_growth_mb; cycles_growth_mb="$(sub "$cyc3" "$cyc2")"
     local helper_windows; helper_windows="$(jget "$TMP/settings-win.json" 'd["ax_windows"]')"
     stop_app
     mkrun "$RESULTS/$name.runs/$(printf 'run%02d' "$i").json" \
@@ -1269,7 +1270,7 @@ run_gui_settings_helper() {
       helper_exit_ms="$close_ms" \
       cycle2_released_mb="$cyc2" cycle3_released_mb="$cyc3" \
       helper2_footprint_mb="$h2" helper3_footprint_mb="$h3" helper2_exit_ms="$c2" helper3_exit_ms="$c3" \
-      helpers_distinct_pids="$distinct" helpers_leftover_processes="$leftover" \
+      helpers_distinct_pids="$distinct" helpers_leftover_processes="$leftover" cycles_growth_mb="$cycles_growth_mb" \
       idle_jump_mb="$s_jmb" idle_jump_at_ms="$s_jat" hitoolbox_suspected="$s_hit"
   done
   write_scenario "$name" ok "设置窗（--settings-helper 独立进程，docs/SETTINGS-HELPER.md）：baseline=打开项目后静置 10s 末 2s 中位；peak=AXPress 菜单「设置…」起 3s 窗口 50ms 轮询主进程 max（rt_ms=按下→helper 窗口出现，helper_proc_rt_ms=按下→helper 进程出现）；steady=helper 窗口就绪后再等 2s（中间先采 helper 自身 2s footprint/RSS/CPU）再采主进程 2s 中位；released=AXPress helper 窗口 AXCloseButton → helper 进程退出（helper_exit_ms）后等 2s 再采主进程 2s 中位。cycle2/3=再开/关各一轮后的主进程 footprint（helpers_distinct_pids=3 表示每次新 helper 进程、helpers_leftover_processes=0=关窗后无残留 helper）"
@@ -1644,7 +1645,7 @@ for name, label in filtered_order:
             extras.append(f"{k}={fmt(v, 3) if isinstance(v, float) else v}")
     line = f"- {label} [{e.get('status')}]"
     if extras:
-        line += " " + ", ".join(extras[:16])
+        line += " " + ", ".join(extras[:24])
     print(line)
     if e.get("note"):
         print(f"    {e['note']}")
