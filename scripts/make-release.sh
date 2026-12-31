@@ -548,7 +548,7 @@ if [ "$INSTALL_WATCHDOG_LABEL" != "$WATCHDOG_LABEL" ]; then
   echo "发布校验失败：install.sh 的 WATCHDOG_LABEL（${INSTALL_WATCHDOG_LABEL:-空}）与 LaunchAgent Label（${WATCHDOG_LABEL}）不一致" >&2
   exit 1
 fi
-for expected in 'launchctl bootout "gui/${uid}/${WATCHDOG_LABEL}"' 'mktemp -d "${DEST_DIR}/.tRequest-install.XXXXXX"' 'mktemp -d "${DEST_DIR}/.tRequest-backup.XXXXXX"' 'mv "$STAGED_APP" "$TARGET"'; do
+for expected in 'launchctl bootout "gui/${uid}/${WATCHDOG_LABEL}"' 'mktemp -d "${DEST_DIR}/.tRequest-install.XXXXXX"' 'mktemp -d "${DEST_DIR}/.tRequest-backup.XXXXXX"' 'mv "$STAGED_APP" "$TARGET"' 'download_from_source()' '-C - -w' 'DOWNLOAD_MAX_TIME=900'; do
   if ! grep -qF -- "$expected" build/release/install.sh; then
     echo "发布校验失败：install.sh 缺少进程守护 / 原子替换必需片段：${expected}" >&2
     exit 1
