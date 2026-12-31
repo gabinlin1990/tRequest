@@ -175,6 +175,7 @@ final class InstallScriptTests: XCTestCase {
     }
 
     /// 造一个假 `curl`（放进 PATH 最前面）：按 URL 决定失败 / 给坏包 / 拷贝本地 zip。
+    /// 像真 curl 一样把 HTTP 状态码打到 stdout（对应 `-w '%{http_code}'`）：成功 200、失败 404（明确的 4xx → 不重试）。
     /// 模式由 `FAKE_CURL_MODE` 控制：`github-fail`（github 失败，gitee 给真包）、`github-bad-sha`（github 给坏字节，gitee 给真包）、
     /// `all-fail`（都失败）。真包路径在 `FAKE_CURL_ZIP`。
     private func makeFakeCurl(in dir: URL) throws -> URL {
@@ -195,20 +196,62 @@ final class InstallScriptTests: XCTestCase {
           *github.com*)
             if [ "$FAKE_CURL_MODE" = "github-bad-sha" ]; then
               printf 'not the real zip' > "$out"
+              echo 200
               exit 0
             fi
+            echo 404
             exit 22
             ;;
           *gitee.com*)
-            if [ "$FAKE_CURL_MODE" = "all-fail" ]; then exit 22; fi
+            if [ "$FAKE_CURL_MODE" = "all-fail" ]; then echo 404; exit 22; fi
             cp "$FAKE_CURL_ZIP" "$out"
+            echo 200
             exit 0
             ;;
           *)
+            echo 404
             exit 22
             ;;
         esac
         """
+        try script.write(to: curl, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: curl.path)
+        return bin
+    }
+
+    /// 写一个按脚本化序列响应的假 `curl`（测重试 / 续传 / 416 用）。`body` 里可用：
+    /// `$out` / `$url`（从参数解析，与 makeFakeCurl 同样的解析方式）、`$CALL`（第几次调用，从 1 开始）、
+    /// `$LOG`（调用日志：每次记一行参数，含有没有 `-C -`）。
+    /// 返回值 = 假 curl 所在目录（垫在 PATH 最前面）。
+    private func makeScriptedCurl(in dir: URL, body: String) throws -> URL {
+        let bin = dir.appendingPathComponent("fakebin-scripted")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let curl = bin.appendingPathComponent("curl")
+        let script = """
+        #!/bin/sh
+        out=""
+        url=""
+        prev=""
+        has_resume=no
+        for a in "$@"; do
+          if [ "$prev" = "-o" ]; then out="$a"; fi
+          if [ "$prev" = "-C" ] || [ "$a" = "-C" ]; then has_resume=yes; fi
+          prev="$a"
+          url="$a"
+        done
+        state="${FAKE_CURL_STATE:-/dev/null}"
+        CALL=0
+        if [ -f "$state" ]; then CALL="$(cat "$state")"; fi
+        CALL=$((CALL + 1))
+        printf '%s' "$CALL" > "$state"
+        LOG="${FAKE_CURL_LOG:-/dev/null}"
+        if [ "$LOG" != "/dev/null" ]; then
+          size=0
+          if [ -f "$out" ]; then size="$(wc -c < "$out" | tr -d ' ')"; fi
+          echo "call=$CALL resume=$has_resume out_size_before=$size url=$url" >> "$LOG"
+        fi
+        export CALL out url
+        """ + "\n" + body
         try script.write(to: curl, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: curl.path)
         return bin
@@ -236,8 +279,19 @@ final class InstallScriptTests: XCTestCase {
     func testTemplateCoversRequiredStepsAndOptions() throws {
         let template = try readRepoFile("scripts/install.sh")
         let required = [
-            // 下载：GitHub 优先、Gitee 回退；超时 / 重试 / HTTP 失败即退
-            "curl -fsSL --retry 2 --connect-timeout 15 --max-time 300 -o",
+            // 下载：GitHub 优先、Gitee 回退；慢链路加固（连接 / 总时长 / 低速阈值、-C - 续传、脚本内重试 + 退避、
+            // 用 -w '%{http_code}' 区分 4xx 与 416；URL 可被环境变量整条覆盖，本地限速服务器实测用）
+            "DOWNLOAD_CONNECT_TIMEOUT=20",
+            "DOWNLOAD_MAX_TIME=900",
+            "DOWNLOAD_SPEED_LIMIT=1024",
+            "DOWNLOAD_SPEED_TIME=60",
+            "DOWNLOAD_ATTEMPTS=\"${TREQUEST_INSTALL_DOWNLOAD_ATTEMPTS:-4}\"",
+            "download_from_source()",
+            "--connect-timeout \"$DOWNLOAD_CONNECT_TIMEOUT\" --max-time \"$DOWNLOAD_MAX_TIME\"",
+            "--speed-limit \"$DOWNLOAD_SPEED_LIMIT\" --speed-time \"$DOWNLOAD_SPEED_TIME\"",
+            "-C - -w '%{http_code}' -o \"$dest\" \"$url\"",
+            "TREQUEST_INSTALL_URL_GITHUB",
+            "TREQUEST_INSTALL_URL_GITEE",
             "https://github.com/%s/releases/download/v%s/%s-%s.zip",
             "https://gitee.com/%s/releases/download/v%s/%s-%s.zip",
             // 校验
@@ -290,6 +344,15 @@ final class InstallScriptTests: XCTestCase {
         let codeLines = template.split(separator: "\n").map(String.init)
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
         XCTAssertFalse(codeLines.contains { $0.contains("kill -9") }, "install.sh 不能用 kill -9 杀旧 app")
+        // 旧的下载参数不能回来：--max-time 300 在 20–30 KB/s 慢链路上装不完 10.7 MB 包；
+        // curl 内置 --retry 实测不续传（重试时从 0 重下），重试必须由脚本循环 + -C - 负责
+        XCTAssertFalse(codeLines.contains { $0.contains("--max-time 300") }, "不能回到 --max-time 300（慢链路必超时）")
+        XCTAssertFalse(codeLines.contains { $0.contains("--retry 2") || $0.contains("--retry-all-errors") },
+                       "curl 内置 --retry 不续传（实测重试时从 0 重下），重试由脚本循环 + -C - 负责")
+        for needle in ["[ \"$DL_HTTP_CODE\" = \"416\" ]", "[ \"$rc\" -eq 33 ]", "[ \"$rc\" -eq 36 ]",
+                       "resume rejected", "discarding partial file"] {
+            XCTAssertTrue(template.contains(needle), "install.sh 缺续传边界处理片段：\(needle)")
+        }
         XCTAssertTrue(template.contains("set -euo pipefail"), "需要 set -euo pipefail")
     }
 
@@ -575,6 +638,212 @@ final class InstallScriptTests: XCTestCase {
                                               env: ["PATH": path, "FAKE_CURL_MODE": "github-fail", "FAKE_CURL_ZIP": zip.path])
         XCTAssertNotEqual(noFallback.status, 0)
         XCTAssertFalse(noFallback.stdout.contains("gitee.com"), "未配置 Gitee 不应尝试 Gitee")
+    }
+
+    // MARK: - 慢链路加固：重试 / 断点续传 / 续传边界（假 curl 脚本化响应，不联网）
+
+    /// 断流后按 -C - 续传：第 1 次传输中途被掐断（curl exit 18，留下 100 字节半成品）→ 脚本重试并续传剩下的字节，
+    /// 下完的**整份** zip sha256 通过并装上。
+    func testInterruptedDownloadResumesWithPartialFileAndVerifiesWholeSha() throws {
+        let dir = try makeTempDir()
+        let staging = try makeTempDir()
+        let app = try makeFakeApp(in: staging, version: "1.2.3", variant: "direct", marker: "resumed")
+        let zip = dir.appendingPathComponent("tRequest-1.2.3.zip")
+        try zipApp(app, to: zip)
+        let sha = try sha256(of: zip)
+        let script = try fillTemplate(in: dir, version: "1.2.3", sha: sha)
+        let dest = dir.appendingPathComponent("dest")
+        let log = dir.appendingPathComponent("curl.log")
+        let state = dir.appendingPathComponent("curl.state")
+
+        let fakeBin = try makeScriptedCurl(in: dir, body: """
+        if [ "$CALL" = "1" ]; then
+          head -c 100 "$FAKE_CURL_ZIP" > "$out"
+          echo 200
+          exit 18
+        elif [ "$CALL" = "2" ]; then
+          if [ "$has_resume" != "yes" ]; then echo "missing -C - on retry" >&2; echo 400; exit 1; fi
+          if [ "$(wc -c < "$out" | tr -d ' ')" != "100" ]; then echo "partial file not kept for resume" >&2; echo 400; exit 1; fi
+          tail -c +101 "$FAKE_CURL_ZIP" >> "$out"
+          echo 206
+          exit 0
+        fi
+        echo 500
+        exit 1
+        """)
+        let result = try runInstallScript(script, ["--install-dir", dest.path, "--no-open"], env: [
+            "PATH": "\(fakeBin.path):\(ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin")",
+            "FAKE_CURL_ZIP": zip.path,
+            "FAKE_CURL_LOG": log.path,
+            "FAKE_CURL_STATE": state.path,
+            "TREQUEST_INSTALL_DOWNLOAD_RETRY_DELAY": "0",
+        ])
+        XCTAssertEqual(result.status, 0, "断流后应续传成功：\(result.stderr)\n\(result.stdout)")
+        XCTAssertTrue(result.stderr.contains("retrying in 0s（100 bytes kept for resume）"),
+                      "失败时应保留半成品并说明续传起点：\(result.stdout)\n\(result.stderr)")
+        XCTAssertTrue(result.stdout.contains("HTTP 206，resumed from 100 bytes"),
+                      "第 2 次应带 -C - 从 100 字节续传：\(result.stdout)")
+        XCTAssertTrue(result.stdout.contains("sha256 verified"), "续传后仍按整文件校验 sha256：\(result.stdout)")
+        let calls = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertEqual(calls.split(separator: "\n").count, 2, "应恰好 2 次 curl 调用：\(calls)")
+        XCTAssertTrue(calls.contains("call=2 resume=yes out_size_before=100"),
+                      "第 2 次调用必须带 -C - 且看到 100 字节半成品：\(calls)")
+        XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("tRequest.app/Contents/marker.txt"), encoding: .utf8), "resumed")
+    }
+
+    /// 续传被拒 → 删掉半成品从头下：
+    ///  - HTTP 416：curl 8.x 实测把它当「已经下完」返回退出码 0（所以脚本必须先看状态码，不能当成功）；
+    ///  - curl exit 33（服务器忽略 Range 回 200，不支持续传）。
+    func testRejectedResumeDiscardsPartialAndRestartsFromScratch() throws {
+        for mode in ["416", "33"] {
+            let dir = try makeTempDir()
+            let staging = try makeTempDir()
+            let app = try makeFakeApp(in: staging, version: "1.2.3", variant: "direct", marker: "fresh-\(mode)")
+            let zip = dir.appendingPathComponent("tRequest-1.2.3.zip")
+            try zipApp(app, to: zip)
+            let sha = try sha256(of: zip)
+            let script = try fillTemplate(in: dir, version: "1.2.3", sha: sha)
+            let dest = dir.appendingPathComponent("dest")
+            let log = dir.appendingPathComponent("curl.log")
+            let state = dir.appendingPathComponent("curl.state")
+            let fakeBin = try makeScriptedCurl(in: dir, body: """
+            if [ "$CALL" = "1" ]; then
+              printf 'stale partial bytes' > "$out"
+              echo 200
+              exit 18
+            elif [ "$CALL" = "2" ]; then
+              if [ "$FAKE_CURL_REJECT" = "416" ]; then echo 416; exit 0; fi
+              echo 200
+              exit 33
+            elif [ "$CALL" = "3" ]; then
+              if [ -e "$out" ]; then echo "partial file not discarded" >&2; echo 400; exit 1; fi
+              cp "$FAKE_CURL_ZIP" "$out"
+              echo 200
+              exit 0
+            fi
+            echo 500
+            exit 1
+            """)
+            let result = try runInstallScript(script, ["--install-dir", dest.path, "--no-open"], env: [
+                "PATH": "\(fakeBin.path):\(ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin")",
+                "FAKE_CURL_ZIP": zip.path,
+                "FAKE_CURL_LOG": log.path,
+                "FAKE_CURL_STATE": state.path,
+                "FAKE_CURL_REJECT": mode,
+                "TREQUEST_INSTALL_DOWNLOAD_RETRY_DELAY": "0",
+            ])
+            XCTAssertEqual(result.status, 0, "[\(mode)] 续传被拒后应删半成品从头下成功：\(result.stderr)\n\(result.stdout)")
+            XCTAssertTrue(result.stderr.contains("resume rejected from github"), "[\(mode)] 应报告续传被拒：\(result.stdout)\n\(result.stderr)")
+            XCTAssertTrue(result.stdout.contains("sha256 verified"), "[\(mode)] 从头下完仍要校验 sha256：\(result.stdout)")
+            let calls = try String(contentsOf: log, encoding: .utf8)
+            XCTAssertEqual(calls.split(separator: "\n").count, 3, "[\(mode)] 应恰好 3 次 curl 调用：\(calls)")
+            XCTAssertTrue(calls.contains("call=3 resume=yes out_size_before=0"),
+                          "[\(mode)] 第 3 次应从头下（半成品已删、文件大小 0）：\(calls)")
+            XCTAssertEqual(try plistValue("CFBundleShortVersionString", in: dest.appendingPathComponent("tRequest.app")), "1.2.3")
+            XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("tRequest.app/Contents/marker.txt"), encoding: .utf8), "fresh-\(mode)")
+        }
+    }
+
+    /// 明确的 4xx（404 等）不重试同一个源：立刻换下一个源（Gitee）并装成功。
+    func testHttp404IsNotRetriedAndFallsBackToNextSource() throws {
+        let dir = try makeTempDir()
+        let staging = try makeTempDir()
+        let app = try makeFakeApp(in: staging, version: "1.2.3", variant: "direct", marker: "gitee")
+        let zip = dir.appendingPathComponent("tRequest-1.2.3.zip")
+        try zipApp(app, to: zip)
+        let sha = try sha256(of: zip)
+        let script = try fillTemplate(in: dir, version: "1.2.3", sha: sha, giteeRepo: "mirror/tRequest")
+        let dest = dir.appendingPathComponent("dest")
+        let log = dir.appendingPathComponent("curl.log")
+        let state = dir.appendingPathComponent("curl.state")
+        let fakeBin = try makeScriptedCurl(in: dir, body: """
+        case "$url" in
+          *gitee.com*)
+            cp "$FAKE_CURL_ZIP" "$out"
+            echo 200
+            exit 0
+            ;;
+        esac
+        echo 404
+        exit 22
+        """)
+        let result = try runInstallScript(script, ["--install-dir", dest.path, "--no-open"], env: [
+            "PATH": "\(fakeBin.path):\(ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin")",
+            "FAKE_CURL_ZIP": zip.path,
+            "FAKE_CURL_LOG": log.path,
+            "FAKE_CURL_STATE": state.path,
+            "TREQUEST_INSTALL_DOWNLOAD_ATTEMPTS": "4",
+            "TREQUEST_INSTALL_DOWNLOAD_RETRY_DELAY": "0",
+        ])
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertTrue(result.stderr.contains("returned HTTP 404（not retrying this source）"), "404 不该重试：\(result.stdout)\n\(result.stderr)")
+        let calls = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertEqual(calls.split(separator: "\n").count, 2, "GitHub 只应请求 1 次（404 不重试）+ Gitee 1 次：\(calls)")
+        XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("tRequest.app/Contents/marker.txt"), encoding: .utf8), "gitee")
+    }
+
+    /// 一个源重试用尽（瞬时错误，如连接失败）后换下一个源；每个源的尝试次数按 TREQUEST_INSTALL_DOWNLOAD_ATTEMPTS。
+    func testTransientFailuresRetryThenFallBackToNextSource() throws {
+        let dir = try makeTempDir()
+        let staging = try makeTempDir()
+        let app = try makeFakeApp(in: staging, version: "1.2.3", variant: "direct", marker: "fallback")
+        let zip = dir.appendingPathComponent("tRequest-1.2.3.zip")
+        try zipApp(app, to: zip)
+        let sha = try sha256(of: zip)
+        let script = try fillTemplate(in: dir, version: "1.2.3", sha: sha, giteeRepo: "mirror/tRequest")
+        let dest = dir.appendingPathComponent("dest")
+        let log = dir.appendingPathComponent("curl.log")
+        let state = dir.appendingPathComponent("curl.state")
+        let fakeBin = try makeScriptedCurl(in: dir, body: """
+        case "$url" in
+          *gitee.com*)
+            cp "$FAKE_CURL_ZIP" "$out"
+            echo 200
+            exit 0
+            ;;
+        esac
+        echo 000
+        exit 7
+        """)
+        let result = try runInstallScript(script, ["--install-dir", dest.path, "--no-open"], env: [
+            "PATH": "\(fakeBin.path):\(ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin")",
+            "FAKE_CURL_ZIP": zip.path,
+            "FAKE_CURL_LOG": log.path,
+            "FAKE_CURL_STATE": state.path,
+            "TREQUEST_INSTALL_DOWNLOAD_ATTEMPTS": "3",
+            "TREQUEST_INSTALL_DOWNLOAD_RETRY_DELAY": "0",
+        ])
+        XCTAssertEqual(result.status, 0, "GitHub 重试用尽后应回退 Gitee：\(result.stderr)\n\(result.stdout)")
+        XCTAssertTrue(result.stderr.contains("attempt 1/3 from github failed"), "\(result.stdout)\n\(result.stderr)")
+        XCTAssertTrue(result.stderr.contains("attempt 2/3 from github failed"), "\(result.stdout)\n\(result.stderr)")
+        XCTAssertTrue(result.stderr.contains("download failed from github, trying next source if any"), "\(result.stderr)")
+        XCTAssertTrue(result.stdout.contains("downloaded from gitee"), "\(result.stdout)")
+        let calls = try String(contentsOf: log, encoding: .utf8)
+        let githubCalls = calls.split(separator: "\n").filter { $0.contains("github.com") }
+        let giteeCalls = calls.split(separator: "\n").filter { $0.contains("gitee.com") }
+        XCTAssertEqual(githubCalls.count, 3, "GitHub 应按 TREQUEST_INSTALL_DOWNLOAD_ATTEMPTS=3 尝试 3 次：\(calls)")
+        XCTAssertEqual(giteeCalls.count, 1, "Gitee 命中一次即成功：\(calls)")
+    }
+
+    /// 下载地址可被环境变量整条覆盖（本地限速服务器实测 / 自建镜像用）；设了覆盖即视为该源可用（模板没注入仓库名也能 dry-run）。
+    func testDownloadURLsCanBeOverriddenByEnvironment() throws {
+        let dir = try makeTempDir()
+        let sha = String(repeating: "e", count: 64)
+        let override = "http://127.0.0.1:9/tRequest-1.2.3.zip"
+        let script = try fillTemplate(in: dir, version: "1.2.3", sha: sha)
+        let result = try runInstallScript(script, ["--dry-run", "--install-dir", dir.appendingPathComponent("dest").path],
+                                          env: ["TREQUEST_INSTALL_URL_GITHUB": override])
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertTrue(result.stdout.contains(override), "应显示覆盖后的 GitHub 地址：\(result.stdout)")
+        XCTAssertFalse(result.stdout.contains("https://github.com/"), "覆盖后不应再拼 GitHub 地址")
+
+        // 模板本身（仓库名还是占位符）+ 环境变量覆盖 → 也视为该源可用
+        let template = Self.repoRoot.appendingPathComponent("scripts/install.sh")
+        let templateRun = try runInstallScript(template, ["--dry-run", "--version", "1.2.3", "--sha256", sha,
+                                                          "--install-dir", dir.appendingPathComponent("dest").path],
+                                               env: ["TREQUEST_INSTALL_URL_GITHUB": override])
+        XCTAssertEqual(templateRun.status, 0, templateRun.stderr)
+        XCTAssertTrue(templateRun.stdout.contains(override), templateRun.stdout)
     }
 
     // MARK: - 进程守护兼容（#91：SIGTERM 结束旧 app 不会走 applicationWillTerminate → running 标记残留会被守护拉起）
@@ -911,6 +1180,10 @@ final class InstallScriptTests: XCTestCase {
             // 生成的 install.sh 必须带 bootout 守护断言（新顺序）
             "launchctl bootout",
             "WATCHDOG_LABEL",
+            // 生成的 install.sh 必须带慢链路下载加固片段（-C - 续传 + 脚本内重试 + 900s 上限）
+            "download_from_source()",
+            "-C - -w",
+            "DOWNLOAD_MAX_TIME=900",
         ]
         for needle in required {
             XCTAssertTrue(makeRelease.contains(needle), "scripts/make-release.sh 缺少 install.sh 接入片段：\(needle)")

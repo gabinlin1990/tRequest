@@ -7,9 +7,12 @@
 #   curl -fsSL https://github.com/gabinlin1990/tRequest/releases/latest/download/install.sh | bash
 #
 # 做什么：
-#   1. 下载 direct 版 tRequest-<版本>.zip —— GitHub 优先，失败（网络错误 / HTTP 非 200 / sha256 不符）
-#      且配置了 Gitee 镜像时回退 Gitee；
-#   2. 用内嵌的 ZIP_SHA256 校验 zip（shasum -a 256）；
+#   1. 下载 direct 版 tRequest-<版本>.zip —— GitHub 优先，失败（网络错误 / HTTP 非 2xx / 超时重试用尽 /
+#      sha256 不符）且配置了 Gitee 镜像时才回退 Gitee。慢链路加固：连接超时 20s、单次传输上限 15 分钟
+#      （--max-time 900；10.7 MB @ 20 KB/s ≈ 9 分钟）、连续 60s 低于 1 KB/s 判链路已死（--speed-limit 1024
+#      --speed-time 60）、每个源失败后按退避重试（2s/4s/8s，最多 4 次）并用 -C - 断点续传（已下的字节不重下）、
+#      续传被拒（HTTP 416 / 服务器不支持 Range）时删半成品从头再试；
+#   2. 用内嵌的 ZIP_SHA256 校验整份 zip（shasum -a 256；续传后也是整文件校验）；
 #   3. ditto 解压到临时目录，校验是 direct 变体（Info.plist 的 TRequestVariant=direct）且版本号一致；
 #   4. 装到 /Applications/tRequest.app（无写权限回退 ~/Applications；--install-dir 可覆盖）：
 #      目标已存在时按顺序：先 `launchctl bootout` 卸载进程守护 LaunchAgent（agent 不在了就不会拉起任何
@@ -33,6 +36,12 @@
 #   --no-open            装完不自动打开 app
 #   --dry-run            只打印计划（版本 / sha256 / 下载地址 / 安装路径），不下载不写盘
 #   --help               显示本帮助
+#
+# 环境变量（本地测试 / 自建镜像 / 调试用，正常安装不用设）：
+#   TREQUEST_INSTALL_URL_GITHUB / TREQUEST_INSTALL_URL_GITEE
+#                        整条覆盖对应源的 zip 下载地址（绕过 GITHUB_REPO / GITEE_REPO 拼装；设了即视为该源可用）
+#   TREQUEST_INSTALL_DOWNLOAD_ATTEMPTS / TREQUEST_INSTALL_DOWNLOAD_RETRY_DELAY
+#                        覆盖每个源的下载尝试次数（默认 4）/ 首次重试等待秒数（默认 2，之后翻倍，封顶 10）
 #
 # 退出码：0 成功；1 安装失败（下载 / 校验 / 解压 / 复制失败已回滚）；2 参数或配置错误。
 set -euo pipefail
@@ -58,7 +67,7 @@ DO_OPEN=1
 DRY_RUN=0
 
 usage() {
-  sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() { echo "install.sh: $*" >&2; exit 2; }
@@ -126,8 +135,9 @@ fi
 # ---------- 下载源 ----------
 GITHUB_OK=0
 GITEE_OK=0
-if ! is_placeholder "$GITHUB_REPO"; then GITHUB_OK=1; fi
-if ! is_placeholder "$GITEE_REPO"; then GITEE_OK=1; fi
+# 仓库名已注入，或显式设了该源的整条 URL 覆盖（本地测试 / 自建镜像），都算该源可用
+if ! is_placeholder "$GITHUB_REPO" || [ -n "${TREQUEST_INSTALL_URL_GITHUB:-}" ]; then GITHUB_OK=1; fi
+if ! is_placeholder "$GITEE_REPO" || [ -n "${TREQUEST_INSTALL_URL_GITEE:-}" ]; then GITEE_OK=1; fi
 
 SOURCES=""
 case "$SOURCE" in
@@ -150,8 +160,15 @@ fi
 
 url_for() {
   case "$1" in
-    github) printf 'https://github.com/%s/releases/download/v%s/%s-%s.zip' "$GITHUB_REPO" "$VER" "$PROJECT_NAME" "$VER" ;;
-    gitee)  printf 'https://gitee.com/%s/releases/download/v%s/%s-%s.zip' "$GITEE_REPO" "$VER" "$PROJECT_NAME" "$VER" ;;
+    github)
+      # 环境变量整条覆盖（本地限速服务器实测 / 自建镜像用）；默认按仓库名拼 GitHub Release 地址
+      if [ -n "${TREQUEST_INSTALL_URL_GITHUB:-}" ]; then printf '%s' "$TREQUEST_INSTALL_URL_GITHUB"; return 0; fi
+      printf 'https://github.com/%s/releases/download/v%s/%s-%s.zip' "$GITHUB_REPO" "$VER" "$PROJECT_NAME" "$VER"
+      ;;
+    gitee)
+      if [ -n "${TREQUEST_INSTALL_URL_GITEE:-}" ]; then printf '%s' "$TREQUEST_INSTALL_URL_GITEE"; return 0; fi
+      printf 'https://gitee.com/%s/releases/download/v%s/%s-%s.zip' "$GITEE_REPO" "$VER" "$PROJECT_NAME" "$VER"
+      ;;
   esac
 }
 
@@ -251,16 +268,110 @@ if [ -n "$LOCAL_ZIP" ]; then
   echo "==> Using local zip: $ZIP_PATH"
 else
   command -v curl >/dev/null 2>&1 || fail "curl not found"
+
+  # ---------- 下载加固参数（慢链路 / 弱网）----------
+  # 旧版 `--connect-timeout 15 --max-time 300` 在本机实测的 20–30 KB/s 链路上装不完 10.7 MB 的包
+  # （300s 只能下 ~6–9 MB）→ 改成：
+  #   --connect-timeout 20                 连不上就别干等
+  #   --max-time 900                       单次传输上限 15 分钟（10.7 MB @ 20 KB/s ≈ 9 分钟，留余量；
+  #                                        10.7 MB @ 12 KB/s ≈ 15 分钟）
+  #   --speed-limit 1024 --speed-time 60   连续 60s 平均速度 < 1 KB/s → 判定链路已死，提前失败重试
+  #                                        （不干等 15 分钟）
+  #   -C -                                 断点续传：目标文件已有一部分就从当前大小接着下（Range: bytes=N-）
+  #   -w '%{http_code}'                    拿 HTTP 状态码：区分 404 等 4xx（不重试，直接换源）与 416
+  #                                        （续传范围越界 → 删半成品从头下）
+  # 重试放在脚本自己的循环里（每次重试都带 -C - 续传，指数退避 2s → 4s → 8s，封顶 10s）：
+  #   实测 curl 8.14 自带的 --retry/--retry-all-errors 重试时不会带 Range 续传（重新从 0 下载），
+  #   慢链路下等于白下，所以不用 curl 的内部重试，只保留 -f（HTTP 非 2xx 失败）/ -L（跟重定向）/
+  #   -sS（静默但显示错误）。
+  # 换源规则：一个源重试用尽 / 明确的 4xx / 删半成品从头下仍失败 / sha256 不符 → 才切下一个源（从头下）。
+  DOWNLOAD_ATTEMPTS="${TREQUEST_INSTALL_DOWNLOAD_ATTEMPTS:-4}"
+  DOWNLOAD_RETRY_DELAY="${TREQUEST_INSTALL_DOWNLOAD_RETRY_DELAY:-2}"
+  case "$DOWNLOAD_ATTEMPTS" in
+    ''|*[!0-9]*|0) die "invalid TREQUEST_INSTALL_DOWNLOAD_ATTEMPTS: ${DOWNLOAD_ATTEMPTS}（需要 ≥1 的整数）" ;;
+  esac
+  case "$DOWNLOAD_RETRY_DELAY" in
+    ''|*[!0-9]*) die "invalid TREQUEST_INSTALL_DOWNLOAD_RETRY_DELAY: ${DOWNLOAD_RETRY_DELAY}（需要 ≥0 的整数秒）" ;;
+  esac
+  DOWNLOAD_CONNECT_TIMEOUT=20
+  DOWNLOAD_MAX_TIME=900
+  DOWNLOAD_SPEED_LIMIT=1024
+  DOWNLOAD_SPEED_TIME=60
+
+  # 文件字节数（不存在 / 0 字节 → 0）
+  file_size() {
+    if [ -f "$1" ]; then wc -c < "$1" | tr -d ' '; else echo 0; fi
+  }
+
+  # 从一个源下载到 $dest（带 -C - 续传、重试、续传边界处理）。
+  # 调用方保证进入时 $dest 不存在（换源一定从头下）。成功返回 0；失败返回 1（原因写进 DL_ERR，并删掉半成品）。
+  download_from_source() {
+    local src="$1" url="$2" dest="$3"
+    local tries=0 rc=0 code="" delay="$DOWNLOAD_RETRY_DELAY" partial=0
+    while [ "$tries" -lt "$DOWNLOAD_ATTEMPTS" ]; do
+      tries=$((tries + 1))
+      # 0 字节 / 不存在的文件对 -C - 没意义：删掉让 curl 从头下
+      [ -s "$dest" ] || rm -f "$dest"
+      partial="$(file_size "$dest")"
+      rc=0
+      # 注意：每次都带 -C -；curl 退出码非 0 时仍会把最后收到的 HTTP 状态码打到 stdout（-w）
+      code="$(curl -fsSL --connect-timeout "$DOWNLOAD_CONNECT_TIMEOUT" --max-time "$DOWNLOAD_MAX_TIME" \
+                   --speed-limit "$DOWNLOAD_SPEED_LIMIT" --speed-time "$DOWNLOAD_SPEED_TIME" \
+                   -C - -w '%{http_code}' -o "$dest" "$url")" || rc=$?
+      DL_HTTP_CODE="${code:-000}"
+      # 续传被拒 / 范围越界：33 = 服务器不支持 Range（忽略 Range 回了 200）/ 36 = Range 不被接受 /
+      # HTTP 416 = 请求范围越界（本地半成品 ≥ 远端文件，例如上次其实下完了但没校验过）。
+      # 注意：HTTP 416 时 curl 8.x 把「已经下完」当成功返回退出码 0（实测），所以必须先看状态码再看退出码
+      # → 删掉半成品，下一次从头下（不等待）
+      if [ "$DL_HTTP_CODE" = "416" ] || [ "$rc" -eq 33 ] || [ "$rc" -eq 36 ]; then
+        echo "    resume rejected from ${src}（curl exit ${rc}, HTTP ${DL_HTTP_CODE}）；discarding partial file and retrying from scratch" >&2
+        rm -f "$dest"
+        continue
+      fi
+      if [ "$rc" -eq 0 ]; then
+        if [ "$partial" != "0" ]; then
+          echo "    downloaded from ${src}（HTTP ${DL_HTTP_CODE}，resumed from ${partial} bytes）"
+        else
+          echo "    downloaded from ${src}（HTTP ${DL_HTTP_CODE}）"
+        fi
+        return 0
+      fi
+      # 明确的 4xx（404 没有这个资产 / 403 被拒 / 401 等；408、429 除外）：重试没意义，直接让调用方换源
+      case "$DL_HTTP_CODE" in
+        4*)
+          if [ "$DL_HTTP_CODE" != "408" ] && [ "$DL_HTTP_CODE" != "429" ]; then
+            echo "    ${src} returned HTTP ${DL_HTTP_CODE}（not retrying this source）" >&2
+            break
+          fi
+          ;;
+      esac
+      if [ "$tries" -lt "$DOWNLOAD_ATTEMPTS" ]; then
+        # 失败后文件里留下的字节数 = 下一次续传的起点（刚下到的部分不丢）
+        local kept
+        kept="$(file_size "$dest")"
+        echo "    attempt ${tries}/${DOWNLOAD_ATTEMPTS} from ${src} failed（curl exit ${rc}, HTTP ${DL_HTTP_CODE}）；retrying in ${delay}s（${kept} bytes kept for resume）" >&2
+        sleep "$delay"
+        delay=$((delay * 2))
+        if [ "$delay" -gt 10 ]; then delay=10; fi
+      fi
+    done
+    DL_ERR="download failed after ${tries} attempt(s): ${url}（last curl exit ${rc}, HTTP ${DL_HTTP_CODE}）"
+    rm -f "$dest"
+    return 1
+  }
+
   LAST_ERR=""
+  DL_ERR=""
+  DL_HTTP_CODE=""
   for SRC in $SOURCES; do
     URL="$(url_for "$SRC")"
     CANDIDATE="${WORK_DIR}/${PROJECT_NAME}-${VER}.zip"
     rm -f "$CANDIDATE"
     echo "==> Downloading ${URL}"
-    if ! curl -fsSL --retry 2 --connect-timeout 15 --max-time 300 -o "$CANDIDATE" "$URL"; then
+    echo "    （慢链路会自动重试并从断点续传；单次传输上限 ${DOWNLOAD_MAX_TIME}s，连续 ${DOWNLOAD_SPEED_TIME}s 低于 $((DOWNLOAD_SPEED_LIMIT / 1024)) KB/s 判链路已死）"
+    if ! download_from_source "$SRC" "$URL" "$CANDIDATE"; then
       echo "    download failed from ${SRC}, trying next source if any" >&2
-      LAST_ERR="download failed: ${URL}"
-      rm -f "$CANDIDATE"
+      LAST_ERR="$DL_ERR"
       continue
     fi
     if [ -n "$EXPECTED_SHA" ]; then
