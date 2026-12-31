@@ -4,15 +4,25 @@ import UniformTypeIdentifiers
 import TRequestCore
 
 /// 响应体查看器的显示方式。
+/// - `.tree`：JSON 专用——树状视图（可展开 / 折叠 / 搜索 / 复制路径与值；用户切过来才懒解析）；
 /// - `.pretty`：JSON 专用——格式化（2 空格、保序）+ 语法高亮 + 行号；
 /// - `.raw`：原始文本（等宽、不格式化、不折行、带行号）；
 /// - `.text`：纯文本阅读（等宽、自动折行、无行号、无高亮）。
 enum ResponseBodyMode: String, CaseIterable, Identifiable {
+    case tree = "Tree"
     case pretty = "Pretty"
     case raw = "Raw"
     case text = "Text"
 
     var id: String { rawValue }
+
+    /// 分段按钮显示名（`rawValue` 是稳定标识，不随界面语言变）。
+    var title: String {
+        switch self {
+        case .tree: return L10n.t("树状", "Tree")
+        case .pretty, .raw, .text: return rawValue
+        }
+    }
 }
 
 /// 响应区：顶部状态行 + 分段 tab（响应体 / 响应头 / 耗时 / 测试）。
@@ -201,7 +211,7 @@ struct ResponsePanelView: View {
 
             Spacer()
 
-            if tab == .body && model.response != nil && bodyMode != .text && !(model.responseDisplay?.isImage ?? false) {
+            if tab == .body && model.response != nil && bodyMode != .text && bodyMode != .tree && !(model.responseDisplay?.isImage ?? false) {
                 Toggle(L10n.t("显示行号", "Line Numbers"), isOn: $showLineNumbers)
                     .toggleStyle(.checkbox)
                     .font(.caption)
@@ -655,7 +665,7 @@ struct ResponsePanelView: View {
 
     private func availableModes(_ display: ResponseBodyDisplay) -> [ResponseBodyMode] {
         if display.isImage { return [] }
-        return display.isJSON ? [.pretty, .raw] : [.text, .raw]
+        return display.isJSON ? [.tree, .pretty, .raw] : [.text, .raw]
     }
 
     private func effectiveMode(_ display: ResponseBodyDisplay) -> ResponseBodyMode {
@@ -696,13 +706,17 @@ struct ResponsePanelView: View {
                     }
                 }
                 .background(Color(nsColor: .textBackgroundColor))
-                // 显示模式变化（切 Pretty / Raw / Text）或换响应时按需读文本；
-                // Pretty 才解析 JSON，Raw / Text 只读文件前缀。
+                // 显示模式变化（切树状 / Pretty / Raw / Text）或换响应时按需加载：
+                // 树状才构建 JSON 树（后台解析），Pretty 才格式化，Raw / Text 只读文件前缀。
                 .task(id: ResponseTextLoadKey(fileURL: response.body.fileURL, mode: mode)) {
                     // GraphQL 响应：进入响应体 tab（或换响应）时按需解析一次结果条（缓存，不在 body 里重算）。
                     if model.responseIsGraphQL { model.ensureGraphQLResponseParsed() }
                     guard !display.isBinary, !display.isImage else { return }
-                    model.loadResponseText(pretty: mode == .pretty)
+                    if mode == .tree {
+                        model.loadResponseTree()
+                    } else {
+                        model.loadResponseText(pretty: mode == .pretty)
+                    }
                 }
             } else {
                 // 首次进入 / 新响应：先按需分类（只读头 4 KB），不解析 JSON。
@@ -717,20 +731,24 @@ struct ResponsePanelView: View {
 
     private func bodyToolbar(_ display: ResponseBodyDisplay, mode: ResponseBodyMode, text: String) -> some View {
         HStack(spacing: 10) {
-            // 图片响应只有「预览」一种展示方式，不显示 Pretty / Raw / Text 分段
+            // 图片响应只有「预览」一种展示方式，不显示树状 / Pretty / Raw / Text 分段
             if !display.isImage {
+                let modes = availableModes(display)
                 Picker(L10n.t("显示方式", "Display Mode"), selection: Binding(
                     get: { mode },
                     set: { bodyMode = $0 }
                 )) {
-                    ForEach(availableModes(display)) { item in
-                        Text(item.rawValue).tag(item)
+                    ForEach(modes) { item in
+                        Text(item.title).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 140)
-                .help(L10n.t("Raw：原始文本（不解析）；Text：纯文本折行；Pretty：按需格式化 + 高亮（JSON）", "Raw: the original text, unparsed; Text: plain text with wrapping; Pretty: formatted and highlighted JSON, parsed on demand"))
+                .frame(width: modes.count >= 3 ? 200 : 140)
+                .help(L10n.t(
+                    "树状：可展开 / 折叠的 JSON 树（按需解析）；Raw：原始文本（不解析）；Text：纯文本折行；Pretty：按需格式化 + 高亮（JSON）",
+                    "Tree: an expandable JSON tree, parsed on demand; Raw: the original text, unparsed; Text: plain text with wrapping; Pretty: formatted and highlighted JSON, parsed on demand"
+                ))
             }
 
             // Content-Type 小标签（短标签 + 悬停看完整头）
@@ -771,8 +789,10 @@ struct ResponsePanelView: View {
                     Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
                 }
                 .controlSize(.small)
-                .disabled(text.isEmpty)
-                .help(L10n.t("复制当前显示的文本", "Copy the text currently shown"))
+                .disabled(text.isEmpty || mode == .tree)
+                .help(mode == .tree
+                      ? L10n.t("树状视图下请用右键菜单复制路径 / 值，或双击叶子复制值", "In tree view, right-click to copy a path or value, or double-click a leaf to copy its value")
+                      : L10n.t("复制当前显示的文本", "Copy the text currently shown"))
 
                 Button {
                     saveResponseBody()
@@ -811,6 +831,8 @@ struct ResponsePanelView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if mode == .tree {
+            responseTreeContent()
         } else if let state {
             if state.text.isEmpty {
                 Text(L10n.t("响应体为空", "The response body is empty"))
@@ -846,12 +868,65 @@ struct ResponsePanelView: View {
                         showLineNumbers: false,
                         wrapsLines: true
                     )
+                case .tree:
+                    EmptyView()
                 }
             }
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    // MARK: - 响应体 JSON 树（「树状」模式）
+
+    @ViewBuilder
+    private func responseTreeContent() -> some View {
+        switch model.responseTreeState {
+        case .ready(let document):
+            JSONTreeView(document: document, fontSize: editorFontSize)
+                .id(model.response?.body.fileURL)
+        case .idle, .loading:
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .tooLarge(let byteCount):
+            treePlaceholder(
+                icon: "exclamationmark.triangle",
+                text: L10n.t(
+                    "响应过大，树状视图仅支持小于 \(Self.formattedByteCount(JSONTreeLimits.maxSourceBytes)) 且不超过 \(Self.formattedCharacterCount(JSONTreeLimits.maxSourceCharacters)) 字符的 JSON（当前 \(byteText(byteCount))）。可改用 Pretty / Raw 查看。",
+                    "The response is too large for the tree view: it supports JSON under \(Self.formattedByteCount(JSONTreeLimits.maxSourceBytes)) and \(Self.formattedCharacterCount(JSONTreeLimits.maxSourceCharacters)) characters (current: \(byteText(byteCount))). Use Pretty or Raw instead."
+                )
+            )
+        case .invalid(let line, let column, let message):
+            treePlaceholder(
+                icon: "exclamationmark.triangle",
+                text: L10n.t(
+                    "响应声明为 JSON，但不是合法 JSON（第 \(line) 行第 \(column) 列：\(message)），无法显示树状视图。可改用 Raw 查看原文。",
+                    "The response claims to be JSON but is not valid JSON (line \(line), column \(column)), so the tree view is unavailable. Switch to Raw to see the text."
+                )
+            )
+        }
+    }
+
+    private func treePlaceholder(icon: String, text: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 24))
+                .foregroundStyle(.orange)
+            Text(text)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 字符上限的千分位写法（200,000）。
+    private static func formattedCharacterCount(_ count: Int) -> String {
+        NumberFormatter.localizedString(from: NSNumber(value: count), number: .decimal)
     }
 
     private func bodyFooterNote(_ display: ResponseBodyDisplay, mode: ResponseBodyMode, state: ResponseTextViewState?) -> String? {
