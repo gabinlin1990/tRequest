@@ -232,4 +232,176 @@ final class WebSocketSupportTests: XCTestCase {
         state.endedAt = t0.addingTimeInterval(1.5)
         XCTAssertEqual(state.durationMs ?? 0, 1500, accuracy: 0.001)
     }
+
+    // MARK: - 后置脚本 / 断言求值（存储上限 / 徽标 / 标记 / 双语）
+
+    private func outcome(_ name: String, passed: Bool) -> AssertionOutcome {
+        AssertionOutcome(name: name, kind: .bodyContains, passed: passed, message: passed ? "包含" : "不包含")
+    }
+
+    private func result(
+        assertions: [AssertionOutcome] = [],
+        logs: [String] = [],
+        error: ScriptErrorInfo? = nil,
+        durationMs: Double = 0
+    ) -> WebSocketMessageEvaluationResult {
+        WebSocketMessageEvaluationResult(
+            assertions: assertions,
+            logs: logs,
+            error: error,
+            durationMs: durationMs
+        )
+    }
+
+    func testBufferSetEvaluationAttachesAndTrimsOlderResults() {
+        var buffer = WebSocketMessageBuffer(maxMessages: 500, maxTextBytes: 1024)
+        for index in 1...3 {
+            buffer.append(direction: .received, kind: .text, text: "m\(index)", byteCount: 2, time: t0)
+        }
+        let eval = WSMessageEvaluation(status: .completed, assertions: [outcome("ok", passed: true)])
+        XCTAssertTrue(buffer.setEvaluation(eval, forMessageID: 1, keepingLast: 2))
+        XCTAssertTrue(buffer.setEvaluation(eval, forMessageID: 2, keepingLast: 2))
+        XCTAssertNotNil(buffer.items[0].evaluation)
+        XCTAssertNotNil(buffer.items[1].evaluation)
+
+        // 第 3 条结果挂上后只留最近 2 条消息的结果：id 1 的结果被清掉，消息本身还在时间线里
+        XCTAssertTrue(buffer.setEvaluation(eval, forMessageID: 3, keepingLast: 2))
+        XCTAssertNil(buffer.items[0].evaluation)
+        XCTAssertNotNil(buffer.items[1].evaluation)
+        XCTAssertNotNil(buffer.items[2].evaluation)
+        XCTAssertEqual(buffer.items.map(\.text), ["m1", "m2", "m3"], "只清求值结果，消息本身保留")
+        XCTAssertFalse(buffer.setEvaluation(eval, forMessageID: 99, keepingLast: 2), "消息不在时间线里返回 false")
+    }
+
+    func testBufferTrimEvaluationsWithZeroKeepsNoneAndIgnoresUnevaluated() {
+        var buffer = WebSocketMessageBuffer(maxMessages: 500, maxTextBytes: 1024)
+        for index in 1...3 {
+            buffer.append(direction: .received, kind: .text, text: "m\(index)", byteCount: 2, time: t0)
+        }
+        let eval = WSMessageEvaluation(status: .completed)
+        buffer.setEvaluation(eval, forMessageID: 1, keepingLast: 10)
+        buffer.setEvaluation(eval, forMessageID: 3, keepingLast: 10)
+        buffer.trimEvaluations(keepingLast: 1)
+        XCTAssertNotNil(buffer.items[2].evaluation)
+        XCTAssertNil(buffer.items[0].evaluation)
+        buffer.trimEvaluations(keepingLast: 0)
+        XCTAssertNil(buffer.items[2].evaluation)
+    }
+
+    func testEvaluationMakeTrimsAssertionsAndLogsByLimits() {
+        let full = result(
+            assertions: [outcome("a", passed: true), outcome("b", passed: false), outcome("c", passed: true)],
+            logs: ["l1", "l2", "l3"],
+            durationMs: 12.5
+        )
+        let limits = WSEvaluationLimits(
+            maxRetainedEvaluations: 10,
+            maxAssertionsPerMessage: 2,
+            maxLogsPerMessage: 1,
+            maxPendingEvaluations: 4
+        )
+        let trimmed = WSMessageEvaluation.make(from: full, limits: limits)
+        XCTAssertEqual(trimmed.status, .completed)
+        XCTAssertEqual(trimmed.assertions.map(\.name), ["a", "b"])
+        XCTAssertEqual(trimmed.omittedAssertionCount, 1)
+        XCTAssertEqual(trimmed.logs, ["l1"])
+        XCTAssertEqual(trimmed.omittedLogCount, 2)
+        XCTAssertEqual(trimmed.durationMs, 12.5)
+        XCTAssertTrue(trimmed.hasFailedAssertions)
+        XCTAssertEqual(trimmed.passedCount, 1)
+        XCTAssertEqual(trimmed.failedCount, 1)
+
+        // 0 上限：全部记成 omitted，不保留内容
+        let zero = WSEvaluationLimits(maxRetainedEvaluations: 0, maxAssertionsPerMessage: 0, maxLogsPerMessage: 0, maxPendingEvaluations: 0)
+        let emptied = WSMessageEvaluation.make(from: full, limits: zero)
+        XCTAssertTrue(emptied.assertions.isEmpty)
+        XCTAssertEqual(emptied.omittedAssertionCount, 3)
+        XCTAssertTrue(emptied.logs.isEmpty)
+        XCTAssertEqual(emptied.omittedLogCount, 3)
+    }
+
+    func testEvaluationBadgeAndSummary() {
+        XCTAssertNil(WSDisplaySupport.evaluationBadge(passed: 0, failed: 0))
+        let pass = WSDisplaySupport.evaluationBadge(passed: 3, failed: 0)
+        XCTAssertEqual(pass?.text, "✓ 3")
+        XCTAssertEqual(pass?.isFailure, false)
+        XCTAssertTrue(pass?.help.contains("3/3") ?? false)
+        let fail = WSDisplaySupport.evaluationBadge(passed: 3, failed: 2)
+        XCTAssertEqual(fail?.text, "✗ 2")
+        XCTAssertEqual(fail?.isFailure, true)
+        XCTAssertTrue(fail?.help.contains("3/5") ?? false)
+        let onlyFail = WSDisplaySupport.evaluationBadge(passed: 0, failed: 1)
+        XCTAssertEqual(onlyFail?.text, "✗ 1")
+
+        let eval = WSMessageEvaluation(status: .completed, assertions: [outcome("a", passed: true), outcome("b", passed: false)])
+        XCTAssertEqual(eval.assertionSummary, "断言 1/2 通过")
+        XCTAssertEqual(WSMessageEvaluation(status: .completed, assertions: [outcome("a", passed: true)]).assertionSummary, "断言 1/1 通过")
+        XCTAssertNil(WSMessageEvaluation(status: .completed).assertionSummary)
+    }
+
+    func testRowMarkerDerivesFromEvaluationStatus() {
+        XCTAssertNil(WSDisplaySupport.rowMarker(for: nil))
+        XCTAssertNil(WSDisplaySupport.rowMarker(for: WSMessageEvaluation(status: .pending)))
+        XCTAssertNil(WSDisplaySupport.rowMarker(for: WSMessageEvaluation(status: .skipped(.binary))))
+        XCTAssertNil(WSDisplaySupport.rowMarker(for: WSMessageEvaluation(status: .completed)))
+        XCTAssertNil(WSDisplaySupport.rowMarker(for: WSMessageEvaluation(status: .completed, logs: ["only log"])))
+        XCTAssertEqual(
+            WSDisplaySupport.rowMarker(for: WSMessageEvaluation(status: .completed, assertions: [outcome("a", passed: true)])),
+            .passed
+        )
+        XCTAssertEqual(
+            WSDisplaySupport.rowMarker(for: WSMessageEvaluation(status: .completed, assertions: [outcome("a", passed: true), outcome("b", passed: false)])),
+            .failed
+        )
+        XCTAssertEqual(
+            WSDisplaySupport.rowMarker(for: WSMessageEvaluation(
+                status: .completed,
+                error: ScriptErrorInfo(kind: .runtime, message: "boom")
+            )),
+            .scriptError
+        )
+        XCTAssertEqual(
+            WSDisplaySupport.rowMarker(for: WSMessageEvaluation(
+                status: .completed,
+                assertions: [outcome("a", passed: false)],
+                error: ScriptErrorInfo(kind: .runtime, message: "boom")
+            )),
+            .failed,
+            "断言失败优先于脚本错误标记"
+        )
+        XCTAssertEqual(WSRowEvaluationMarker.failed.symbol, "xmark.circle.fill")
+        XCTAssertEqual(WSRowEvaluationMarker.passed.symbol, "checkmark.circle.fill")
+        XCTAssertEqual(WSRowEvaluationMarker.scriptError.symbol, "exclamationmark.triangle.fill")
+    }
+
+    /// 英文界面：新增的求值相关文案不能出现裸中文。
+    func testEvaluationTextsHaveNoChineseInEnglish() {
+        L10n.setLanguageOverride(.english)
+        defer { L10n.setLanguageOverride(.simplifiedChinese) }
+
+        func hasCJK(_ text: String) -> Bool {
+            text.unicodeScalars.contains { scalar in
+                let value = scalar.value
+                return (0x4E00...0x9FFF).contains(value) || (0x3000...0x303F).contains(value) || (0xFF00...0xFFEF).contains(value)
+            }
+        }
+        let texts: [String] = [
+            WSDisplaySupport.skippedReasonText(.binary),
+            WSDisplaySupport.skippedReasonText(.backlog),
+            WSRowEvaluationMarker.passed.help,
+            WSRowEvaluationMarker.failed.help,
+            WSRowEvaluationMarker.scriptError.help,
+            WSDisplaySupport.evaluationBadge(passed: 2, failed: 1)?.help ?? "",
+            WSDisplaySupport.evaluationBadge(passed: 2, failed: 0)?.help ?? "",
+            WSMessageEvaluation(status: .completed, assertions: [outcome("a", passed: true)]).assertionSummary ?? ""
+        ]
+        for text in texts {
+            XCTAssertFalse(text.isEmpty, "文案不能为空")
+            XCTAssertFalse(hasCJK(text), "英文文案出现中文：\(text)")
+        }
+        L10n.setLanguageOverride(.simplifiedChinese)
+        XCTAssertEqual(WSDisplaySupport.skippedReasonText(.binary), "二进制消息不跑后置脚本与断言")
+        XCTAssertEqual(WSDisplaySupport.skippedReasonText(.backlog), "求值队列积压，这条消息跳过了后置脚本与断言")
+        XCTAssertEqual(WSRowEvaluationMarker.failed.help, "这条消息有断言失败")
+    }
 }

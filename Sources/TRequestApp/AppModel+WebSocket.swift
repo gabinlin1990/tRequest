@@ -12,7 +12,12 @@ import TRequestCore
 ///   认证 / Cookie（手写 `Cookie` 头优先），101 响应的 `Set-Cookie` 存回项目 Cookie Jar（连接成功 / 结束时落盘）；
 /// - **不落盘**：消息不进历史、不写响应体，只在 `wsStream.messages` 里保留最近 500 条 / 文本 2 MB
 ///   （超了丢最旧并计 `droppedCount`）；二进制只留 Core 给的前 64 字节预览 + 总大小；
-/// - **不求值**：后置脚本 / 声明式断言第一版不执行（与 SSE 一致），切换请求 / 换项目 / 新一轮发送时取消连接并清状态；
+/// - **每条入站文本消息跑一次后置脚本 + 声明式断言**（`WebSocketMessageEvaluator`，消息 = `pm.response`，
+///   握手码当作状态码 101；二进制消息跳过）：串行排队、后台线程跑 JS、结果挂到对应 `WSMessageItem.evaluation`；
+///   变量（`pm.environment` / `pm.globals`）跨消息累积；只保留最近 50 条消息的结果 / 每条消息最多 50 条断言；
+///   脚本出错 / 断言失败只记在消息上，不影响连接。切换请求 / 换项目 / 新一轮发送时取消连接并清状态；
+/// - **发送**：文本（256 KB 上限）与二进制文件（`sendWebSocketBinary(data:filename:)` /
+///   `sendWebSocketBinaryFile(url:)`，同样 256 KB 上限，超限内联报错、不发送、不断连接）；
 /// - **历史**：连接正常关闭 / 失败时记一条（请求快照 + 状态码 / 耗时 / 错误，`requestMode = .websocket`，无请求体 /
 ///   响应体预览）；用户点「停止」/ 切走 / 换项目取消不记（与 HTTP「取消不记」、SSE「停止不记」一致）。
 extension AppModel {
@@ -66,6 +71,11 @@ extension AppModel {
             }
 
             self.applyContext(scriptPreparation.context)
+            self.beginWebSocketEvaluation(
+                preparation: scriptPreparation,
+                startedAt: startedAt,
+                credentialProvider: env.scriptCredentialProvider
+            )
 
             if scriptPreparation.isAborted {
                 let reason = scriptPreparation.abortedBy?.message ?? L10n.t("未知错误", "Unknown Error")
@@ -107,6 +117,7 @@ extension AppModel {
                 return
             }
             self.wsSession = session
+            self.captureWebSocketHandshakeMetadata()
             if let protocolName = session.negotiatedProtocolName {
                 self.wsStream?.protocolName = protocolName
             }
@@ -165,6 +176,8 @@ extension AppModel {
             wsStream?.phase = .open
             wsStream?.protocolName = protocolName ?? wsSession?.negotiatedProtocolName
             wsStream?.handshakeStatusCode = wsSession?.handshakeStatusCode ?? 101
+            wsEvaluationHandshakeStatusCode = wsStream?.handshakeStatusCode ?? 101
+            wsEvaluationHandshakeHeaders = wsSession?.handshakeHeaders ?? [:]
             wsStream?.errorMessage = nil
             // 握手 101 响应里的 Set-Cookie 已由 Core 存进 jar：先落盘 + 刷新计数（与 SSE 收尾一致）。
             saveCookieJar()
@@ -175,10 +188,17 @@ extension AppModel {
             }
 
         case .text(let text):
-            appendWebSocketMessage(direction: .received, kind: .text, text: text, byteCount: text.utf8.count)
+            let item = appendWebSocketMessage(direction: .received, kind: .text, text: text, byteCount: text.utf8.count)
+            if let item {
+                enqueueWebSocketEvaluation(messageID: item.id, payload: .text(text), startedAt: startedAt)
+            }
 
         case .binary(let byteCount, let preview):
-            appendWebSocketMessage(direction: .received, kind: .binary, preview: preview, byteCount: byteCount)
+            let item = appendWebSocketMessage(direction: .received, kind: .binary, preview: preview, byteCount: byteCount)
+            // 二进制消息只有 64 字节预览、没有可断言的正文：配置了脚本 / 断言时记一条「跳过」，没配置就不带标记。
+            if let item, hasWebSocketEvaluationConfiguration {
+                attachWebSocketEvaluation(WSMessageEvaluation(status: .skipped(.binary)), toMessageID: item.id)
+            }
 
         case .pong:
             // ping 延迟由 `pingWebSocket()` 在 await 返回时计时（Core 的 `ping()` 等 pong 后才返回）；
@@ -246,15 +266,16 @@ extension AppModel {
     }
 
     /// 追加一条消息进时间线（`WebSocketMessageBuffer` 负责 500 条 / 2 MB 裁剪 + 丢弃计数），同步计数到 `wsStream`。
+    @discardableResult
     private func appendWebSocketMessage(
         direction: WSDirection,
         kind: WSKind,
         text: String? = nil,
         preview: Data = Data(),
         byteCount: Int
-    ) {
-        guard wsStream != nil else { return }
-        wsMessageBuffer.append(
+    ) -> WSMessageItem? {
+        guard wsStream != nil else { return nil }
+        let item = wsMessageBuffer.append(
             direction: direction,
             kind: kind,
             text: text,
@@ -269,6 +290,7 @@ extension AppModel {
         case .received:
             wsStream?.receivedCount = (wsStream?.receivedCount ?? 0) + 1
         }
+        return item
     }
 
     // MARK: - 发送 / Ping / 断开 / 停止 / 清空
@@ -302,6 +324,107 @@ extension AppModel {
         wsStream?.sendError = nil
         appendWebSocketMessage(direction: .sent, kind: .text, text: text, byteCount: text.utf8.count)
         return true
+    }
+
+    /// 发送一条二进制消息（≤ `webSocketLimits.maxOutgoingBinaryBytes`，默认 256 KB）。
+    ///
+    /// 成功追加一条 sent binary 消息（前 `binaryPreviewBytes` 字节预览 + 总字节数，与收到的一样）返回 true；
+    /// 失败把文案写进 `wsStream.sendError` 内联提示、不追加消息、不断连接返回 false：
+    /// 非 `open` / 空数据 / 正在发另一个二进制文件 / 超过上限（App 先按 `webSocketLimits` 拦，Core 的
+    /// `outgoingMessageTooLarge` 同样兜底）/ 底层错误。
+    @discardableResult
+    func sendWebSocketBinary(data: Data, filename: String? = nil) async -> Bool {
+        guard wsStream != nil else { return false }
+        guard wsStream?.phase == .open, let session = wsSession else {
+            wsStream?.sendError = L10n.t("连接未打开，无法发送", "Connection is not open — cannot send")
+            return false
+        }
+        guard !data.isEmpty else {
+            wsStream?.sendError = L10n.t("文件为空，无法发送", "The file is empty — nothing to send")
+            return false
+        }
+        guard wsStream?.isSendingBinary != true else {
+            wsStream?.sendError = L10n.t("正在发送另一个二进制文件，请稍候", "Another binary file is still being sent — please wait")
+            return false
+        }
+        let limit = webSocketLimits.maxOutgoingBinaryBytes
+        guard data.count <= limit else {
+            wsStream?.sendError = WebSocketClientError.outgoingMessageTooLarge(
+                kind: .binary,
+                byteCount: data.count,
+                limit: limit
+            ).description
+            return false
+        }
+        let generation = sendGeneration
+        wsStream?.isSendingBinary = true
+        defer {
+            if sendGeneration == generation { wsStream?.isSendingBinary = false }
+        }
+        do {
+            try await session.send(binary: data)
+        } catch {
+            guard sendGeneration == generation else { return false }
+            wsStream?.sendError = describeWebSocketError(error)
+            return false
+        }
+        // await 期间连接可能被停止 / 新发送清掉了：代次变了就不追加。
+        guard sendGeneration == generation, wsStream != nil else { return false }
+        wsStream?.sendError = nil
+        let preview = Data(data.prefix(max(0, webSocketLimits.binaryPreviewBytes)))
+        appendWebSocketMessage(direction: .sent, kind: .binary, preview: preview, byteCount: data.count)
+        if let filename, !filename.isEmpty {
+            message = L10n.t(
+                "已发送二进制文件「\(filename)」（\(WSDisplaySupport.formatByteCount(data.count))）",
+                "Sent binary file “\(filename)” (\(WSDisplaySupport.formatByteCount(data.count)))"
+            )
+        }
+        return true
+    }
+
+    /// 读本地文件并以二进制消息发给当前 WebSocket（「发送二进制文件…」入口；上限 ≤ 256 KB）。
+    ///
+    /// 先按文件大小拦超限（不读内容、不把一个超大文件读进内存），再在后台线程读盘（≤ 256 KB）；
+    /// 文件不存在 / 读不了 / 超限 / 非 `open` → 文案写进 `wsStream.sendError` 内联提示、不崩、不断连接。
+    @discardableResult
+    func sendWebSocketBinaryFile(url: URL) async -> Bool {
+        guard wsStream != nil else { return false }
+        guard wsStream?.phase == .open, wsSession != nil else {
+            wsStream?.sendError = L10n.t("连接未打开，无法发送", "Connection is not open — cannot send")
+            return false
+        }
+        guard wsStream?.isSendingBinary != true else {
+            wsStream?.sendError = L10n.t("正在发送另一个二进制文件，请稍候", "Another binary file is still being sent — please wait")
+            return false
+        }
+        let limit = webSocketLimits.maxOutgoingBinaryBytes
+        let filename = url.lastPathComponent
+        // 先看文件大小（不读内容）：超限直接内联报错，别把一个超大文件读进内存。
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit {
+            wsStream?.sendError = WebSocketClientError.outgoingMessageTooLarge(
+                kind: .binary,
+                byteCount: size,
+                limit: limit
+            ).description
+            return false
+        }
+        let generation = sendGeneration
+        wsStream?.isSendingBinary = true
+        let readResult: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
+            Result { try Data(contentsOf: url) }
+        }.value
+        guard sendGeneration == generation, wsStream != nil else { return false }
+        wsStream?.isSendingBinary = false
+        switch readResult {
+        case .failure(let error):
+            wsStream?.sendError = L10n.t(
+                "无法读取文件：\(describe(error))",
+                "Could not read the file: \(describe(error))"
+            )
+            return false
+        case .success(let data):
+            return await sendWebSocketBinary(data: data, filename: filename)
+        }
     }
 
     /// Ping 一次并记录往返延迟（毫秒）；超时 / 连接已关把错误写进 `wsStream.pingError`。
@@ -354,20 +477,26 @@ extension AppModel {
         wsStream?.phase = .stopped
         if wsStream?.endedAt == nil { wsStream?.endedAt = Date() }
         wsStream?.isPinging = false
+        wsStream?.isSendingBinary = false
         // 握手 101 响应里的 Set-Cookie 已存进 jar：停止后落盘。
         saveCookieJar()
         message = L10n.t("已停止 WebSocket 连接", "WebSocket connection stopped")
     }
 
-    /// 清空当前 WebSocket 的时间线（不断开连接；收发 / 丢弃计数从 0 重新计）。
+    /// 清空当前 WebSocket 的时间线（不断开连接；收发 / 丢弃 / 断言计数从 0 重新计；
+    /// 还没跑完的求值结果按代次丢弃，后续消息照常求值）。
     func clearWebSocketMessages() {
         guard wsStream != nil else { return }
         wsMessageBuffer.clear()
+        resetWebSocketEvaluation(keepingConfiguration: true)
         wsStream?.messages = []
         wsStream?.droppedCount = 0
         wsStream?.sentCount = 0
         wsStream?.receivedCount = 0
         wsStream?.sendError = nil
+        wsStream?.assertionPassedCount = 0
+        wsStream?.assertionFailedCount = 0
+        wsStream?.scriptErrorCount = 0
         message = L10n.t("已清空 WebSocket 消息", "Cleared WebSocket messages")
     }
 
@@ -379,6 +508,126 @@ extension AppModel {
         wsSession = nil
         wsStream = nil
         wsMessageBuffer.clear()
+        resetWebSocketEvaluation(keepingConfiguration: false)
+    }
+
+    // MARK: - 后置脚本 / 断言求值（每条入站文本消息跑一次）
+
+    /// 这次连接要不要在入站消息上跑后置脚本 / 断言（请求里有非空后置脚本或启用的声明式断言）。
+    var hasWebSocketEvaluationConfiguration: Bool {
+        guard let request = wsEvaluationRequest else { return false }
+        return WebSocketMessageEvaluator.hasConfiguration(for: request)
+    }
+
+    /// 连接准备完成后初始化求值状态（变量表来自前置脚本之后的 `ExecutionPreparation`）。
+    func beginWebSocketEvaluation(
+        preparation: ExecutionPreparation,
+        startedAt: Date,
+        credentialProvider: (@Sendable (String) -> String?)?
+    ) {
+        wsEvaluationRequest = preparation.request
+        wsEvaluationEnvironment = preparation.environment
+        wsEvaluationContext = preparation.context
+        wsEvaluationCollectionVariables = preparation.collectionVariables
+        wsEvaluationCredentialProvider = credentialProvider
+        wsEvaluationHandshakeStatusCode = 101
+        wsEvaluationHandshakeHeaders = [:]
+        wsEvaluationStartedAt = startedAt
+    }
+
+    /// 复位求值状态。`keepingConfiguration == true`：只清时间线（保留连接请求配置，后续消息照常求值）；
+    /// `false`：新连接 / 清空 WS 状态（请求配置也清掉）。
+    func resetWebSocketEvaluation(keepingConfiguration: Bool) {
+        wsEvaluationEpoch &+= 1
+        wsEvaluationTail = nil
+        wsEvaluationPendingCount = 0
+        guard !keepingConfiguration else { return }
+        wsEvaluationRequest = nil
+        wsEvaluationEnvironment = [:]
+        wsEvaluationContext = [:]
+        wsEvaluationCollectionVariables = [:]
+        wsEvaluationCredentialProvider = nil
+        wsEvaluationHandshakeStatusCode = 101
+        wsEvaluationHandshakeHeaders = [:]
+        wsEvaluationStartedAt = nil
+    }
+
+    /// 从会话记下握手响应头 / 状态码（之后的 `.connected` 事件会再更新一次）。
+    func captureWebSocketHandshakeMetadata() {
+        if let status = wsSession?.handshakeStatusCode { wsEvaluationHandshakeStatusCode = status }
+        wsEvaluationHandshakeHeaders = wsSession?.handshakeHeaders ?? [:]
+    }
+
+    /// 一条入站消息入队求值（串行：上一条跑完才跑下一条；后台线程跑 JS，结果回主线程挂到消息上）。
+    /// 没配置脚本与断言 → 什么都不做（消息不带求值结果）；二进制消息由调用方直接记跳过；
+    /// 等待队列超出 `wsEvaluationLimits.maxPendingEvaluations` → 这条记「积压跳过」。
+    func enqueueWebSocketEvaluation(messageID: Int, payload: WebSocketInboundPayload, startedAt: Date) {
+        guard hasWebSocketEvaluationConfiguration else { return }
+        guard wsEvaluationPendingCount < max(0, wsEvaluationLimits.maxPendingEvaluations) else {
+            attachWebSocketEvaluation(WSMessageEvaluation(status: .skipped(.backlog)), toMessageID: messageID)
+            return
+        }
+        wsEvaluationPendingCount += 1
+        let epoch = wsEvaluationEpoch
+        let elapsedMs = max(0, Date().timeIntervalSince(wsEvaluationStartedAt ?? startedAt) * 1000)
+        let limits = wsEvaluationLimits
+        let previous = wsEvaluationTail
+        let work = Task { [weak self] in
+            await previous?.value
+            guard let self, self.wsEvaluationEpoch == epoch, let request = self.wsEvaluationRequest else { return }
+            // 串行链上取当前变量表：上一条消息脚本的 env / context 变更已经回填在这里。
+            let environment = self.wsEvaluationEnvironment
+            let context = self.wsEvaluationContext
+            let collectionVariables = self.wsEvaluationCollectionVariables
+            let credentialProvider = self.wsEvaluationCredentialProvider
+            let statusCode = self.wsEvaluationHandshakeStatusCode
+            let headers = self.wsEvaluationHandshakeHeaders
+            let result = await Task.detached(priority: .userInitiated) { () -> WebSocketMessageEvaluationResult? in
+                WebSocketMessageEvaluator.evaluate(
+                    request: request,
+                    handshakeStatusCode: statusCode,
+                    handshakeHeaders: headers,
+                    payload: payload,
+                    elapsedMs: elapsedMs,
+                    environment: environment,
+                    context: context,
+                    collectionVariables: collectionVariables,
+                    credentialProvider: credentialProvider,
+                    limits: .default
+                )
+            }.value
+            self.wsEvaluationPendingCount = max(0, self.wsEvaluationPendingCount - 1)
+            guard self.wsEvaluationEpoch == epoch else { return }
+            self.applyWebSocketEvaluation(result, messageID: messageID, limits: limits)
+        }
+        wsEvaluationTail = work
+    }
+
+    /// 求值结果回主线程：回填变量表（跨消息累积）、应用 context、把结果按上限挂到消息项上、累计顶栏计数。
+    private func applyWebSocketEvaluation(
+        _ result: WebSocketMessageEvaluationResult?,
+        messageID: Int,
+        limits: WSEvaluationLimits
+    ) {
+        guard wsStream != nil, let result else { return }
+        wsEvaluationEnvironment = result.environment
+        wsEvaluationContext = result.context
+        applyContext(result.context)
+        attachWebSocketEvaluation(WSMessageEvaluation.make(from: result, limits: limits), toMessageID: messageID)
+        wsStream?.assertionPassedCount += result.passedCount
+        wsStream?.assertionFailedCount += result.failedCount
+        if result.error != nil { wsStream?.scriptErrorCount += 1 }
+    }
+
+    /// 把求值结果挂到消息上（按 `maxRetainedEvaluations` 清掉更早的结果）并同步 `wsStream.messages`。
+    func attachWebSocketEvaluation(_ evaluation: WSMessageEvaluation, toMessageID messageID: Int) {
+        guard wsStream != nil else { return }
+        wsMessageBuffer.setEvaluation(
+            evaluation,
+            forMessageID: messageID,
+            keepingLast: wsEvaluationLimits.maxRetainedEvaluations
+        )
+        wsStream?.messages = wsMessageBuffer.items
     }
 
     // MARK: - 错误文案 / 历史

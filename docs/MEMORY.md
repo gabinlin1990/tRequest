@@ -342,7 +342,7 @@ kill "$PID"
 
 - **流式下载 / 大响应缓存（2026-12-30 已落地）**：`HTTPClient` 流式写 `<项目>/.trequest/cache/response-<uuid>.body`（无项目时系统临时目录 `tRequest-response-cache/`），`HTTPResponse` 持 `ResponseBody`（文件 URL + 字节数，释放即删）；查看器 / 文本片段 / 历史预览都只按 range / 前缀读；缓存目录首次使用清 24 小时以上遗留文件；`.gitignore` 已有 `.trequest/`。
 - **SSE**：逐事件处理，不累积整段流；只保留最近 N 条事件在视图里。
-- **WebSocket**：消息时间线只留最近 N 条 + 元数据；二进制帧预览走缩略图/前 N 字节。
+- **WebSocket**：消息时间线只留最近 N 条 + 元数据；二进制帧预览走缩略图/前 N 字节。**后置脚本 / 断言求值（2026-12-31 已落地，`feat/websocket-complete`）**：每条入站文本消息各跑一次（消息文本按 `ScriptLimits.responseBodyByteLimit` 默认 64 KB 截前缀），二进制跳过；结果只保留最近 50 条消息（更早的置 nil、消息本身保留），每条消息最多 50 条断言 / 50 条日志（超出记 omitted），等待求值队列上限 32 条（超出记 backlog 跳过）；不落盘、不进历史。
 - **GraphQL**：不要为了「自动补全」把 schema 全量常驻（按需加载，限制大小）。
 - **脚本沙箱（JavaScriptCore）**：每个 `JSContext` 用完即弃，不常驻多份；响应对象按引用传，不整份复制进 JS 字符串。
 - **批量并发 / Runner**：并发 ≤4（上限 8），每个结果只留摘要 + 预览；结果表不嵌完整响应体（PRD 已有要求）；每批 `autoreleasepool`。

@@ -344,6 +344,26 @@ final class AppModel: ObservableObject {
     /// 单测注入：建 WebSocket 会话（默认 nil → 走 Core `WebSocketClient.connect`，用当前网络设置 / 会话配置 / Cookie Jar）。
     var webSocketConnector: ((RequestPreparation, TimeInterval, CookieJar?) throws -> WebSocketSessionProtocol)?
 
+    // WebSocket 后置脚本 / 断言求值（每条入站文本消息跑一次；逻辑在 AppModel+WebSocket.swift）
+    /// 求值队列的尾巴（串行：上一条消息的脚本跑完才跑下一条，结果按到达顺序挂回消息）。
+    var wsEvaluationTail: Task<Void, Never>?
+    /// 正在排队 / 执行的求值数（上限 `wsEvaluationLimits.maxPendingEvaluations`，超出的消息记跳过）。
+    var wsEvaluationPendingCount = 0
+    /// 求值代次：清空时间线 / 新连接 / 清空 WS 状态时 +1，迟到结果按代次丢弃（清空后消息 id 会复用）。
+    var wsEvaluationEpoch = 0
+    /// 本次连接求值用的有效请求（前置脚本应用后；`postResponseScript` / `assertions` 取自这里）。
+    var wsEvaluationRequest: APIRequest?
+    /// 跨消息累积的后置脚本变量（上一条消息脚本的 env / context 变更喂给下一条）。
+    var wsEvaluationEnvironment: [String: String] = [:]
+    var wsEvaluationContext: [String: String] = [:]
+    var wsEvaluationCollectionVariables: [String: String] = [:]
+    var wsEvaluationCredentialProvider: (@Sendable (String) -> String?)?
+    var wsEvaluationHandshakeStatusCode = 101
+    var wsEvaluationHandshakeHeaders: [String: String] = [:]
+    var wsEvaluationStartedAt: Date?
+    /// 求值结果存储上限（默认 `WSEvaluationLimits.default`；单测可调小）。
+    var wsEvaluationLimits = WSEvaluationLimits.default
+
     // MARK: - 请求历史（`.trequest/history/history.json`，不进 Git）
 
     /// 当前项目的历史记录（时间倒序，新 → 旧）。只存请求快照 + 响应预览，不存完整响应体。
@@ -4108,6 +4128,7 @@ extension AppModel {
         sseStream = nil
         sseBuffer.clear()
         wsMessageBuffer.clear()
+        resetWebSocketEvaluation(keepingConfiguration: false)
         let startedAt = Date()
         wsStream = WebSocketStreamState(phase: .connecting, url: request.url, startedAt: startedAt)
         isSending = true

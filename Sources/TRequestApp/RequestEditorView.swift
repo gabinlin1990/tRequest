@@ -252,12 +252,12 @@ struct RequestEditorView: View {
             modeHintRow(
                 icon: "bolt.horizontal.circle",
                 text: L10n.t(
-                    "WebSocket 请求：URL 填 ws:// 或 wss://（http/https 会按 ws/wss 处理）；连接后在响应区发送文本消息、查看收发时间线。握手会带上参数 / 请求头 / 认证 / Cookie；不发送请求体，不执行后置脚本 / 断言，消息不落盘。",
-                    "WebSocket request: use a ws:// or wss:// URL (http / https are mapped to ws / wss). Once connected, send text messages and follow the timeline in the response area. The handshake carries params / headers / authentication / cookies; there is no request body, post-request scripts and assertions don't run, and messages are not saved to disk."
+                    "WebSocket 请求：URL 填 ws:// 或 wss://（http/https 会按 ws/wss 处理）；连接后在响应区发送文本 / 二进制文件、查看收发时间线。握手会带上参数 / 请求头 / 认证 / Cookie；不发送请求体；每条收到的文本消息各跑一次后置脚本与断言（二进制消息跳过），消息不落盘。",
+                    "WebSocket request: use a ws:// or wss:// URL (http / https are mapped to ws / wss). Once connected, send text or binary files and follow the timeline in the response area. The handshake carries params / headers / authentication / cookies; there is no request body; post-request scripts and assertions run once per received text message (binary messages are skipped), and messages are not saved to disk."
                 ),
                 help: L10n.t(
-                    "WebSocket：连接固定 GET 握手（无请求体）；地址只能是 ws / wss（http / https 自动映射）。发送文本上限 256 KB，入站单条上限 1 MB；时间线只留最近 500 条 / 2 MB 文本。",
-                    "WebSocket: the connection is always a GET handshake (no request body); the URL must be ws / wss (http / https are mapped automatically). Outgoing text is capped at 256 KB and a single inbound message at 1 MB; the timeline keeps only the latest 500 messages / 2 MB of text."
+                    "WebSocket：连接固定 GET 握手（无请求体）；地址只能是 ws / wss（http / https 自动映射）。发送文本 / 二进制文件上限都是 256 KB（超了内联报错、不断连接），入站单条上限 1 MB；时间线只留最近 500 条 / 2 MB 文本。后置脚本里这条消息就是 pm.response（状态码取握手码 101）。",
+                    "WebSocket: the connection is always a GET handshake (no request body); the URL must be ws / wss (http / https are mapped automatically). Outgoing text and binary files are both capped at 256 KB (oversize shows an inline error without dropping the connection) and a single inbound message at 1 MB; the timeline keeps only the latest 500 messages / 2 MB of text. In post-request scripts the message is pm.response (status code = handshake code 101)."
                 )
             )
         } else if model.draftRequestMode == .sse {

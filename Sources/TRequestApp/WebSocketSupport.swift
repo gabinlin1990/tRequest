@@ -5,13 +5,16 @@ import TRequestCore
 
 /// App 侧的 WebSocket 会话抽象：真实实现是 Core 的 `WebSocketSession`，单测注入 fake（不连网、确定性）。
 ///
-/// 只暴露 App 接线用到的部分：事件流 / 发送文本 / ping / 关闭 / 取消 / 握手状态码 / 协商子协议。
+/// 只暴露 App 接线用到的部分：事件流 / 发送文本 / 发送二进制 / ping / 关闭 / 取消 / 握手状态码·响应头 / 协商子协议。
 /// `ws://` 握手 / 重定向 / TLS / 代理 / Cookie 全在 Core 里做。
 protocol WebSocketSessionProtocol: AnyObject {
     var events: AsyncStream<WebSocketEvent> { get }
     var handshakeStatusCode: Int? { get }
+    /// 握手响应头（101 响应的头；给后置脚本 `pm.response.headers` / 响应头断言用）。
+    var handshakeHeaders: [String: String] { get }
     var negotiatedProtocolName: String? { get }
     func send(text: String) async throws
+    func send(binary: Data) async throws
     func ping(timeout: TimeInterval?) async throws
     func close(code: URLSessionWebSocketTask.CloseCode, reason: String?)
     func cancel()
@@ -82,6 +85,89 @@ enum WSKind: Equatable {
     }
 }
 
+/// 一条入站消息的后置脚本 / 断言求值状态。
+enum WSEvaluationStatus: Equatable {
+    /// 已排队 / 还没出结果（正常不会停在 pending：跑完变 `completed`，跳过变 `skipped`）。
+    case pending
+    /// 不求值（二进制消息 / 队列积压被跳过）。
+    case skipped(WSEvaluationSkipReason)
+    /// 跑完了（可能 0 条断言：只有后置脚本 / 只有日志）。
+    case completed
+}
+
+/// 一条入站消息被跳过求值的原因。
+enum WSEvaluationSkipReason: Equatable {
+    /// 二进制消息：界面只留前 64 字节预览，没有可断言的正文。
+    case binary
+    /// 等待求值的消息太多（队列上限），这条跳过、连接照常。
+    case backlog
+}
+
+/// 一条入站消息的后置脚本 + 断言结果（挂在 `WSMessageItem.evaluation` 上，显示在详情里）。
+///
+/// 存储上限（`WSEvaluationLimits`）：每条消息最多留 `maxAssertionsPerMessage` 条断言 / `maxLogsPerMessage`
+/// 条日志（超出的记在 `omittedAssertionCount` / `omittedLogCount`）；整条时间线只保留最近
+/// `maxRetainedEvaluations` 条消息的求值结果（更早的置 nil，但消息本身还在时间线里）。
+struct WSMessageEvaluation: Equatable {
+    var status: WSEvaluationStatus
+    /// 断言结果：声明式断言在前，后置脚本 `pm.test` / `assert.*` 在后（已按上限截断）。
+    var assertions: [AssertionOutcome] = []
+    /// 因超出每条消息断言上限未保留的断言条数。
+    var omittedAssertionCount: Int = 0
+    /// 后置脚本日志（已按上限截断）。
+    var logs: [String] = []
+    /// 因超出每条消息日志上限未保留的日志条数。
+    var omittedLogCount: Int = 0
+    /// 后置脚本错误（脚本异常 / 超时；非 nil 不影响连接）。
+    var error: ScriptErrorInfo?
+    /// 后置脚本耗时（毫秒；没写后置脚本时 0）。
+    var durationMs: Double = 0
+
+    var passedCount: Int { assertions.filter(\.passed).count }
+    var failedCount: Int { assertions.filter { !$0.passed }.count }
+    var hasFailedAssertions: Bool { assertions.contains { !$0.passed } }
+
+    /// 「断言 2/3 通过」；没有断言时 nil。
+    var assertionSummary: String? {
+        guard !assertions.isEmpty else { return nil }
+        return L10n.t("断言 \(passedCount)/\(assertions.count) 通过", "Assertions: \(passedCount)/\(assertions.count) passed")
+    }
+}
+
+/// WebSocket 求值结果的存储上限（内存约定：脚本结果只留最近 N 条消息、每条消息断言 / 日志封顶）。
+struct WSEvaluationLimits: Equatable {
+    /// 时间线上最多保留最近多少条消息的求值结果（更早的结果清掉，消息本身保留）。
+    var maxRetainedEvaluations: Int = 50
+    /// 单条消息最多保留多少条断言结果。
+    var maxAssertionsPerMessage: Int = 50
+    /// 单条消息最多保留多少条脚本日志。
+    var maxLogsPerMessage: Int = 50
+    /// 最多允许多少条消息同时在等后置脚本求值（高频消息洪水时超出部分跳过求值）。
+    var maxPendingEvaluations: Int = 32
+
+    static let `default` = WSEvaluationLimits()
+}
+
+extension WSMessageEvaluation {
+    /// 把 Core 的求值结果按上限裁剪成界面存的结果（超出条数记 omitted，不保留全量）。
+    static func make(
+        from result: WebSocketMessageEvaluationResult,
+        limits: WSEvaluationLimits = .default
+    ) -> WSMessageEvaluation {
+        let assertionLimit = max(0, limits.maxAssertionsPerMessage)
+        let logLimit = max(0, limits.maxLogsPerMessage)
+        return WSMessageEvaluation(
+            status: .completed,
+            assertions: Array(result.assertions.prefix(assertionLimit)),
+            omittedAssertionCount: max(0, result.assertions.count - assertionLimit),
+            logs: Array(result.logs.prefix(logLimit)),
+            omittedLogCount: max(0, result.logs.count - logLimit),
+            error: result.error,
+            durationMs: result.durationMs
+        )
+    }
+}
+
 /// 时间线上的一条消息（**不落盘、不进历史**）。
 ///
 /// 文本存原文（界面保留上限由 `WebSocketMessageBuffer` 按总字节裁剪）；
@@ -98,6 +184,8 @@ struct WSMessageItem: Identifiable, Equatable {
     let preview: Data
     /// 字节数：文本按 UTF-8，二进制为总字节数。
     let byteCount: Int
+    /// 后置脚本 / 断言求值结果（只有**收到的**消息可能有；nil = 没有配置脚本与断言 / 结果已被最新上限清掉）。
+    var evaluation: WSMessageEvaluation?
 }
 
 /// WebSocket 连接在界面上的状态快照（`AppModel.wsStream`）。
@@ -135,6 +223,14 @@ struct WebSocketStreamState: Equatable {
     var pingError: String?
     /// 最近一次发送失败的内联文案（连接未打开 / 消息过大 / 底层错误）；发送成功后清空。
     var sendError: String?
+    /// 正在发送二进制文件（读盘 + 发送期间为 true，发送按钮禁用）。
+    var isSendingBinary: Bool = false
+    /// 本次连接（自「清空」以来）累计通过的断言数（含已被存储上限清掉求值结果的旧消息）。
+    var assertionPassedCount: Int = 0
+    /// 本次连接（自「清空」以来）累计失败的断言数——顶栏失败徽标的来源。
+    var assertionFailedCount: Int = 0
+    /// 本次连接（自「清空」以来）后置脚本出错 / 超时的消息数。
+    var scriptErrorCount: Int = 0
 
     var isActive: Bool { phase.isActive }
 
@@ -208,6 +304,35 @@ struct WebSocketMessageBuffer {
             droppedCount += 1
         }
         return item
+    }
+
+    /// 把一条消息的求值结果挂上去，并按 `maxRetainedEvaluations` 清掉更早消息的求值结果
+    /// （消息本身留在时间线里；只留最近 N 条有结果的消息）。
+    ///
+    /// - Returns: 找到这条消息并挂上返回 true；消息已被挤出时间线返回 false。
+    @discardableResult
+    mutating func setEvaluation(
+        _ evaluation: WSMessageEvaluation?,
+        forMessageID id: Int,
+        keepingLast maxRetainedEvaluations: Int = WSEvaluationLimits.default.maxRetainedEvaluations
+    ) -> Bool {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        items[index].evaluation = evaluation
+        trimEvaluations(keepingLast: maxRetainedEvaluations)
+        return true
+    }
+
+    /// 只保留最近 `maxRetainedEvaluations` 条**有求值结果**的消息的结果（更早的置 nil）。
+    mutating func trimEvaluations(keepingLast maxRetainedEvaluations: Int) {
+        let keep = max(0, maxRetainedEvaluations)
+        var seen = 0
+        for index in items.indices.reversed() {
+            guard items[index].evaluation != nil else { continue }
+            seen += 1
+            if seen > keep {
+                items[index].evaluation = nil
+            }
+        }
     }
 
     /// 清空时间线并复位计数（「清空」按钮：连接不断，从 0 重新计）。
@@ -367,5 +492,82 @@ enum WSDisplaySupport {
         if failed { return L10n.t("失败", "Failed") }
         if let lastPingMs { return String(format: "%.0f ms", max(0, lastPingMs)) }
         return "—"
+    }
+
+    // MARK: 后置脚本 / 断言（每条入站文本消息）
+
+    /// 顶栏断言徽标：有失败 → 红色 `✗ N`；全通过 → 绿色 `✓ N`；还没有结果 → nil。
+    static func evaluationBadge(passed: Int, failed: Int) -> WSEvaluationBadge? {
+        guard passed > 0 || failed > 0 else { return nil }
+        let total = passed + failed
+        if failed > 0 {
+            return WSEvaluationBadge(
+                text: "✗ \(failed)",
+                isFailure: true,
+                help: L10n.t(
+                    "断言 \(passed)/\(total) 通过，\(failed) 条失败；选中消息看详情",
+                    "Assertions: \(passed)/\(total) passed, \(failed) failed — select a message for details"
+                )
+            )
+        }
+        return WSEvaluationBadge(
+            text: "✓ \(passed)",
+            isFailure: false,
+            help: L10n.t("断言 \(passed)/\(total) 通过", "Assertions: \(passed)/\(total) passed")
+        )
+    }
+
+    /// 时间线一行的求值标记：失败 → 红 ✗；脚本出错 → 橙 !；有断言通过 → 绿 ✓；没结果 / 跳过 / 没断言 → nil。
+    static func rowMarker(for evaluation: WSMessageEvaluation?) -> WSRowEvaluationMarker? {
+        guard let evaluation else { return nil }
+        switch evaluation.status {
+        case .pending, .skipped:
+            return nil
+        case .completed:
+            if evaluation.hasFailedAssertions { return .failed }
+            if evaluation.error != nil { return .scriptError }
+            if evaluation.passedCount > 0 { return .passed }
+            return nil
+        }
+    }
+
+    /// 跳过求值的原因文案（二进制消息 / 队列积压）。
+    static func skippedReasonText(_ reason: WSEvaluationSkipReason) -> String {
+        switch reason {
+        case .binary:
+            return L10n.t("二进制消息不跑后置脚本与断言", "Binary messages skip post-request scripts and assertions")
+        case .backlog:
+            return L10n.t("求值队列积压，这条消息跳过了后置脚本与断言", "The evaluation queue was backed up, so this message skipped post-request scripts and assertions")
+        }
+    }
+}
+
+/// 顶栏断言徽标（文字 + 是否失败 + 悬停说明）。
+struct WSEvaluationBadge: Equatable {
+    let text: String
+    let isFailure: Bool
+    let help: String
+}
+
+/// 时间线一行的求值标记。
+enum WSRowEvaluationMarker: Equatable {
+    case passed
+    case failed
+    case scriptError
+
+    var symbol: String {
+        switch self {
+        case .passed: return "checkmark.circle.fill"
+        case .failed: return "xmark.circle.fill"
+        case .scriptError: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .passed: return L10n.t("这条消息的断言全部通过", "All assertions passed for this message")
+        case .failed: return L10n.t("这条消息有断言失败", "This message has failed assertions")
+        case .scriptError: return L10n.t("这条消息的后置脚本出错", "The post-request script failed for this message")
+        }
     }
 }

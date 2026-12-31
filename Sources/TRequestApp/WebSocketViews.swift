@@ -8,7 +8,8 @@ import TRequestCore
 /// 按钮：「断开」（进行中）/「连接」（已结束时按当前草稿重连）、「Ping」、「清空」；
 /// 中间：左侧消息时间线（方向箭头 ↑ 发送 / ↓ 接收、HH:mm:ss、文本预览或 `[binary 1.2 KB] …`），新消息到达自动滚到最新；
 /// 右侧：选中消息的详情（文本原文 / 二进制预览 + 复制按钮）；
-/// 底部：发送栏（等宽 TextField，Enter 发送；非「在线」时禁用；发送失败的内联文案显示在顶部提示条里）。
+/// 底部：发送栏（等宽 TextField，Enter 发送；旁边「二进制」按钮选文件发送 ≤ 256 KB；非「在线」时禁用；
+/// 发送失败的内联文案显示在顶部提示条里）。
 struct WebSocketStreamView: View {
     @EnvironmentObject private var model: AppModel
     let state: WebSocketStreamState
@@ -71,6 +72,18 @@ struct WebSocketStreamView: View {
                     .help(statusCode == 101
                           ? L10n.t("握手成功（101 Switching Protocols）", "Handshake succeeded (101 Switching Protocols)")
                           : L10n.t("握手响应状态码", "Handshake response status code"))
+            }
+            if let badge = WSDisplaySupport.evaluationBadge(
+                passed: state.assertionPassedCount,
+                failed: state.assertionFailedCount
+            ) {
+                Text(badge.text)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(badge.isFailure ? Color.red : Color.green)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill((badge.isFailure ? Color.red : Color.green).opacity(0.15)))
+                    .help(badge.help)
             }
             metric(L10n.t("消息", "Messages"), WSDisplaySupport.countsText(
                 sent: state.sentCount,
@@ -262,6 +275,12 @@ struct WebSocketStreamView: View {
                 Text(WSDisplaySupport.timestampText(item.time))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.tertiary)
+                if let marker = WSDisplaySupport.rowMarker(for: item.evaluation) {
+                    Image(systemName: marker.symbol)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(marker == .failed ? Color.red : (marker == .scriptError ? Color.orange : Color.green))
+                        .help(marker.help)
+                }
                 Text(WSDisplaySupport.linePreview(of: item))
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(.primary)
@@ -323,12 +342,19 @@ struct WebSocketStreamView: View {
                     .padding(.horizontal, 12)
                 }
                 ScrollView {
-                    Text(detail.text.isEmpty ? L10n.t("（空）", "(empty)") : detail.text)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(detail.text.isEmpty ? .secondary : .primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .padding(12)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(detail.text.isEmpty ? L10n.t("（空）", "(empty)") : detail.text)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(detail.text.isEmpty ? .secondary : .primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        if let evaluation = item.evaluation {
+                            Divider()
+                            evaluationSection(evaluation)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -339,6 +365,95 @@ struct WebSocketStreamView: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    // MARK: - 消息详情里的断言与脚本结果
+
+    @ViewBuilder
+    private func evaluationSection(_ evaluation: WSMessageEvaluation) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(L10n.t("断言与脚本", "Assertions & Script"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                if let summary = evaluation.assertionSummary {
+                    Text(summary)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(evaluation.hasFailedAssertions ? Color.red : Color.green)
+                }
+                if evaluation.durationMs > 0 {
+                    Text(WSDisplaySupport.durationText(evaluation.durationMs))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 0)
+            }
+            switch evaluation.status {
+            case .pending:
+                Text(L10n.t("正在运行后置脚本与断言…", "Running post-request script and assertions…"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .skipped(let reason):
+                Label(WSDisplaySupport.skippedReasonText(reason), systemImage: "minus.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .completed:
+                if evaluation.assertions.isEmpty && evaluation.error == nil && evaluation.logs.isEmpty {
+                    Text(L10n.t("没有断言或脚本日志", "No assertions or script logs"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ForEach(Array(evaluation.assertions.enumerated()), id: \.offset) { _, outcome in
+                WSAssertionOutcomeRow(outcome: outcome)
+            }
+            if evaluation.omittedAssertionCount > 0 {
+                Text(L10n.t(
+                    "另有 \(evaluation.omittedAssertionCount) 条断言结果超出保留上限，未显示",
+                    "\(evaluation.omittedAssertionCount) more assertion result(s) exceeded the retention limit and are not shown"
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            if let error = evaluation.error {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(L10n.t("后置脚本错误", "Post-request script error"), systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                    Text(error.message)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !evaluation.logs.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L10n.t("脚本日志", "Script Logs"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(ScriptEditorSupport.formattedLogs(evaluation.logs))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color(nsColor: .windowBackgroundColor))
+                        )
+                }
+                if evaluation.omittedLogCount > 0 {
+                    Text(L10n.t(
+                        "另有 \(evaluation.omittedLogCount) 条日志超出保留上限，未显示",
+                        "\(evaluation.omittedLogCount) more log line(s) exceeded the retention limit and are not shown"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - 发送栏
@@ -374,9 +489,34 @@ struct WebSocketStreamView: View {
             .help(state.phase == .open
                   ? L10n.t("发送文本消息（Enter）", "Send the text message (Enter)")
                   : L10n.t("连接建立后才能发送消息", "You can send messages once the connection is open"))
+            Button {
+                pickBinaryFile()
+            } label: {
+                Label(L10n.t("二进制", "Binary"), systemImage: "doc.badge.plus")
+                    .labelStyle(.titleAndIcon)
+            }
+            .disabled(state.phase != .open || state.isSendingBinary)
+            .help(state.phase != .open
+                  ? L10n.t("连接建立后才能发送消息", "You can send messages once the connection is open")
+                  : L10n.t(
+                        "发送二进制文件…（选一个文件，单条上限 \(WSDisplaySupport.formatByteCount(model.webSocketLimits.maxOutgoingBinaryBytes))）",
+                        "Send a binary file… (pick a file, up to \(WSDisplaySupport.formatByteCount(model.webSocketLimits.maxOutgoingBinaryBytes)) per message)"
+                    ))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    /// 「二进制」按钮：选一个文件 → `sendWebSocketBinaryFile(url:)`（超限 / 读不了走内联 `sendError`）。
+    private func pickBinaryFile() {
+        let panel = NSOpenPanel()
+        panel.title = L10n.t("选择要发送的二进制文件", "Choose a Binary File to Send")
+        panel.prompt = L10n.t("发送", "Send")
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { _ = await model.sendWebSocketBinaryFile(url: url) }
     }
 
     private func submitMessage() {
@@ -396,7 +536,7 @@ struct WebSocketStreamView: View {
             Image(systemName: "info.circle")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(L10n.t("消息不落盘、不进历史；时间线最多保留最近 \(WSModelLimits.maxRetainedMessages) 条 / 文本 \(WSModelLimits.maxRetainedTextBytes / (1024 * 1024)) MB，二进制只留前 64 字节预览。", "Messages are not saved to disk or history; the timeline keeps at most the latest \(WSModelLimits.maxRetainedMessages) messages / \(WSModelLimits.maxRetainedTextBytes / (1024 * 1024)) MB of text, and binary messages keep only the first 64 bytes as a preview."))
+            Text(L10n.t("消息不落盘、不进历史；时间线最多保留最近 \(WSModelLimits.maxRetainedMessages) 条 / 文本 \(WSModelLimits.maxRetainedTextBytes / (1024 * 1024)) MB，二进制只留前 64 字节预览。每条收到的文本消息各跑一次后置脚本与断言（二进制消息跳过；结果只留最近 \(WSEvaluationLimits.default.maxRetainedEvaluations) 条消息）。", "Messages are not saved to disk or history; the timeline keeps at most the latest \(WSModelLimits.maxRetainedMessages) messages / \(WSModelLimits.maxRetainedTextBytes / (1024 * 1024)) MB of text, and binary messages keep only the first 64 bytes as a preview. Each received text message runs the post-request script and assertions once (binary messages are skipped; results are kept for the latest \(WSEvaluationLimits.default.maxRetainedEvaluations) messages only)."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -418,5 +558,44 @@ struct WebSocketStreamView: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+    }
+}
+
+/// 一条断言结果（消息详情里的「断言与脚本」区）：✓/✗ + 名称 + 消息 + 实际 / 期望。
+private struct WSAssertionOutcomeRow: View {
+    let outcome: AssertionOutcome
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: outcome.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundStyle(outcome.passed ? Color.green : Color.red)
+                .font(.caption)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(outcome.name)
+                    .font(.caption.weight(.medium))
+                    .textSelection(.enabled)
+                Text(outcome.message)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if outcome.actual != nil || outcome.expected != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        if let actual = outcome.actual {
+                            Text(L10n.t("实际：\(actual)", "Actual: \(actual)"))
+                                .lineLimit(2)
+                        }
+                        if let expected = outcome.expected {
+                            Text(L10n.t("期望：\(expected)", "Expected: \(expected)"))
+                                .lineLimit(2)
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 0)
+        }
     }
 }
