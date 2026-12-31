@@ -87,6 +87,7 @@ struct RequestEditorView: View {
         VStack(spacing: 0) {
             nameBar
             tabBar
+            getBodyLimitBar
             sseModeHintBar
             variableHintBar
             preparationWarningsBar
@@ -229,6 +230,56 @@ struct RequestEditorView: View {
         case .assertions:
             let count = model.draftAssertions.count
             return count > 0 ? L10n.t("断言 \(count)", "Assertions \(count)") : L10n.t("断言", "Assertions")
+        }
+    }
+
+    // MARK: - 「GET 带请求体」提示条（不拦发送，只给人话 + 两条台阶）
+
+    /// macOS 的 URLSession / CFNetwork 会在发送前直接拒绝「GET 带请求体」（-1103）。
+    /// 系统限制，tRequest 不引 libcurl 兜底、也不拦发送：草稿是 GET + 非空请求体时在请求区顶部显示一条橙色提示，
+    /// 给两个按钮——「改为 POST 并发送」（`AppModel.convertDraftToPostAndSend()`）和「复制为 cURL」（`copyDraftAsCurl()`）。
+    /// 发送后失败时响应区显示的是 Core 映射过的同一段人话（`GETBodyLimit`），这里不重复堆第二处错误文案。
+    @ViewBuilder
+    private var getBodyLimitBar: some View {
+        if model.draftGETBodyLimitApplies {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                Text(L10n.t(
+                    "GET 带请求体：macOS 的系统网络栈会在发送前拒绝（错误 -1103）。可改为 POST 发送，或复制为 cURL 后在终端发送。",
+                    "GET with a request body is rejected by macOS before sending (error -1103). Switch to POST to send it, or copy it as cURL and run it in a terminal."
+                ))
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button(L10n.t("改为 POST 并发送", "Switch to POST & Send")) {
+                    model.convertDraftToPostAndSend()
+                }
+                .controlSize(.small)
+                .disabled(model.isSending)
+                .help(L10n.t(
+                    "把方法改成 POST 并立刻发送（方法改动照常自动保存）",
+                    "Change the method to POST and send right away (the method change is autosaved as usual)"
+                ))
+                Button(L10n.t("复制为 cURL", "Copy as cURL")) {
+                    model.copyDraftAsCurl()
+                }
+                .controlSize(.small)
+                .disabled(!model.draftIsPersisted)
+                .help(L10n.t(
+                    "把当前请求（含请求体，按当前环境解析变量）复制成 cURL 命令，在终端里发 GET 带请求体",
+                    "Copy the current request (body included, variables resolved against the current environment) as a cURL command you can run in a terminal"
+                ))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.10))
+            .overlay(alignment: .bottom) { Divider() }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("get-body-limit-bar")
         }
     }
 

@@ -4334,6 +4334,24 @@ final class AppModel: ObservableObject {
         return copyCurlToPasteboard(curlGeneration(for: request), name: request.name)
     }
 
+    /// 当前草稿是不是「GET 带请求体」——macOS 的 URLSession 会在发送前拒绝（-1103，见 `GETBodyLimit`）。
+    /// 请求编辑区的提示条按它显示（GET + 非空请求体；SSE / WebSocket / GraphQL 规则见 `GETBodyLimit.applies(to:)`）。
+    var draftGETBodyLimitApplies: Bool {
+        guard draftIsPersisted else { return false }
+        return GETBodyLimit.applies(to: draftRequest())
+    }
+
+    /// 「GET 带请求体」提示条的一键台阶：把当前草稿方法切成 POST 并立刻发送。
+    ///
+    /// 方法改动和工具栏的方法下拉一样直接改 `draftMethod`（不另记撤销快照），由草稿自动保存落盘；
+    /// 发送中忽略（和 `send()` 的双发策略一致），按钮处也会 disable。
+    func convertDraftToPostAndSend() {
+        guard draftMethod == .get, !isSending else { return }
+        draftMethod = .post
+        scheduleAutosave()
+        send()
+    }
+
     @discardableResult
     private func copyCurlToPasteboard(_ generation: CurlGeneration, name: String) -> CurlGeneration {
         let pasteboard = NSPasteboard.general
@@ -4350,6 +4368,10 @@ final class AppModel: ObservableObject {
     // MARK: - 便利
 
     func describe(_ error: Error) -> String {
+        // 已知传输错误（GET 带请求体被系统网络栈拒绝，-1103）→ 双语人话（含「改 POST / 复制为 cURL」的出路）。
+        if let guidance = GETBodyLimit.readableMessage(for: error, english: !L10n.isChinese) {
+            return guidance
+        }
         if let localized = error as? LocalizedError, let description = localized.errorDescription {
             return description
         }

@@ -593,9 +593,15 @@ enum RunnerText {
     }
 
     /// 传输错误分类（超时 / 取消 / 其它网络错误）。
+    ///
+    /// 「GET 带请求体」被系统网络栈拒绝（-1103）单独翻成人话（`GETBodyLimit.readableMessage`），
+    /// 分类仍是 `.network`（不改报告 JSON 的关键字），只是 `errorMessage` 说清原因和出路。
     static func classifyTransportError(_ error: Error) -> (status: RunnerItemStatus, category: RunnerErrorCategory?, message: String) {
         if error is CancellationError {
             return (.cancelled, nil, Runner.cancelledMessage)
+        }
+        if let guidance = GETBodyLimit.readableMessage(for: error) {
+            return (.failed, .network, "请求失败：\(guidance)")
         }
         if let urlError = error as? URLError {
             switch urlError.code {
