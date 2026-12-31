@@ -152,7 +152,8 @@ struct ResponsePanelView: View {
     private var saveExampleButton: some View {
         let blocked = model.responseExampleBlockReason
         return Button {
-            model.saveDraftResponseExample()
+            // 保存成功后切到「示例」tab，直接看到刚存下的那一条（没有可保存响应 / 写盘失败时留在原地）。
+            if model.saveDraftResponseExample() { tab = .examples }
         } label: {
             Label(L10n.t("保存为示例", "Save as Example"), systemImage: "square.and.arrow.down.on.square")
                 .font(.caption)

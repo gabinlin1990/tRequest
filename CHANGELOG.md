@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 实机 QA 第二轮（`chore/qa-round2`）：加载告警条 + 保存示例自动切 tab
+
+实机复核第一轮修的 JSON 树截断 + 键盘导航（见 [`docs/QA-REPORT-20261231.md`](docs/QA-REPORT-20261231.md) §5），并把能实测的 MANUAL-QA 条目走了一遍（分组树「移动到分组」嵌套子菜单 / 移动 / 撤销 / 单父落盘、重复集合 id 重开去重、版本历史单文件恢复、保存响应示例）。
+
+- **【bug】项目打开时 `AppModel.warnings` 没有界面显示**（`Sources/TRequestApp/ContentView.swift`）：加载时的归一提示（「发现重复的集合 / 分组 / 请求条目……已只保留第一次出现的那处」）与 `ProjectStore.warnings`（跳过无法解析的集合文件、schemaVersion 兼容、二进制引用缺失）只在欢迎页（无项目时）渲染，打开项目后看不到。新增 `ProjectWarningsBanner`（橙色告警条：每条一行 `exclamationmark.triangle` + 文案、可选中复制、`accessibilityIdentifier("project-warnings-banner")`），`detail` 的项目分支顶部常驻显示（有没有选中请求都显示）。
+- **【打磨】「保存为示例」成功后自动切到「示例」tab**（`Sources/TRequestApp/ResponsePanelView.swift` `saveExampleButton`）：`if model.saveDraftResponseExample() { tab = .examples }`（MANUAL-QA V1；失败留在原地）。
+- 测试：新增 `Tests/TRequestAppTests/ProjectWarningsBannerTests.swift` 2 项（告警条接在 `detail` 里并读 `model.warnings`；保存示例成功后切 `.examples`）→ App 779 → **781**，总 **2374**（Core 1593 + App 781）。`bash scripts/test.sh` 全绿、`bash scripts/lint.sh` 0/0、`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED 0 warning。
+
 ### v0.1.0 首发发布 + 公网验证（`release: v0.1.0` + 文档收尾）
 
 - **发版**：`bash scripts/release.sh --version 0.1.0 --variant direct --yes --title "首个公开版本：本地优先的 macOS 原生 API 测试客户端"`（worktree 干净、main 分支）：`scripts/test.sh` 2372 项全绿（Core 1593 + App 779）→ 版本 0.0.9 → 0.1.0、build 0 → 1 → 归档 CHANGELOG / RELEASE_NOTES → `make-release.sh --variant direct`（通用二进制、Apple Development 签名 + Hardened Runtime、appcast Ed25519 自检通过）→ release 提交 `6fbbf7b` → tag `v0.1.0` → push main + tag → GitHub Release <https://github.com/gabinlin1990/tRequest/releases/tag/v0.1.0>（Latest）：`tRequest-0.1.0.zip` 10,709,869 B sha256 `d8cd532dc2a962797a4caed98c6133011e17b2cc6349af4ece8225ab3cdbb6e7` / `appcast.json` 12,922 B sha256 `f994e9907f416fd1f35f3c9834901897eb21ac477323b7aecb4bcb3a4ec22f2e`（version 0.1.0, minOS 14.0, zipURL GitHub v0.1.0, history 1 条, 无 zipMirrors）/ `install.sh` 21,710 B sha256 `f07f4e883d0d8046aa9a8c6ffce5fb086bbf1019c46061b3f56429168368eb54`（内嵌 APP_VERSION=0.1.0、ZIP_SHA256=d8cd…、GITEE_REPO 空）；Gitee 未镜像。
