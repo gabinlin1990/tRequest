@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### bench v2 复测 r4（main `df0f877`）+ 新场景 `settings_helper` / `watchdog`（`chore/bench-r4`）
+
+功能冻结后的基准测试收尾：在最新 main（含 AppUpdater 0.2.0 / AppWatchdog 0.1.0 / AppHelper 0.1.0 迁移、`--settings-helper`、进程守护、WS 断言 / GraphQL 树 / 删除确认 / 版本历史等 UI 增长）上重建并跑全量 bench v2 四段口径（9 GUI × 3 轮 + 3 无窗口）；**本轮只改 bench 脚本 / helper，不改产品代码**。
+
+- `scripts/bench_helper.swift` 新子命令 `quit <pid> [timeout_ms]`：`NSRunningApplication.terminate()`（quit Apple Event → `applicationWillTerminate` / `atexit`）。`bench.sh` 的 `stop_app` / `cleanup` 改走它 —— direct 变体开着进程守护时只有正常退出会删 `running.json` + 注销 LaunchAgent，原 `SIGTERM` 会留标记被守护 3 秒后重新拉起。
+- 新场景 `settings_helper`（`GUI_NAMES` / 输出 `ORDER` / `measurement.release_actions` / `r4_extensions` 同步）：菜单「设置…」拉起 `--settings-helper` 子进程 → 主进程 peak / steady + helper 自身 footprint / RSS / CPU → 关窗（AXCloseButton）helper 退出 → 主进程 released；再开/关 2 轮记 `cycle2/cycle3_released_mb`、`cycles_growth_mb`、`helpers_distinct_pids`、`helpers_leftover_processes`。菜单 AXPress 4s 无 helper 进程重试一次 + 各步失败诊断。
+- 新场景 `watchdog`：`launchctl` 找 `io.github.gabinlin1990.trequest.watchdog` 的 agent → 10s `sample`（footprint / RSS / CPU）→ 正常退出后记 `agent_gone_ms`、等 6s 确认不拉起 / 标记清 / label 注销 / 无 agent 进程 → 重启 app 记 peak / steady、`agent_recreate_ms`、`agent_pid_changed`、重启后 agent footprint。schemaVersion 仍 2，字段全部追加。
+- 实测（`docs/bench/df0f877-20261231.json` · [`docs/bench/REPORT-20261231-r4.md`](docs/bench/REPORT-20261231-r4.md)）：全量 12 场景 `ok`（`settings_helper` 首跑 run2 瞬时失败，同二进制 `--only settings_helper --runs 3` 重跑 3/3 ok 替换、note 注明）。**首次直接测到无 HIToolbox 事件的 clean 基线 B ≈ 58.5–58.7 MB**（r3 的 65.1 是换算值）→ 打开项目稳态 ≈58.6 ≤ 目标 65。对照 r3：发请求 +22.75/+16.75（residual +13.93，38.2%）持平；Raw steadyΔ 9.42→10.11（目标 12 内）；Pretty 可比口径 mode_cycle +18.43→+18.46 持平（json_pretty 换算 +22.4 超目标 2.4、硬线 40 内，记观察）；历史窗 +17.97 / residual +14.96（r3 +17.14/+14.14）；图片 steady +30.85（r3 36.53，硬线 35 内）；闲时 CPU 0.000 s。`settings_helper`：主进程 peakΔ +0.58 / steadyΔ +0.59 / residualΔ +0.69、3 轮开关无增长（growth 0.00）、helper 39.19 footprint / 91.33 RSS / 关窗退出 102 ms / 3 个新 pid 无残留。`watchdog`：agent 2.73 footprint / 12.22 RSS / CPU 0、正常退出 116 ms 注销且 6 s 不拉起、重启 steadyΔ −0.35、重建 1296 ms 新 pid。`test.sh` 2303 tests / 106.2 s / 0 fail；`--self-test` 12/12 · 4.80 MB。**无超硬线项**；观察项：冷启到窗口 RT 592→891 ms、清空响应后残留 +18~22（r3 换算 +14.31，需干净窗口 A/B）、历史窗 RT 407→805 ms、冷启 3/3 撞 HIToolbox 事件。
+- 文档：`docs/MEMORY.md` §2 判定口径加 `settings_helper` / `watchdog` 两行 + §5.3 第五轮实测段；`docs/ROADMAP.md` 性能收尾条补 r4；`docs/bench/REPORT-20261231-r4.md` + `df0f877-20261231.json`。验证：worktree lint 0 严重 0 告警、`scripts/test.sh` 通过、`bash -n scripts/bench.sh`、helper 编译；合 main 后全量 bench 退出码 0、最新 main `9c0ec56` 重建（sha `86bde909…`）抽查 cold/B/settings_helper 一致。
+
 ### 集合树单父不变量（同一请求 / 分组只能挂一处）+ 分组树状管理（侧栏扁平行树 + 嵌套「移动到分组」菜单）（`fix/group-tree`）
 
 用户实机反馈：「分组能重复挂多个请求……这是个树状，哥，树状只能单一归属，而且有这个结构的时候，哪怕是分组也要呈现树状管理啊」。
