@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### v0.1.2 发版说明定稿（`docs: v0.1.2 发版说明`）
+
+- `docs/RELEASE_NOTES.md` 的 `[Unreleased]` 写成 0.1.2 补丁版说明（升级提示 + 修复 3 条，全部围绕「GET 带请求体」）：失败提示改可读说明并指出是 macOS 系统网络栈限制、编辑区提前橙色提示条 +「改为 POST 并发送」「复制为 cURL」两个按钮、批量运行 / 命令行同样人话。只发 direct 版到 GitHub Release（Gitee 不镜像）。归档后的版本段为 `[0.1.2] - 2027-01-01`（由 `release.sh` 归档）。
+
 ### GET 带请求体：-1103 人话 + 请求区提示「改为 POST 并发送 / 复制为 cURL」（不引 libcurl）
 
 背景：macOS 27.3.1 上 URLSession / CFNetwork 在发出前直接拒绝「GET 带请求体」（`NSURLErrorDomain -1103` = `URLError.dataLengthExceedsMaximum`，系统文案「资源大小超过了最大值 / resource exceeds maximum size」，日志 `GET method must not have a body`）；POST / PUT / PATCH / DELETE / OPTIONS / HEAD 带 body 都正常。决定**不引 libcurl 兜底**（网络层仍是 URLSession），**不拦发送**，只把限制说清 + 给两条台阶。分支 `feat/get-body-guidance`（worktree `~/Projects/mac/tRequest-worktrees/feat/get-body-guidance`），产品提交 `a23a0d8`。
