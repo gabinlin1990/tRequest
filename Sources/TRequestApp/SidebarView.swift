@@ -162,11 +162,11 @@ struct SidebarView: View {
         )
         .searchable(text: $searchText, placement: .sidebar, prompt: L10n.t("搜索请求", "Search Requests"))
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // 侧栏底部 Git 状态条（当前分支 + 改动数 / 冲突数，点开 Git 面板）；没有项目 / 非 Git 仓库时不显示。
-            if model.projectURL != nil && model.gitEnabled {
+            // 侧栏底部「版本历史」条（最近快照时间 / 条数，点开版本历史窗口）；没有项目时不显示。
+            if model.projectURL != nil {
                 VStack(spacing: 0) {
                     Hairline()
-                    SidebarGitBar()
+                    SidebarVersionHistoryBar()
                 }
                 .background(.bar)
             }

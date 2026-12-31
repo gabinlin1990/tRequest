@@ -21,6 +21,12 @@ public enum ProjectTemplates {
         public static let history = "history"
         /// 大二进制请求体文件（`<sha256>.bin`；见 `BinaryBodyStorage`）。
         public static let files = "files"
+        /// 本地版本历史根目录（`<sha256>` blobs + `<id>.json` 快照；见 `VersionHistoryStore`）。
+        public static let versions = "versions"
+        /// 版本快照清单子目录。
+        public static let versionSnapshots = "snapshots"
+        /// 版本内容寻址 blob 子目录。
+        public static let versionBlobs = "blobs"
     }
 
     /// 凭证引用文件名（只有引用元数据，无明文）。
@@ -53,7 +59,10 @@ public enum ProjectTemplates {
             Directory.suites,
             "\(Directory.local)/\(Directory.cache)",
             "\(Directory.local)/\(Directory.history)",
-            "\(Directory.local)/\(Directory.files)"
+            "\(Directory.local)/\(Directory.files)",
+            "\(Directory.local)/\(Directory.versions)",
+            "\(Directory.local)/\(Directory.versions)/\(Directory.versionSnapshots)",
+            "\(Directory.local)/\(Directory.versions)/\(Directory.versionBlobs)"
         ]
     }
 
