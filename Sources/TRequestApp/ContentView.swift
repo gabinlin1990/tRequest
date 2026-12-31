@@ -221,6 +221,8 @@ struct MessageBar: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
+            .help(L10n.t("关闭这条提示", "Dismiss this message"))
+            .accessibilityLabel(L10n.t("关闭提示", "Dismiss message"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

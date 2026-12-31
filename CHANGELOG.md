@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### 实机 QA 走查 + 修复（`chore/qa-polish`）：JSON 树行文字截断 + 树键盘导航 + toast 无障碍
+
+功能冻结后的「交互打磨 / bug 修复」：按 `docs/MANUAL-QA.md` 实机走查新 UI（欢迎页 / 最近项目、分组树渲染、虚拟化 Raw / Pretty、树状视图、设置 helper、版本历史窗、历史窗、GraphQL / WebSocket 模式、入门引导、英文切换）→ 报告 [`docs/QA-REPORT-20261231.md`](docs/QA-REPORT-20261231.md)（21:17 屏幕锁定后停手，未走查清单在报告 §1）。
+
+- **【真 bug】响应体「树状」视图每行 key / value 被压扁截断**（`Sources/TRequestApp/JSONTreeViews.swift`）：两轴 `ScrollView([.vertical, .horizontal])` 不给宽度提案 + `Text(lineLimit(1))` → 每个 Text 被压到 ~30pt（`total`→`tot…`、`items`→`ite…`、`1044`→`104…`、`message`→`mes…`）。修复：行 `HStack` `.fixedSize(horizontal: true, vertical: false)` 按内容取宽；`GeometryReader` 取视口宽 → 每行 `.frame(minWidth: 视口宽, alignment: .leading)` 让高亮铺满；去掉外层 `LazyVStack` 的 `.frame(minWidth: 0, maxWidth: .infinity)`。纯布局问题，单测看不到，实机才露出。
+- **树状视图键盘导航**（`JSONTreeSupport.swift` `JSONTreeViewModel` + `JSONTreeViews.swift`）：`selectedRowID` / `selectRow(id:)` / `moveSelection(by:)`（↑↓，没选中时 ↓ 首行 / ↑ 末行）/ `selectFirstRow` / `selectLastRow` / `toggleSelectedRow()`（回车 / 空格：展开折叠，「…还有 N 项」展开全部）/ `collapseOrGoToParent()`（← 展开着折叠，否则跳父行）/ `expandOrGoToFirstChild()`（→ 折叠着展开，已展开跳第一个子行）/ `copySelectedValue()`（⌘C）/ `parentID(of:)`；`recomputeRows` 后 `normalizeSelection`（选中行被折叠 / 搜索过滤 → 回退最近可见祖先）；视图 `.focusable()` + `@FocusState` + `.onKeyPress`（↑↓←→ / 回车 / 空格 / ⌘C）、点击行选中并取焦、选中行底色 accent 0.24、`ScrollViewReader.scrollTo` 跟随、页脚提示改为「↑↓ 选择 · ←→ 折叠 / 展开 · 回车切换 · 右键复制路径 / 值 · 双击叶子复制值」（双语）。
+- **toast 关闭按钮补 help / accessibilityLabel**（`ContentView.swift` `MessageBar`，双语）。
+- 测试：`JSONTreeTests` +7（选中 / 移动 / 首末行 / 展开折叠父行 / 回车切换含 loadMore / 折叠与搜索后的选中回退 / 复制值 / parentID）→ App 772 → **779**，总 **2372**（Core 1593 + App 779）。`bash scripts/test.sh` App 779/779；Core 的 `GitClientTests.testProjectGitignoreExcludesTrequestDirectory` 在本机 shell 环境失败（`GIT_CONFIG_GLOBAL=/dev/null` 下 git 靠主机名猜不出邮箱），与改动无关，已在报告 §3 记录。
+- 未实机：修复后的树状视图复核（截断 + 键盘）——屏幕锁定后只做了编译 + 单测，解锁后先看一眼；观察项（英文下标准菜单仍跟随系统中文、worktree 路径构建守护登记 `Operation not permitted`）见报告 §4。
+
 ### 性能修复 + 复测 r5（r4 需修项核实 + 守护登记挪出启动关键路径，`perf/rt-fix`）
 
 r4 报告（`docs/bench/REPORT-20261231-r4.md`）的 4 个需要修复的 / 观察项逐条核实后只留一个真改动：**watchdog 的 `SMAppService.agent` 登记 / 状态刷新在启动关键路径上同步跑（打点实测 21–45 ms）→ 拆两段、登记延后到首帧之后**。
