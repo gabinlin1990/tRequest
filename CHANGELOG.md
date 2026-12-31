@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-31
+
 ### v0.1.0 首发发布准备（`docs: v0.1.0 发版说明`）
 
 - `docs/RELEASE_NOTES.md` 的 `[Unreleased]` 改写为 0.1.0 首发说明：分条列清 REST / SSE / GraphQL / WebSocket、脚本沙箱 `pm.*` + `require` 白名单 + 断言、多级变量 + 继承、凭证 vault + OAuth2、网络设置、Cookie Jar、请求历史、Runner + CLI `tRequest run`、OpenAPI / Postman / Insomnia 导入导出、复制为代码、保存响应示例、JSON 树、虚拟化响应文本、本地版本历史、首次引导、中英双语、direct / store 双变体、install.sh 一行安装、进程守护、设置 helper、应用内更新器（AppUpdater 0.2.0）；末尾一段「已知限制」（未公证、仅 direct、Gitee 未启用、英文下系统标准菜单跟随系统语言）。
