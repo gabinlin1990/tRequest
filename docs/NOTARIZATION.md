@@ -1,28 +1,29 @@
 # Developer ID 公证评估（结论：暂不公证，决定待用户）
 
-> 相关：[发布与更新](RELEASE.md) · [路线图](ROADMAP.md) · [需求](PRD.md) · [安全基线](SECURITY.md)
+> 相关：[发布与更新](RELEASE.md) · [双变体与分发](DISTRIBUTION.md) · [路线图](ROADMAP.md) · [需求](PRD.md) · [安全基线](SECURITY.md)
 > 性质：**评估文档**。没有申请证书、没有跑 `notarytool`、没有改 `scripts/make-release.sh`；现状描述来自 `scripts/make-release.sh`、`docs/RELEASE.md`、`Sources/TRequestApp/UpdateSupport.swift`，账号 / 证书状态一律标「待确认」。
 
 ## 1. 结论
 
-**维持现状：Apple Development 证书 + Hardened Runtime + App Sandbox，不公证；是否升级到 Developer ID + 公证由用户决定（见 §6）。**
+**维持现状：direct（默认直发）用 Apple Development 证书 + Hardened Runtime（非沙盒），不公证；是否升级到 Developer ID + 公证由用户决定（见 §6）。store 变体（沙盒 + network.client、无更新器）是留给 App Store 的另一种分发通道，只本地打包、不上 GitHub / Gitee；若以后真上 App Store，签名 / 上传走 App Store Connect（Apple Distribution + Xcode Organizer / Transporter），与这里的 Developer ID 公证是两条不同的路。**
 
 理由：
 
 - 这是 `docs/PRD.md` 头部已经写下的路线（「Apple Development 签名 + Hardened Runtime，不公证；以后有 Developer ID 证书再升级」），照 tShot 现在的做法；`docs/RELEASE.md` 记录本机目前也没有 Developer ID Application 证书。
-- 公证的前提是**付费的 Apple Developer Program 会员**——仓库里没有任何记录表明现在有没有这个会员，属于要先问用户的未知项（待确认）。
-- 现在唯一的差别是用户第一次打开时的 Gatekeeper 提示（§3）；不公证不影响应用内更新（appcast 验签 + zip SHA-256 不依赖公证），也不影响 App Store（本来就不上架）。
+- 公证的前提是**付费的 Apple Developer Program 会员**——仓库里没有任何记录表明现在有没有这个会员，属于要问用户的未知项（待确认）。
+- 现在唯一的差别是用户第一次打开时的 Gatekeeper 提示（§3）；不公证不影响 direct 变体的应用内更新（appcast 验签 + zip SHA-256 不依赖公证）；store 变体本来就不走 appcast / 公证，走 App Store 审核。
 
 ## 2. 现状（事实）
 
 | 项 | 现状 | 出处 |
 |---|---|---|
-| 发布签名身份 | `Apple Development` 证书，Team `47P7D42GZW` | `scripts/make-release.sh`（`SIGN_IDENTITY` / `TEAM`）；`docs/RELEASE.md` §3 |
+| 发布签名身份 | 两个变体都用 `Apple Development` 证书，Team `47P7D42GZW`（store 可用 `TREQUEST_STORE_SIGN_IDENTITY` 覆盖成 Apple Distribution） | `scripts/make-release.sh`（`SIGN_IDENTITY` / `TEAM`）；`docs/RELEASE.md` §3 |
 | Hardened Runtime | 开（主可执行文件与 `.app` 各签一次，`--options runtime`，不用 `--deep`） | `scripts/make-release.sh` |
 | 安全时间戳 | **无**（`--timestamp=none`） | `scripts/make-release.sh` |
-| entitlements | `tRequest.entitlements`：App Sandbox、`network.client`、`files.user-selected.read-write`、`files.bookmarks.app-scope`；断言不含 `get-task-allow` | `scripts/make-release.sh`、`docs/RELEASE.md` §0 |
+| entitlements（direct，默认） | `Config/tRequest.direct.entitlements`：空 dict（**非沙盒**，无 `app-sandbox` / `network.client`）；断言不含 `get-task-allow` | `scripts/make-release.sh`、`docs/DISTRIBUTION.md` |
+| entitlements（store，本地打包） | `tRequest.entitlements`：App Sandbox、`network.client`、`files.user-selected.read-write`、`files.bookmarks.app-scope`；更新器编译期裁剪；断言不含 `get-task-allow` | `scripts/make-release.sh`、`docs/DISTRIBUTION.md` |
 | 公证 | **没有**；也没有 `stapler` 步骤 | `scripts/make-release.sh` 注释「不做公证」 |
-| 分发 | GitHub Releases：`tRequest-<版本>.zip` + `appcast.json`；不上 App Store | `docs/RELEASE.md` §2 |
+| 分发 | direct：GitHub Releases：`tRequest-<版本>.zip` + `appcast.json`；store：只本地打包 `build/store-release/tRequest-<版本>-store.zip`，不上 GitHub / Gitee；两者都不走公证 | `docs/RELEASE.md` §2、`docs/DISTRIBUTION.md` |
 | 应用内更新 | 自研 appcast：Ed25519 签名 + zip SHA-256；更新器配置 `expectedTeamIdentifier = 47P7D42GZW`，安装新包时校验签名 Team | `Sources/TRequestApp/UpdateSupport.swift` |
 | Developer ID 证书 | 按 `docs/RELEASE.md` 的记录：**本机目前没有** | `docs/RELEASE.md` §5 |
 | 付费 Apple Developer Program 会员 | **仓库里没有记录，待用户确认** | — |

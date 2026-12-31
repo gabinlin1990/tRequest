@@ -1,3 +1,5 @@
+// store 变体（-D TREQUEST_STORE）：UpdateSupport.swift 整块不编译，这个文件（校验更新器配置）也整体跳过。
+#if !TREQUEST_STORE
 import XCTest
 import CryptoKit
 import AppUpdaterCore
@@ -131,3 +133,4 @@ final class UpdaterConfigTests: XCTestCase {
         XCTAssertTrue(AppUpdaterSupport.isAutoCheckEnabled(defaults: defaults))
     }
 }
+#endif

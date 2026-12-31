@@ -5,6 +5,35 @@
 
 ## [Unreleased]
 
+### 双变体构建 / 分发：direct（非沙盒直发，带自更新）vs store（沙盒 + network.client，无更新器）（`feat/dual-variant-ui`）
+
+照 tShot 的双变体做法（参考 `tShot` 的 `feat/dual-variant-a` / `b`）：同一份代码、同一个 bundle id（`io.github.gabinlin1990.trequest`）、同一份 `Config/Info.plist` 版本号，靠编译条件 `TREQUEST_STORE` + 两套 entitlements 区分。
+
+**1. 变体判定（`Sources/TRequestCore/App/AppVariant.swift`，纯逻辑）**
+- `AppVariant`：`direct`（默认）/ `store`；`current` = `#if TREQUEST_STORE` → `.store` 否则 `.direct`；`updaterEnabled(for:)` 仅 direct 为 true；`entitlementsPath` = `Config/tRequest.direct.entitlements`（direct）/ `tRequest.entitlements`（store）；`bundleIdentifier` = `io.github.gabinlin1990.trequest`；沙盒容器路径常量。
+- 机制：SwiftPM 没有 Xcode 的 per-configuration `SWIFT_ACTIVE_COMPILATION_CONDITIONS`，store 构建由打包脚本在命令行传 `swift build -c release -Xswiftc -DTREQUEST_STORE`；默认 `swift build` / `swift test` / Xcode ⌘R 都是 direct。打包脚本另外把 `TRequestVariant` = `direct`/`store` 写进**产物** Info.plist（仅诊断 / 断言，共享 `Config/Info.plist` 不写死）。
+- entitlements：新增 `Config/tRequest.direct.entitlements`（空 dict，无 `app-sandbox`）；`tRequest.entitlements` 保持 store 用（`app-sandbox` + `network.client` + `files.user-selected.read-write` + `files.bookmarks.app-scope`，tRequest 是 API 客户端，store 版也必须联网）。
+
+**2. 更新器编译期裁剪（`Sources/TRequestApp/UpdateSupport.swift`、`TRequestApp.swift`、`AppWindows.swift`、`UpdaterConfigTests.swift`）**
+- `UpdateSupport.swift` 整文件包在 `#if !TREQUEST_STORE` 里（不 import AppUpdaterCore / AppUpdaterUI）；`TRequestApp.swift` 的「检查更新…」`CommandGroup(after: .appInfo)` 与 `AppDelegate` 的 `scheduleAutoCheckAfterLaunch()`、`AppWindows.swift` 的 `import AppUpdaterUI` / `UpdaterSettingsModel` 状态 / `init()` / 设置「更新」分区全部 `#if !TREQUEST_STORE`；设置「关于」加「分发变体：direct/store」诊断行；`UpdaterConfigTests.swift` 整体 `#if !TREQUEST_STORE`（store 构建下测试仍可编译）。
+- direct 行为不变（默认不自动检查更新、菜单手动检查照常）。store 二进制不带 `AppUpdaterSupport` 符号、不带 `tRequest-appcast-v1` / `gabinlin1990/tRequest/releases` 字符串（AppUpdaterUI 包本身仍链接、其自带文案字符串可能仍在，已在文档说明）。
+
+**3. 旧沙盒容器数据迁移（`Sources/TRequestCore/App/AppDataMigrator.swift` + `TRequestApp/AppDataMigration.swift`）**
+- direct 首次启动（`TRequestLauncher.main()` 进 GUI 前，`#if !TREQUEST_STORE`）读旧沙盒容器 `~/Library/Containers/io.github.gabinlin1990.trequest/Data/Library/Preferences/io.github.gabinlin1990.trequest.plist`：把当前 `UserDefaults` 里**还不存在**的键原样搬入（`appLanguage` / `recentProjects` / `onboardingSeen` / `networkSettings.v1` / `tRequest.update.*` 等，不覆盖已有新值）；把容器 `Library/Application Support/tRequest/vault/` 目录树按「目标不存在才复制」搬到真实 `~/Library/Application Support/tRequest/vault/`（只搬 vault，不搬缓存 / 其它目录，旧容器原样保留）。
+- 幂等：完成后写 `appDataMigration.directFromSandbox.v1 = true`；旧容器不存在也写标记；读 / 复制失败只记日志（`os.Logger`）不崩、不写标记，下次启动重试。
+
+**4. 脚本**
+- `scripts/build-app.sh [--variant direct|store]`（默认 direct）：direct → `build/tRequest.app`（`Config/tRequest.direct.entitlements`，断言无 app-sandbox）；store → `build/tRequest-store.app`（`-Xswiftc -DTREQUEST_STORE`、`tRequest.entitlements`，断言 app-sandbox + network.client + user-selected + bookmarks、无 `AppUpdaterSupport` 符号 / 无 appcast 字符串、无 get-task-allow）；两变体都把 `TRequestVariant` 写进产物 Info.plist。
+- `scripts/make-release.sh [--variant direct|store]`（默认 direct）：direct 走现有 Apple Development + Hardened Runtime + zip + appcast + Ed25519 流程，entitlements 换 `Config/tRequest.direct.entitlements`，断言无 app-sandbox / 无沙盒专属 network.client；store 注入 `-DTREQUEST_STORE`、只产 `build/store-release/tRequest-<版本>-store.zip`（不生成 appcast、不发布），断言 app-sandbox + network.client + user-selected + bookmarks 且二进制无更新器符号 / 更新源字符串；签名 store 可用 `TREQUEST_STORE_SIGN_IDENTITY` 覆盖，`TREQUEST_ADHOC=1` 仍可本机调试。
+- `scripts/release.sh --variant direct|store`：`--variant` 解析 + 校验 + `export VARIANT`；store 强制 `SKIP_PUBLISH=1`（只本地打包 / 提交 / 打 tag，不推 GitHub / Gitee）；dry-run 打印变体。`scripts/release.conf` 按 `VARIANT` 选 `BUILD_CMD` 与 `RELEASE_ASSETS`（store → `build/store-release/${PROJECT_NAME}-{version}-store.zip`）。
+- `.github/workflows/ci.yml`：`app-build` job 两个变体都构建校验（direct → `build/tRequest.app`；store → `build/tRequest-store.app`，断言 `TRequestVariant` / entitlements / 无 `AppUpdaterSupport` 符号），只上传 direct artifact。
+
+**5. 测试**：Core 1513 → **1523**（+10 `AppDataMigratorTests`：偏好 + vault 迁移、已有值不覆盖、幂等、容器缺失、损坏 plist 失败重试、只搬 vault、嵌套目录、仅偏好等）；App 524 → **537**（+13 `AppVariantSupportTests`：变体枚举 / 更新器开关、两套 entitlements、build-app / make-release / release.conf / release.sh / ci.yml 断言、`AppDataMigration` 接线注入临时目录）；总 2037 → **2060**。`bash scripts/test.sh` 全绿、`scripts/lint.sh` 0 严重 0 告警、`xcodebuild -scheme TRequestApp build` BUILD SUCCEEDED。
+
+**文档**：新 `docs/DISTRIBUTION.md`；`docs/RELEASE.md`（双变体表 + §1/§2/§3 命令与断言）、`docs/ARCHITECTURE.md`（§0 应用配置 + 目录树 `TRequestCore/App/` + 新 §18）、`docs/NOTARIZATION.md`（direct/store 拆分）、`docs/CI.md`（app-build 双变体）、`README.md` / `README.en.md`（安装、构建命令、沙盒、更新器仅 direct）、本文件、`docs/ROADMAP.md`。
+
+**未验证 / 遗留**：真实自更新替换（需要先发 GitHub Release 才有 appcast 可拉）与 quarantine 未测；store 变体上架（App Store Connect 物料 / Apple Distribution 签名 / Organizer 上传）未做；AppUpdater 依赖未从 store 构建物理移除；GUI 启动校验见本轮汇报（若锁屏则未跑）。
+
 ### 内存修复：冷启默认不自动检查更新 + 响应文本渲染上限 32k + 历史窗轻量文本（`perf/memory-fix`）
 
 按 2026-12-31 基准（`93a9800`，`docs/bench/REPORT-20261231.md`）的超预算项逐项修；复测见 `docs/bench/REPORT-20261231-r2.md` 与 `docs/bench/3f9a397-20261231.json`。

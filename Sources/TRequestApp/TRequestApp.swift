@@ -14,6 +14,11 @@ enum TRequestLauncher {
         if let code = SelfTestEntry.runIfRequested(arguments: CommandLine.arguments) {
             exit(code)
         }
+        #if !TREQUEST_STORE
+        // direct（非沙盒）变体首次启动：把旧沙盒容器里的偏好 / 凭证仓库搬到非沙盒位置（幂等，失败只记日志；
+        // 必须在 AppModel / L10n 读偏好之前跑）。store 变体本身就在容器里，不迁。
+        AppDataMigration.runIfNeeded()
+        #endif
         TRequestApp.main()
     }
 }
@@ -48,11 +53,14 @@ struct TRequestApp: App {
         }
 
         // 应用菜单 → 关于下面：检查更新（AppUpdater 的检查 / 进度 / 说明面板都由它接管）
+        // store 变体（-D TREQUEST_STORE）没有更新器：整组菜单不编译（见 UpdateSupport.swift）。
+        #if !TREQUEST_STORE
         CommandGroup(after: .appInfo) {
             Button(L10n.t("检查更新…", "Check for Updates…")) {
                 AppUpdaterSupport.shared.checkForUpdates()
             }
         }
+        #endif
 
         CommandGroup(replacing: .newItem) {
             Button(L10n.t("新建项目…", "New Project…")) {
@@ -301,7 +309,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         // 更新：默认**不**在启动时自动检查（冷启不联网）；用户打开「自动检查更新」后才延迟 1.5 秒检查
         //（24h 内最多一次；失败静默）。手动「检查更新…」随时可用——见 UpdateSupport.swift
+        // store 变体没有更新器（不编译、不排自动检查）。
+        #if !TREQUEST_STORE
         AppUpdaterSupport.scheduleAutoCheckAfterLaunch()
+        #endif
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
