@@ -163,6 +163,7 @@
 | ~~Cookie Jar + 响应 Cookie 查看~~ ✅ 已落地（Core + App 接线，见 §0.3 清单 / §1） | P2 | 竞品调研 |
 | TLS / 自签证书选项（跳过校验、自定义 CA，默认拒绝） | P1 | PRD §1（客户端证书）· 架构§4 |
 | HTTP/2 验证（为 gRPC 铺路，确认 `URLSession` 实际协商结果） | P2 | 架构§4 |
+| ~~GET 带请求体：系统栈拒绝（-1103）~~ ✅ 已做提示 + 「改为 POST 并发送 / 复制为 cURL」+ 错误人话（`GETBodyLimit`，见 CHANGELOG 2027-01-01）；**libcurl 兜底评估过（SwiftPM + 系统 libcurl 可行）、暂不做**——报告在 Alma scratch，不进仓 | — | 2026-12-31 调研 |
 
 ### 3.2 协议
 
